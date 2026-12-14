@@ -1,0 +1,344 @@
+<script lang="ts">
+  import { api, type ProviderNode } from '../../api/client'
+  import Button from '../../lib/ui/Button.svelte'
+  import Input from '../../lib/ui/Input.svelte'
+  import RightSheet from '../../lib/ui/RightSheet.svelte'
+
+  export type CompatibleNodeType =
+    | 'openai-compatible'
+    | 'anthropic-compatible'
+    | 'google-gemini'
+
+  interface Props {
+    isOpen: boolean
+    type?: CompatibleNodeType
+    allowedTypes?: CompatibleNodeType[]
+    isSubmitting?: boolean
+    editNode?: ProviderNode | null
+    onClose: () => void
+    onSubmit: (data: {
+      name: string
+      prefix: string
+      baseUrl: string
+      apiType?: 'chat' | 'responses'
+      type: string
+      urlSuffix: string
+      endpointPath?: string
+      apiKey?: string
+      modelIds?: string[]
+      customHeaders?: Record<string, string>
+      opencode?: boolean
+    }) => Promise<void> | void
+  }
+
+  let {
+    isOpen,
+    type = 'openai-compatible',
+    allowedTypes = ['openai-compatible', 'anthropic-compatible', 'google-gemini'],
+    editNode = null,
+    onClose,
+    onSubmit,
+  }: Props = $props()
+
+  let isEdit = $derived(!!editNode)
+
+  let selectedType = $state<CompatibleNodeType>('openai-compatible')
+  let formName = $state('')
+  let formBaseUrl = $state('')
+  let formEndpointPath = $state('/chat/completions')
+  let opencode = $state(false)
+  let formApiKey = $state('')
+  let customHeadersText = $state('')
+  let modelIdsText = $state('')
+  let prefix = $state('')
+  let urlSuffix = $state('')
+  let submitting = $state(false)
+  let loadingModels = $state(false)
+  let loadModelsStatus = $state('')
+  let loadModelsError = $state('')
+
+  let formModelIds = $derived(
+    modelIdsText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
+  )
+  let parsedCustomHeaders = $derived.by(() => {
+    const headers: Record<string, string> = {}
+    for (const line of customHeadersText.split('\n')) {
+      const idx = line.indexOf(':')
+      if (idx <= 0) continue
+      const key = line.slice(0, idx).trim()
+      const value = line.slice(idx + 1).trim()
+      if (key) headers[key] = value
+    }
+    return headers
+  })
+
+  function slugify(value: string): string {
+    return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom'
+  }
+
+  let seededNodeId: string | null = null
+  let wasOpen = false
+
+  $effect(() => {
+    const open = isOpen
+    const id = editNode?.id ?? null
+    const openingOrSwitchedToAdd = open && !editNode && (!wasOpen || seededNodeId !== null)
+    const shouldSeed = open && !!editNode && (!wasOpen || id !== seededNodeId)
+    wasOpen = open
+
+    if (openingOrSwitchedToAdd) {
+      seededNodeId = null
+      selectedType = type
+      formName = ''
+      formBaseUrl = ''
+      formEndpointPath = '/chat/completions'
+      opencode = false
+      formApiKey = ''
+      customHeadersText = ''
+      modelIdsText = ''
+      prefix = ''
+      urlSuffix = ''
+      loadModelsStatus = ''
+      loadModelsError = ''
+      return
+    }
+
+    if (!shouldSeed || !editNode) return
+
+    seededNodeId = id
+    selectedType =
+      editNode.type === 'anthropic-compatible'
+        ? 'anthropic-compatible'
+        : editNode.type === 'google-gemini'
+          ? 'google-gemini'
+          : type
+    formName = editNode.name || ''
+    formBaseUrl = editNode.baseUrl || ''
+    formEndpointPath = editNode.endpointPath || '/chat/completions'
+    opencode = !!editNode.opencode
+    formApiKey = editNode.apiKey || ''
+    customHeadersText = Object.entries(editNode.customHeaders || {})
+      .map(([key, value]) => `${key}: ${value}`)
+      .join('\n')
+    modelIdsText = (editNode.modelIds || []).join(', ')
+    prefix = editNode.prefix || ''
+    urlSuffix = editNode.urlSuffix || ''
+    loadModelsStatus = ''
+    loadModelsError = ''
+  })
+
+  function selectType(next: CompatibleNodeType) {
+    selectedType = next
+    loadModelsStatus = ''
+    loadModelsError = ''
+  }
+
+  function addHeader() {
+    customHeadersText = `${customHeadersText.trimEnd()}${customHeadersText.trim() ? '\n' : ''}X-Api-Key: value`
+  }
+
+  async function handleLoadModels() {
+    if (loadingModels || !formBaseUrl.trim()) return
+    loadingModels = true
+    loadModelsStatus = ''
+    loadModelsError = ''
+    try {
+      const res = await api.discoverProviderNodeModels({
+        baseUrl: formBaseUrl.trim(),
+        apiKey: formApiKey.trim(),
+        type: selectedType,
+        customHeaders: parsedCustomHeaders,
+        opencode,
+      })
+      const discovered = (res.models || []).map((m) => m.trim()).filter(Boolean)
+      if (discovered.length === 0) {
+        loadModelsStatus = 'No models returned from /models.'
+        return
+      }
+      const merged = Array.from(new Set([...formModelIds, ...discovered]))
+      modelIdsText = merged.join(', ')
+      loadModelsStatus = `Loaded ${discovered.length} model${discovered.length === 1 ? '' : 's'}.`
+    } catch (err) {
+      loadModelsError = err instanceof Error ? err.message : String(err)
+    } finally {
+      loadingModels = false
+    }
+  }
+
+  function handleSubmit() {
+    if (!formName.trim() || !formBaseUrl.trim() || submitting) return
+    submitting = true
+    Promise.resolve(onSubmit({
+      name: formName.trim(),
+      prefix: isEdit ? (prefix || slugify(formName)) : slugify(formName),
+      baseUrl: formBaseUrl.trim(),
+      apiType: opencode ? 'responses' : 'chat',
+      type: selectedType,
+      urlSuffix,
+      endpointPath: formEndpointPath.trim() || '/chat/completions',
+      apiKey: formApiKey.trim(),
+      modelIds: formModelIds,
+      customHeaders: parsedCustomHeaders,
+      opencode,
+    })).finally(() => {
+      submitting = false
+    })
+  }
+</script>
+
+<RightSheet
+  {isOpen}
+  title={isEdit ? `Edit Custom Provider: ${editNode?.name || ''}` : 'Add Custom Provider'}
+  {onClose}
+>
+  <div class="flex flex-col gap-5">
+    <div>
+      <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-name">
+        Provider Name <span class="text-brand-400">*</span>
+      </label>
+      <Input
+        id="provider-name"
+        bind:value={formName}
+        placeholder="e.g. My Local Ollama, OpenRouter, Self-Hosted LLM"
+        required
+      />
+    </div>
+
+    <div class="flex flex-col gap-1.5">
+      <label class="text-sm font-medium text-text-main" for="provider-format-type">
+        Provider Format Type <span class="text-brand-400">*</span>
+      </label>
+      <div class="relative">
+        <select
+          id="provider-format-type"
+          aria-label="Provider Format Type"
+          value={selectedType}
+          onchange={(e) => selectType(e.currentTarget.value as CompatibleNodeType)}
+          class="provider-format-select w-full cursor-pointer appearance-none rounded-[10px] border border-brand-500/60 bg-linear-to-br from-brand-500/12 to-surface-2 py-2.5 pl-3 pr-10 text-sm font-medium text-text-main shadow-[0_2px_10px_-4px_rgba(168,85,247,0.35)] outline-none transition-all duration-150 hover:border-brand-400 hover:bg-brand-500/15 focus:border-brand-400 focus:ring-2 focus:ring-brand-500/25"
+        >
+          {#each allowedTypes as option (option)}
+            <option value={option} class="bg-surface-2 text-text-main">
+              {option === 'openai-compatible'
+                ? 'OpenAI Compatible (Ollama, vLLM, OpenRouter, LM Studio)'
+                : option === 'anthropic-compatible'
+                  ? 'Anthropic Compatible (Messages API)'
+                  : option === 'google-gemini'
+                    ? 'Google Gemini (Gemini API)'
+                    : option === 'custom-embedding'
+                      ? 'Custom Embedding'
+                      : option}
+            </option>
+          {/each}
+        </select>
+        <span class="material-symbols-outlined pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[18px] text-brand-400" aria-hidden="true">expand_more</span>
+      </div>
+    </div>
+
+    <div>
+      <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-base-url">
+        API Base URL <span class="text-brand-400">*</span>
+      </label>
+      <Input
+        id="provider-base-url"
+        bind:value={formBaseUrl}
+        placeholder="http://127.0.0.1:11434/v1 or https://openrouter.ai/api/v1"
+        inputClass="font-mono"
+        required
+      />
+      <p class="text-xs text-text-muted mt-1.5 leading-relaxed">
+        Standard endpoint URL without endpoints like /chat/completions (e.g. http://127.0.0.1:11434/v1).
+      </p>
+    </div>
+
+    <div>
+      <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-endpoint-path">
+        Endpoint Path (Optional)
+      </label>
+      <p class="text-xs text-text-muted mb-1.5">Editable endpoint path (default: /chat/completions)</p>
+      <Input
+        id="provider-endpoint-path"
+        bind:value={formEndpointPath}
+        inputClass="font-mono"
+      />
+    </div>
+
+    <label class="flex items-start gap-2.5 cursor-pointer">
+      <input type="checkbox" bind:checked={opencode} class="mt-1 accent-brand-500" />
+      <span class="flex flex-col gap-1">
+        <span class="text-sm font-medium text-text-main">OpenCode / Responses API Mode</span>
+        <span class="text-xs text-text-muted leading-relaxed">
+          Uses /v1/responses + User-Agent: opencode/1.0 for coding-client-only gateways (leave OFF for standard Chat Completions).
+        </span>
+      </span>
+    </label>
+
+    <div class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface-2/40 p-4">
+      <div>
+        <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-api-key">API Key (Optional)</label>
+        <p class="text-xs text-text-muted mb-1.5">Leave empty for local servers or unauthenticated gateways</p>
+        <Input
+          id="provider-api-key"
+          type="password"
+          toggleable
+          bind:value={formApiKey}
+          placeholder="sk-... (optional)"
+          inputClass="font-mono"
+        />
+      </div>
+
+      <div>
+        <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-headers">Custom HTTP Headers (Optional)</label>
+        <textarea
+          id="provider-headers"
+          bind:value={customHeadersText}
+          rows="3"
+          placeholder="X-Api-Key: value"
+          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:border-brand-500 focus:outline-none font-mono"
+        ></textarea>
+        <div class="mt-2">
+          <Button type="button" onclick={addHeader} variant="ghost" class="w-full sm:w-auto">Add Header</Button>
+        </div>
+      </div>
+
+      <div>
+        <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-model-ids">Model IDs &amp; Discovery</label>
+        <p class="text-xs text-text-muted mb-2 leading-relaxed">
+          Click "Load Models" to auto-discover models or type model slugs manually.
+        </p>
+        <div class="mb-2">
+          <Button
+            type="button"
+            onclick={handleLoadModels}
+            disabled={loadingModels || !formBaseUrl.trim()}
+            variant="ghost"
+            class="w-full sm:w-auto"
+          >
+            <span class="material-symbols-outlined text-[15px]">{loadingModels ? 'progress_activity' : 'download'}</span>
+            {loadingModels ? 'Loading...' : 'Load Models'}
+          </Button>
+          {#if loadModelsStatus}<span class="ml-2 text-xs text-emerald-500">{loadModelsStatus}</span>{/if}
+          {#if loadModelsError}<span class="ml-2 text-xs text-red-500">{loadModelsError}</span>{/if}
+        </div>
+        <textarea
+          id="provider-model-ids"
+          bind:value={modelIdsText}
+          rows="3"
+          placeholder="Enter model IDs separated by commas or newlines (e.g. qwen2.5-coder:7b, llama3.3, claude-3-5-sonnet)"
+          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:border-brand-500 focus:outline-none font-mono"
+        ></textarea>
+      </div>
+    </div>
+  </div>
+
+  {#snippet footer()}
+    <Button
+      type="button"
+      onclick={handleSubmit}
+      fullWidth
+      disabled={!formName.trim() || !formBaseUrl.trim() || submitting}
+    >
+      {submitting ? (isEdit ? 'Saving...' : 'Creating...') : isEdit ? 'Save Changes' : 'Create'}
+    </Button>
+    <Button onclick={onClose} variant="ghost" fullWidth>Cancel</Button>
+  {/snippet}
+</RightSheet>

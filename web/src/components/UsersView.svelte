@@ -1,0 +1,1235 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import {
+    Search,
+    Plus,
+    RotateCw,
+    AlertCircle,
+    Check,
+    Coins,
+    UserCheck,
+    UserX,
+    Key,
+    Trash2,
+    Edit2,
+    ChevronLeft,
+    ChevronRight,
+    ChevronsLeft,
+    ChevronsRight,
+    Save,
+    Zap,
+    Copy,
+    Users,
+    Server,
+    X,
+  } from 'lucide-svelte'
+  import {
+    api,
+    type APIKey,
+    type ResellerUser,
+    type UsersSummaryStats,
+    type UserCustomProviderKey,
+    type ProviderNode,
+  } from '../api/client'
+  import { notifications } from '../lib/notifications'
+  import { getWebsiteScope } from '../lib/websiteScope.svelte'
+  import Modal from '../lib/ui/Modal.svelte'
+
+  const scope = getWebsiteScope()
+
+  let users = $state<ResellerUser[]>([])
+  let stats = $state<UsersSummaryStats>({
+    totalUsers: 0,
+    activeUsers: 0,
+    bannedUsers: 0,
+    totalBudget: 0,
+    totalTokensUsed: 0,
+  })
+  let loading = $state(true)
+  let error = $state<string | null>(null)
+
+  let searchQuery = $state('')
+  let statusFilter = $state<'all' | 'active' | 'banned'>('all')
+  let planFilter = $state('all')
+  let currentPage = $state(1)
+  const pageSize = 8
+
+  let showEditModal = $state(false)
+  let showDeleteConfirm = $state(false)
+  let editingUser = $state<ResellerUser | null>(null)
+  let deletingUser = $state<ResellerUser | null>(null)
+  let saving = $state(false)
+  let savedId = $state<string | null>(null)
+
+  let formName = $state('')
+  let formEmail = $state('')
+  let formPlanTier = $state('Free')
+  let formTokenBudget = $state('10')
+  let formRpmLimit = $state('60')
+  let formIsBanned = $state(false)
+  let formAllowedModels = $state('')
+  let formError = $state<string | null>(null)
+
+  let showKeyModal = $state(false)
+  let keyModalUser = $state<ResellerUser | null>(null)
+  let userApiKeys = $state<APIKey[]>([])
+  let userApiKeysLoading = $state(false)
+  let userApiKeysError = $state<string | null>(null)
+  let newKeyName = $state('')
+  let newKeyExpiry = $state('')
+  let creatingUserKey = $state(false)
+  let deletingUserKeyId = $state<string | null>(null)
+  let apiKeyExpiries = $state<Record<string, string>>({})
+  let copiedId = $state<string | null>(null)
+
+  let showCustomProviderSheet = $state(false)
+  let sheetUser = $state<ResellerUser | null>(null)
+  let sheetKeys = $state<UserCustomProviderKey[]>([])
+  let sheetLoading = $state(false)
+  let sheetError = $state<string | null>(null)
+  let providerNodes = $state<ProviderNode[]>([])
+  let attachProviderId = $state('')
+  let attachKeyName = $state('')
+  let attachApiKey = $state('')
+  let attaching = $state(false)
+  let deletingConnId = $state<string | null>(null)
+  let customProvidersAllowed = $state(true)
+  let togglingCustomProviders = $state(false)
+
+  async function toggleGlobalCustomProviders() {
+    if (togglingCustomProviders) return
+    const prev = customProvidersAllowed
+    const next = !prev
+    customProvidersAllowed = next
+    togglingCustomProviders = true
+    try {
+      await api.updateSettings({ customProvidersAllowed: next })
+      notifications.success(next ? 'Custom providers allowed for users' : 'Custom providers disallowed for users')
+    } catch (err) {
+      customProvidersAllowed = prev
+      error = err instanceof Error ? err.message : 'Failed to update custom provider setting'
+    } finally {
+      togglingCustomProviders = false
+    }
+  }
+
+  async function openCustomProviderSheet(u: ResellerUser) {
+    sheetUser = u
+    showCustomProviderSheet = true
+    sheetLoading = true
+    sheetError = null
+    attachKeyName = ''
+    attachApiKey = ''
+    try {
+      const [keysRes, nodesRes] = await Promise.all([
+        api.getUserCustomProviders(u.id),
+        api.getProviderNodes().catch(() => ({ nodes: [] as ProviderNode[] })),
+      ])
+      sheetKeys = keysRes.keys || []
+      providerNodes = nodesRes.nodes || []
+      if (!attachProviderId && providerNodes.length > 0) {
+        attachProviderId = providerNodes[0].id
+      }
+    } catch (err) {
+      sheetError = err instanceof Error ? err.message : 'Failed to load custom provider keys'
+      sheetKeys = []
+    } finally {
+      sheetLoading = false
+    }
+  }
+
+  let attachBaseUrl = $state('')
+  let togglingConnId = $state<string | null>(null)
+
+  async function handleToggleCustomProviderPause(item: { id: string; isActive?: number }) {
+    togglingConnId = item.id
+    try {
+      const nextActive = item.isActive === 0 ? 1 : 0
+      await api.updateConnection(item.id, { isActive: nextActive })
+      sheetKeys = sheetKeys.map((k) => (k.id === item.id ? { ...k, isActive: nextActive } : k))
+    } catch (e) {
+      sheetError = e instanceof Error ? e.message : 'Failed to update status'
+    } finally {
+      togglingConnId = null
+    }
+  }
+
+  function closeCustomProviderSheet() {
+    showCustomProviderSheet = false
+    sheetUser = null
+    sheetKeys = []
+    sheetError = null
+  }
+
+  async function handleAttachCustomProvider(event: SubmitEvent) {
+    event.preventDefault()
+    if (!sheetUser || !attachProviderId.trim() || !attachApiKey.trim() || attaching) return
+    attaching = true
+    sheetError = null
+    try {
+      await api.attachUserCustomProvider(sheetUser.id, {
+        providerId: attachProviderId.trim(),
+        name: attachKeyName.trim(),
+        apiKey: attachApiKey.trim(),
+      })
+      attachKeyName = ''
+      attachApiKey = ''
+      const res = await api.getUserCustomProviders(sheetUser.id)
+      sheetKeys = res.keys || []
+      notifications.success('Custom provider key attached')
+      await loadUsers()
+      await scope.loadWebsites()
+    } catch (err) {
+      sheetError = err instanceof Error ? err.message : 'Failed to attach custom provider key'
+    } finally {
+      attaching = false
+    }
+  }
+
+  async function handleDeleteCustomProvider(connId: string) {
+    if (!sheetUser || deletingConnId) return
+    deletingConnId = connId
+    sheetError = null
+    try {
+      await api.deleteUserCustomProvider(sheetUser.id, connId)
+      const res = await api.getUserCustomProviders(sheetUser.id)
+      sheetKeys = res.keys || []
+      notifications.success('Custom provider key removed')
+      await loadUsers()
+      await scope.loadWebsites()
+    } catch (err) {
+      sheetError = err instanceof Error ? err.message : 'Failed to remove custom provider key'
+    } finally {
+      deletingConnId = null
+    }
+  }
+
+  const planPresets = ['Free', 'Pro', 'VIP', 'Enterprise']
+
+  function formatNumber(value: number): string {
+    return new Intl.NumberFormat('en-US').format(value || 0)
+  }
+
+  function formatTokens(value: number): string {
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+    if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
+    return String(value || 0)
+  }
+
+  function planBadgeClass(plan: string): string {
+    const p = (plan || '').toLowerCase()
+    if (p.includes('enterprise')) return 'border-purple-500/40 bg-purple-500/15 text-purple-300'
+    if (p.includes('vip')) return 'border-pink-500/40 bg-pink-500/15 text-pink-300'
+    if (p.includes('pro')) return 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+    return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+  }
+
+  async function loadUsers() {
+    loading = true
+    error = null
+    try {
+      const [res, settings] = await Promise.all([
+        api.getResellerUsers(),
+        api.getSettings().catch(() => null),
+      ])
+      users = res.users || []
+      stats = res.stats || stats
+      const allowedSetting = (settings as Record<string, unknown> | null)?.customProvidersAllowed
+      if (typeof allowedSetting === 'boolean') {
+        customProvidersAllowed = allowedSetting
+      }
+      const expiriesSetting = (settings as Record<string, unknown> | null)?.apiKeyExpiries
+      if (expiriesSetting && typeof expiriesSetting === 'object' && !Array.isArray(expiriesSetting)) {
+        apiKeyExpiries = { ...(expiriesSetting as Record<string, string>) }
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to load users'
+    } finally {
+      loading = false
+    }
+  }
+
+  onMount(loadUsers)
+
+  let filteredUsers = $derived.by(() => {
+    let list = users
+    if (scope.selectedWebsiteId !== 'all') {
+      list = list.filter((u) => u.id === scope.selectedWebsiteId)
+    }
+    const q = searchQuery.trim().toLowerCase()
+    if (q) {
+      list = list.filter((u) =>
+        [u.id, u.name, u.email, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+      )
+    }
+    if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
+    if (statusFilter === 'banned') list = list.filter((u) => u.isBanned)
+    if (planFilter !== 'all') list = list.filter((u) => u.planTier === planFilter)
+    return list
+  })
+
+  let totalPages = $derived(Math.max(1, Math.ceil(filteredUsers.length / pageSize)))
+  let paginatedUsers = $derived.by(() => {
+    const page = Math.min(currentPage, totalPages)
+    const start = (page - 1) * pageSize
+    return filteredUsers.slice(start, start + pageSize)
+  })
+
+  let uniquePlans = $derived(Array.from(new Set(users.map((u) => u.planTier).filter(Boolean))))
+
+  $effect(() => {
+    searchQuery
+    statusFilter
+    planFilter
+    currentPage = 1
+  })
+
+  function openAddModal() {
+    editingUser = null
+    formName = ''
+    formEmail = ''
+    formPlanTier = 'Free'
+    formTokenBudget = '10'
+    formRpmLimit = '60'
+    formIsBanned = false
+    formAllowedModels = ''
+    formError = null
+    showEditModal = true
+  }
+
+  function openEditModal(u: ResellerUser) {
+    editingUser = u
+    formName = u.name || ''
+    formEmail = u.email || ''
+    formPlanTier = u.planTier || 'Free'
+    formTokenBudget = String(Math.round((u.tokenBudget || 0) / 1_000_000))
+    formRpmLimit = String(u.rpmLimit || 60)
+    formIsBanned = !!u.isBanned
+    formAllowedModels = u.allowedModels || ''
+    formError = null
+    showEditModal = true
+  }
+
+  function closeEditModal() {
+    showEditModal = false
+    editingUser = null
+  }
+
+  async function saveUser() {
+    if (!formEmail.trim()) {
+      formError = 'Email / phone is required'
+      return
+    }
+    saving = true
+    formError = null
+    try {
+      const payload: Partial<ResellerUser> = {
+        email: formEmail.trim(),
+        name: formName.trim(),
+        planTier: formPlanTier,
+        tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
+        rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+        isBanned: formIsBanned,
+        allowedModels: formAllowedModels.trim(),
+      }
+      if (editingUser) {
+        payload.id = editingUser.id
+        await api.updateResellerUser(payload)
+        savedId = editingUser.id
+        notifications.success('User updated')
+      } else {
+        payload.id = `usr_${Date.now().toString(36)}`
+        await api.createResellerUser(payload)
+        notifications.success('User created')
+      }
+      setTimeout(() => (savedId = null), 2000)
+      closeEditModal()
+      await loadUsers()
+      await scope.loadWebsites()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
+      }
+    } catch (err) {
+      formError = err instanceof Error ? err.message : 'Failed to save user'
+    } finally {
+      saving = false
+    }
+  }
+
+  async function toggleBan(u: ResellerUser) {
+    try {
+      await api.updateResellerUser({ id: u.id, isBanned: !u.isBanned })
+      notifications.success(u.isBanned ? 'User unbanned' : 'User banned')
+      await loadUsers()
+      await scope.loadWebsites()
+    } catch (err) {
+      notifications.error(err instanceof Error ? err.message : 'Failed to update user')
+    }
+  }
+
+  async function saveInline(u: ResellerUser) {
+    saving = true
+    savedId = u.id
+    try {
+      await api.updateResellerUser({ id: u.id, rpmLimit: u.rpmLimit })
+      notifications.success('Quota saved')
+      await loadUsers()
+      await scope.loadWebsites()
+    } catch (err) {
+      notifications.error(err instanceof Error ? err.message : 'Failed to save quota')
+    } finally {
+      saving = false
+      setTimeout(() => (savedId = null), 2000)
+    }
+  }
+
+  function confirmDelete(u: ResellerUser) {
+    deletingUser = u
+    showDeleteConfirm = true
+  }
+
+  async function deleteUser() {
+    if (!deletingUser) return
+    saving = true
+    const deletedId = deletingUser.id
+    try {
+      await api.deleteResellerUser(deletedId)
+      notifications.success('User deleted and keys revoked')
+      showDeleteConfirm = false
+      deletingUser = null
+      if (scope.selectedWebsiteId === deletedId) {
+        scope.selectedWebsiteId = 'all'
+      }
+      await loadUsers()
+      await scope.loadWebsites()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
+      }
+    } catch (err) {
+      notifications.error(err instanceof Error ? err.message : 'Failed to delete user')
+    } finally {
+      saving = false
+    }
+  }
+
+  async function openKeyModal(u: ResellerUser) {
+    keyModalUser = u
+    showKeyModal = true
+    userApiKeysLoading = true
+    userApiKeysError = null
+    newKeyName = ''
+    try {
+      const allKeys = await api.getApiKeys()
+      userApiKeys = (allKeys || []).filter((k) => k.userId === u.id)
+    } catch (err) {
+      userApiKeysError = err instanceof Error ? err.message : 'Failed to load API keys'
+      userApiKeys = []
+    } finally {
+      userApiKeysLoading = false
+    }
+  }
+
+  function closeKeySheet() {
+    showKeyModal = false
+    keyModalUser = null
+    userApiKeys = []
+    userApiKeysError = null
+  }
+
+  function getKeyExpiry(k: APIKey): string {
+    return apiKeyExpiries[k.id] || (k.expiresAt ? k.expiresAt.slice(0, 10) : '')
+  }
+
+  function isKeyExpired(k: APIKey): boolean {
+    const exp = getKeyExpiry(k)
+    if (!exp) return false
+    const today = new Date().toISOString().slice(0, 10)
+    return exp < today
+  }
+
+  async function handleUpdateKeyExpiry(keyId: string, expiry: string) {
+    const prev = apiKeyExpiries
+    const next = { ...apiKeyExpiries }
+    if (expiry) {
+      next[keyId] = expiry
+    } else {
+      delete next[keyId]
+    }
+    apiKeyExpiries = next
+    try {
+      await api.updateSettings({ apiKeyExpiries: next })
+      notifications.success(expiry ? `Expiry set to ${expiry}` : 'Expiry cleared')
+    } catch (err) {
+      apiKeyExpiries = prev
+      userApiKeysError = err instanceof Error ? err.message : 'Failed to update expiry date'
+    }
+  }
+
+  async function handleCreateUserApiKey(event: SubmitEvent) {
+    event.preventDefault()
+    if (!keyModalUser || creatingUserKey) return
+    creatingUserKey = true
+    userApiKeysError = null
+    try {
+      const label = newKeyName.trim() || `${keyModalUser.name || keyModalUser.email} API Key`
+      const created = await api.createApiKey({
+        name: label,
+        userId: keyModalUser.id,
+      })
+      if (newKeyExpiry && created?.id) {
+        const nextExpiries = { ...apiKeyExpiries, [created.id]: newKeyExpiry }
+        apiKeyExpiries = nextExpiries
+        await api.updateSettings({ apiKeyExpiries: nextExpiries }).catch(() => {})
+      }
+      newKeyName = ''
+      newKeyExpiry = ''
+      const allKeys = await api.getApiKeys()
+      userApiKeys = (allKeys || []).filter((k) => k.userId === keyModalUser!.id)
+      notifications.success('API key created')
+      window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
+      await loadUsers()
+    } catch (err) {
+      userApiKeysError = err instanceof Error ? err.message : 'Failed to create API key'
+    } finally {
+      creatingUserKey = false
+    }
+  }
+
+  async function handleDeleteUserApiKey(k: APIKey) {
+    if (!keyModalUser || deletingUserKeyId) return
+    const label = k.keyDisplay || k.key || k.name || k.id
+    if (!confirm(`Delete API key "${label}"? This cannot be undone.`)) return
+    const keyId = k.id
+    deletingUserKeyId = keyId
+    userApiKeysError = null
+    try {
+      await api.deleteApiKey(keyId)
+      userApiKeys = userApiKeys.filter((item) => item.id !== keyId)
+      if (apiKeyExpiries[keyId]) {
+        const next = { ...apiKeyExpiries }
+        delete next[keyId]
+        apiKeyExpiries = next
+        await api.updateSettings({ apiKeyExpiries: next }).catch(() => {})
+      }
+      notifications.success('API key deleted')
+      window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
+      await loadUsers()
+    } catch (err) {
+      userApiKeysError = err instanceof Error ? err.message : 'Failed to delete API key'
+    } finally {
+      deletingUserKeyId = null
+    }
+  }
+
+  async function copyText(text: string, id: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      copiedId = id
+      setTimeout(() => (copiedId = null), 1500)
+    } catch {
+      notifications.error('Could not copy to clipboard')
+    }
+  }
+
+  function envSnippet(u: ResellerUser, keyVal?: string): string {
+    const resolvedKey = keyVal || u.apiKey || '<no-key-issued>'
+    return [
+      `OPENAI_BASE_URL=${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'}/v1`,
+      `OPENAI_API_KEY=${resolvedKey}`,
+      `OPENAI_MODEL=${u.allowedModels || '*'}`,
+    ].join('\n')
+  }
+
+  const useCaseApis = [
+    { icon: 'chat', use: 'Chat / text generation', method: 'POST', path: '/v1/chat/completions', body: '{"model":"anthropic/claude-opus-4","messages":[{"role":"user","content":"hi"}]}' },
+    { icon: 'psychology', use: 'Reasoning (Anthropic)', method: 'POST', path: '/v1/messages', body: '{"model":"anthropic/claude-opus-4","max_tokens":1024,"messages":[{"role":"user","content":"hi"}]}' },
+    { icon: 'image', use: 'Image generation', method: 'POST', path: '/v1/images/generations', body: '{"model":"antigravity/gemini-3.1-flash-image","prompt":"a red panda astronaut"}' },
+    { icon: 'mic', use: 'Speech to text', method: 'POST', path: '/v1/audio/transcriptions', body: '{"model":"whisper-1","file":"@audio.mp3"}' },
+    { icon: 'graphic_eq', use: 'Text to speech', method: 'POST', path: '/v1/audio/speech', body: '{"model":"edge-tts/tts-1","input":"hello","voice":"en-US-GuyNeural"}' },
+    { icon: 'data_object', use: 'Embeddings / vector search', method: 'POST', path: '/v1/embeddings', body: '{"model":"google/text-embedding-004","input":"hello world"}' },
+    { icon: 'list', use: 'List available models', method: 'GET', path: '/v1/models', body: '' },
+  ]
+
+  function useCaseCurl(keyVal: string, item: (typeof useCaseApis)[number]): string {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'
+    const parts = [`curl ${base}${item.path}`, `  -H "Authorization: Bearer ${keyVal}"`]
+    if (item.body) {
+      parts.push(`  -H "Content-Type: application/json"`, `  -d '${item.body}'`)
+    }
+    return parts.join(' \\\n')
+  }
+</script>
+
+<div class="space-y-6">
+  <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <div class="flex items-center gap-3">
+        <span class="material-symbols-outlined text-[28px] text-brand-500">group</span>
+        <h1 class="text-2xl font-bold text-text-main">Users & Keys</h1>
+      </div>
+      <p class="mt-1 max-w-2xl text-sm text-text-muted">
+        Manage users, their plans, RPM limits and scoped API keys.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="inline-flex items-center gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-1.5">
+        <Server class="h-3.5 w-3.5 {customProvidersAllowed ? 'text-emerald-400' : 'text-zinc-500'}" />
+        <span class="text-xs font-medium text-text-main">Custom Providers</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={customProvidersAllowed}
+          disabled={togglingCustomProviders}
+          onclick={toggleGlobalCustomProviders}
+          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {customProvidersAllowed ? 'bg-emerald-500' : 'bg-zinc-700'}"
+          title={customProvidersAllowed ? 'Custom providers allowed for all users — click to disallow' : 'Custom providers disallowed for all users — click to allow'}
+        >
+          <span
+            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {customProvidersAllowed ? 'translate-x-4' : 'translate-x-0'}"
+          ></span>
+        </button>
+      </div>
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer"
+        onclick={loadUsers}
+        title="Refresh users"
+      >
+        <RotateCw class="h-4 w-4" />
+        <span>Refresh</span>
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-[10px] bg-brand-600 px-4 py-2 text-xs font-semibold text-white shadow-[0_4px_14px_-3px_rgba(168,85,247,0.55)] hover:bg-brand-500 transition-colors cursor-pointer"
+        onclick={openAddModal}
+      >
+        <Plus class="h-4 w-4" />
+        <span>Add User</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-2 xl:grid-cols-4">
+    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Total Users</p>
+      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-text-main">
+        <Users class="h-5 w-5 text-brand-400" />{stats.totalUsers}
+      </p>
+    </div>
+    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Active Users</p>
+      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-emerald-400">
+        <UserCheck class="h-5 w-5" />{stats.activeUsers}
+      </p>
+    </div>
+    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Banned Users</p>
+      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-red-400">
+        <UserX class="h-5 w-5" />{stats.bannedUsers}
+      </p>
+    </div>
+    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Tokens Used</p>
+      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-cyan-400">
+        <Zap class="h-5 w-5" />{formatTokens(stats.totalTokensUsed)}
+      </p>
+    </div>
+  </div>
+
+  <div class="flex flex-wrap items-center gap-3 rounded-[12px] border border-border-subtle bg-surface p-3">
+    <div class="relative min-w-[220px] flex-1">
+      <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-subtle" />
+      <input
+        type="text"
+        bind:value={searchQuery}
+        placeholder="Search by UID, name, email or plan..."
+        class="w-full rounded-[10px] border border-border bg-surface-2 py-2 pl-9 pr-3 text-xs text-text-main outline-none placeholder:text-text-subtle focus:border-brand-500"
+      />
+    </div>
+    <select
+      bind:value={statusFilter}
+      class="rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500"
+    >
+      <option value="all">All Status</option>
+      <option value="active">Active</option>
+      <option value="banned">Banned</option>
+    </select>
+    <select
+      bind:value={planFilter}
+      class="rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500"
+    >
+      <option value="all">All Plans</option>
+      {#each uniquePlans as plan}
+        <option value={plan}>{plan}</option>
+      {/each}
+    </select>
+    <span class="text-xs text-text-muted">{filteredUsers.length} user{filteredUsers.length === 1 ? '' : 's'}</span>
+  </div>
+
+  {#if error}
+    <div class="flex items-center gap-3 rounded-[10px] border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-300">
+      <AlertCircle class="h-5 w-5 shrink-0" />
+      <span>{error}</span>
+      <button type="button" class="ml-auto underline cursor-pointer" onclick={loadUsers}>Retry</button>
+    </div>
+  {/if}
+
+  {#if loading}
+    <div class="space-y-2">
+      {#each Array(4) as _}
+        <div class="h-24 animate-pulse rounded-[12px] border border-border-subtle bg-surface"></div>
+      {/each}
+    </div>
+  {:else if paginatedUsers.length === 0}
+    <div class="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-border py-16">
+      <Users class="mb-3 h-10 w-10 text-text-subtle" />
+      <p class="text-sm font-medium text-text-main">No users found</p>
+      <p class="mt-1 text-xs text-text-muted">Try a different search or add a new user.</p>
+      <button
+        type="button"
+        class="mt-4 rounded-[10px] bg-brand-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+        onclick={openAddModal}
+      >Add User</button>
+    </div>
+  {:else}
+    <div class="overflow-x-auto rounded-[12px] border border-border-subtle bg-surface">
+      <table class="w-full min-w-[900px] border-collapse text-left text-xs">
+        <thead>
+          <tr class="border-b border-border-subtle text-[11px] uppercase tracking-wide text-text-muted">
+            <th class="px-4 py-3 font-semibold">User</th>
+            <th class="px-4 py-3 font-semibold">Plan</th>
+            <th class="px-4 py-3 font-semibold">Used</th>
+            <th class="px-4 py-3 font-semibold">RPM</th>
+            <th class="px-4 py-3 font-semibold">Keys</th>
+            <th class="px-4 py-3 font-semibold">Custom Provider</th>
+            <th class="px-4 py-3 font-semibold">Status</th>
+            <th class="px-4 py-3 text-right font-semibold">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each paginatedUsers as u (u.id)}
+            <tr class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40">
+              <td class="px-4 py-3">
+                <p class="font-semibold text-text-main">{u.name || 'Unnamed User'}</p>
+                <p class="mt-0.5 font-code text-[11px] text-text-muted">{u.id}</p>
+                <p class="mt-0.5 text-[11px] text-text-subtle">{u.email}</p>
+              </td>
+              <td class="px-4 py-3">
+                <span class="inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {planBadgeClass(u.planTier)}">
+                  {u.planTier || 'Free'}
+                </span>
+              </td>
+              <td class="px-4 py-3 font-code text-text-muted">{formatNumber(u.tokensUsed)}</td>
+              <td class="px-4 py-3">
+                <input
+                  type="number"
+                  bind:value={u.rpmLimit}
+                  class="w-16 rounded-[8px] border border-border bg-surface-2 px-2 py-1 font-code text-[11px] text-text-main outline-none focus:border-brand-500"
+                  title="RPM limit"
+                />
+              </td>
+              <td class="px-4 py-3">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 font-code text-xs hover:opacity-80 cursor-pointer"
+                  onclick={() => openKeyModal(u)}
+                  title="Active / Inactive API keys"
+                >
+                  <Key class="h-3.5 w-3.5 text-brand-400" />
+                  <span class="font-semibold text-emerald-400">{u.activeKeysCount ?? 0}</span>
+                  <span class="text-text-subtle">/</span>
+                  <span class="text-zinc-400">{u.inactiveKeysCount ?? 0}</span>
+                </button>
+              </td>
+              <td class="px-4 py-3">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer transition-colors {!customProvidersAllowed
+                    ? 'border-zinc-700/60 bg-zinc-900/60 text-zinc-500 opacity-60'
+                    : (u.customProviderKeysCount ?? 0) > 0
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+                      : 'border-border bg-surface-2 text-text-muted hover:text-text-main hover:border-brand-500/40'}"
+                  onclick={() => openCustomProviderSheet(u)}
+                  title={!customProvidersAllowed
+                    ? 'Custom providers disallowed for users'
+                    : (u.customProviderKeysCount ?? 0) > 0
+                      ? `${u.customProviderKeysCount} custom provider key(s) attached`
+                      : 'No custom provider connected (0)'}
+                >
+                  <Server class="h-3 w-3" />
+                  {#if !customProvidersAllowed}
+                    <span>Off</span>
+                  {:else if (u.customProviderKeysCount ?? 0) > 0}
+                    <span>Connected · {u.customProviderKeysCount}</span>
+                  {:else}
+                    <span>0</span>
+                  {/if}
+                </button>
+              </td>
+              <td class="px-4 py-3">
+                <button
+                  type="button"
+                  onclick={() => toggleBan(u)}
+                  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer {u.isBanned
+                    ? 'border-red-500/40 bg-red-500/10 text-red-400'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'}"
+                  title={u.isBanned ? 'Click to activate' : 'Click to ban'}
+                >
+                  <span class="h-1.5 w-1.5 rounded-full {u.isBanned ? 'bg-red-400' : 'bg-emerald-400'}"></span>
+                  {u.isBanned ? 'Banned' : 'Active'}
+                </button>
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onclick={() => saveInline(u)}
+                    disabled={saving}
+                    class="rounded-[8px] border border-emerald-600/60 bg-emerald-950/20 p-1.5 text-emerald-400 hover:bg-emerald-900/40 cursor-pointer disabled:opacity-50"
+                    title="Save quota"
+                  >
+                    {#if savedId === u.id}<Check class="h-3.5 w-3.5" />{:else}<Save class="h-3.5 w-3.5" />{/if}
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => openEditModal(u)}
+                    class="rounded-[8px] border border-border bg-surface-2 p-1.5 text-text-muted hover:text-text-main cursor-pointer"
+                    title="Edit user"
+                  >
+                    <Edit2 class="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => confirmDelete(u)}
+                    class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer"
+                    title="Delete user"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="flex items-center justify-between text-xs text-text-muted">
+      <span>
+        Page {Math.min(currentPage, totalPages)} of {totalPages}
+      </span>
+      <div class="flex items-center gap-1">
+        <button type="button" class="rounded-[8px] border border-border p-1.5 cursor-pointer hover:text-text-main disabled:opacity-40" onclick={() => (currentPage = 1)} disabled={currentPage === 1}><ChevronsLeft class="h-4 w-4" /></button>
+        <button type="button" class="rounded-[8px] border border-border p-1.5 cursor-pointer hover:text-text-main disabled:opacity-40" onclick={() => (currentPage -= 1)} disabled={currentPage === 1}><ChevronLeft class="h-4 w-4" /></button>
+        <button type="button" class="rounded-[8px] border border-border p-1.5 cursor-pointer hover:text-text-main disabled:opacity-40" onclick={() => (currentPage += 1)} disabled={currentPage >= totalPages}><ChevronRight class="h-4 w-4" /></button>
+        <button type="button" class="rounded-[8px] border border-border p-1.5 cursor-pointer hover:text-text-main disabled:opacity-40" onclick={() => (currentPage = totalPages)} disabled={currentPage >= totalPages}><ChevronsRight class="h-4 w-4" /></button>
+      </div>
+    </div>
+  {/if}
+</div>
+
+<Modal
+  isOpen={showEditModal}
+  onClose={closeEditModal}
+  title={editingUser ? 'Edit User' : 'Add User'}
+  icon="person"
+  size="lg"
+>
+  <div class="space-y-4">
+    {#if formError}
+      <div class="flex items-center gap-2 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+        <AlertCircle class="h-4 w-4" />{formError}
+      </div>
+    {/if}
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-name">Name</label>
+        <input id="user-name" bind:value={formName} placeholder="e.g. Hasan Ali" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-email">Email / Phone <span class="text-brand-400">*</span></label>
+        <input id="user-email" bind:value={formEmail} placeholder="hasan@example.com" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan">Plan Tier</label>
+        <select id="user-plan" bind:value={formPlanTier} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500">
+          {#each planPresets as preset}<option value={preset}>{preset}</option>{/each}
+          {#if editingUser && !planPresets.includes(formPlanTier)}<option value={formPlanTier}>{formPlanTier}</option>{/if}
+        </select>
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-rpm">RPM Limit</label>
+        <input id="user-rpm" type="number" bind:value={formRpmLimit} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-models">Allowed Models</label>
+        <input id="user-models" bind:value={formAllowedModels} placeholder="Comma-separated IDs or * for all" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+      </div>
+    </div>
+    <div>
+      <span class="mb-1.5 block text-xs font-semibold text-text-main">Status</span>
+      <div class="flex gap-2">
+        <button type="button" onclick={() => (formIsBanned = false)} class="rounded-[10px] border px-3 py-1.5 text-xs font-medium cursor-pointer {!formIsBanned ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300' : 'border-border text-text-muted'}">Active</button>
+        <button type="button" onclick={() => (formIsBanned = true)} class="rounded-[10px] border px-3 py-1.5 text-xs font-medium cursor-pointer {formIsBanned ? 'border-red-500/50 bg-red-500/15 text-red-300' : 'border-border text-text-muted'}">Banned</button>
+      </div>
+    </div>
+  </div>
+  {#snippet footer()}
+    <button type="button" onclick={closeEditModal} class="rounded-[10px] border border-border px-4 py-2 text-xs font-medium text-text-muted hover:text-text-main cursor-pointer">Cancel</button>
+    <button type="button" onclick={saveUser} disabled={saving} class="rounded-[10px] bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-500 cursor-pointer disabled:opacity-50">
+      {saving ? 'Saving...' : editingUser ? 'Save Changes' : 'Create User'}
+    </button>
+  {/snippet}
+</Modal>
+
+<Modal isOpen={showDeleteConfirm} onClose={() => (showDeleteConfirm = false)} title="Delete User" icon="delete" size="sm">
+  <p class="text-sm text-text-muted">
+    Delete <span class="font-semibold text-text-main">{deletingUser?.name || deletingUser?.email}</span>? All linked API keys and model access rules will be revoked. This cannot be undone.
+  </p>
+  {#snippet footer()}
+    <button type="button" onclick={() => (showDeleteConfirm = false)} class="rounded-[10px] border border-border px-4 py-2 text-xs font-medium text-text-muted cursor-pointer">Cancel</button>
+    <button type="button" onclick={deleteUser} disabled={saving} class="rounded-[10px] bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50">Delete</button>
+  {/snippet}
+</Modal>
+
+{#if showKeyModal && keyModalUser}
+  <div class="fixed inset-0 z-50 flex justify-end">
+    <button
+      type="button"
+      class="fixed inset-0 bg-black/55 backdrop-blur-sm"
+      aria-label="Close API keys sheet"
+      onclick={closeKeySheet}
+    ></button>
+    <aside
+      class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="User API Keys"
+    >
+      <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+        <div class="flex items-center gap-2 min-w-0 flex-wrap">
+          <Key class="h-4 w-4 shrink-0 text-brand-500" />
+          <h2 class="truncate text-sm font-bold text-text-main">API Keys & Endpoint</h2>
+          <span
+            class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold {userApiKeys.length > 0
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+              : 'border-border bg-surface-2 text-text-muted'}"
+          >
+            {userApiKeys.length}
+          </span>
+          <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-brand-300">
+            {keyModalUser.planTier || 'free'}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="rounded-[8px] border border-border bg-surface-2 p-1.5 text-text-muted hover:text-text-main cursor-pointer shrink-0"
+          onclick={closeKeySheet}
+          aria-label="Close"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      <div class="flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
+        {#if userApiKeysError}
+          <div class="flex items-center gap-2 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+            <AlertCircle class="h-4 w-4 shrink-0" />
+            <span>{userApiKeysError}</span>
+          </div>
+        {/if}
+
+        <div class="space-y-1.5">
+
+          {#if userApiKeysLoading}
+            <div class="rounded-[8px] border border-border bg-surface-2/60 p-3 text-center text-xs text-text-muted">
+              Loading API keys...
+            </div>
+          {:else if userApiKeys.length === 0}
+            <div class="rounded-[8px] border border-dashed border-border bg-surface-2/40 p-4 text-center">
+              <p class="font-code text-base font-bold text-text-main">0</p>
+              <p class="mt-0.5 text-xs text-text-muted">No API keys created for this user yet.</p>
+            </div>
+          {:else}
+            <div class="space-y-1.5">
+              {#each userApiKeys as k (k.id)}
+                <div class="rounded-[8px] border border-border bg-surface-2/60 p-2 space-y-1">
+                  <div class="flex items-center justify-between gap-1.5 rounded-[6px] border border-border bg-surface-1 px-2 py-1">
+                    <code class="truncate font-code text-[11px] text-brand-300" title={k.key || k.keyDisplay || k.id}>{k.key || k.keyDisplay || k.id}</code>
+                    <div class="flex items-center gap-0.5 shrink-0">
+                      {#if k.key}
+                        <button
+                          type="button"
+                          class="rounded border border-border p-0.5 text-text-muted hover:text-text-main cursor-pointer"
+                          onclick={() => copyText(k.key, k.id)}
+                          title="Copy key"
+                        >
+                          {#if copiedId === k.id}<Check class="h-3 w-3 text-emerald-400" />{:else}<Copy class="h-3 w-3" />{/if}
+                        </button>
+                      {/if}
+                      <button
+                        type="button"
+                        disabled={deletingUserKeyId === k.id}
+                        onclick={() => handleDeleteUserApiKey(k)}
+                        class="rounded border border-transparent p-0.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer disabled:opacity-50"
+                        title="Delete API key"
+                      >
+                        <Trash2 class="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between gap-2 text-[10px]">
+                    <span
+                      class="rounded-full border px-1.5 py-0 font-semibold leading-4 {isKeyExpired(k)
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                        : k.isActive === 1
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                          : 'border-red-500/40 bg-red-500/10 text-red-400'}"
+                    >
+                      {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Active' : 'Disabled'}
+                    </span>
+                    <div class="flex items-center gap-1">
+                      <span class="text-text-muted">{getKeyExpiry(k) ? 'Expires:' : 'No expiry'}</span>
+                      <input
+                        type="date"
+                        value={getKeyExpiry(k)}
+                        onchange={(e) => handleUpdateKeyExpiry(k.id, e.currentTarget.value)}
+                        class="rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] text-text-main outline-none focus:border-brand-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="mt-5 space-y-2">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-base text-brand-500">api</span>
+              <h3 class="text-xs font-bold text-text-main">API Endpoints by Use Case</h3>
+            </div>
+            <p class="text-[11px] leading-relaxed text-text-muted">
+              Apni project key ke saath har kaam ke liye sahi API integrate karein. Neeche har endpoint ke saath
+              aapki key ka ready curl command hai — copy karein aur chalayein.
+            </p>
+            {#each useCaseApis as item}
+              <div class="rounded-[10px] border border-border bg-surface-1/60 p-2.5 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="material-symbols-outlined text-sm text-brand-400 shrink-0">{item.icon}</span>
+                    <span class="truncate text-[11px] font-semibold text-text-main">{item.use}</span>
+                  </div>
+                  <span class="shrink-0 rounded border border-brand-500/40 bg-brand-500/10 px-1.5 py-0 text-[9px] font-bold text-brand-400">
+                    {item.method}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <code class="min-w-0 truncate text-[10px] text-text-muted">{item.path}</code>
+                  <button
+                    type="button"
+                    onclick={() => copyText(useCaseCurl(userApiKeys[0]?.key || keyModalUser?.apiKey || '<your-project-key>', item), `usecase-${item.path}`)}
+                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] text-text-muted hover:border-brand-500/50 hover:text-brand-400 cursor-pointer"
+                    title="Copy curl with your project key"
+                  >
+                    {#if copiedId === `usecase-${item.path}`}<Check class="h-3 w-3 text-emerald-400" />{:else}<Copy class="h-3 w-3" />{/if}
+                    <span>Copy curl</span>
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+
+      <form class="shrink-0 border-t border-border-subtle bg-surface/95 px-5 py-3.5 space-y-2" onsubmit={handleCreateUserApiKey}>
+        <div class="flex items-center justify-between text-xs">
+          <label class="font-semibold text-text-main" for="user-new-key-expiry">Expiry Date</label>
+          <span class="text-[11px] text-text-subtle">Optional</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <input
+            id="user-new-key-expiry"
+            type="date"
+            bind:value={newKeyExpiry}
+            class="flex-1 min-w-0 h-9 rounded-[8px] border border-border bg-surface-1 px-3 text-xs text-text-main outline-none focus:border-brand-500"
+          />
+          <button
+            type="submit"
+            disabled={creatingUserKey}
+            class="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-brand-500 px-3.5 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>{creatingUserKey ? 'Creating...' : 'Create API Key'}</span>
+          </button>
+        </div>
+      </form>
+    </aside>
+  </div>
+{/if}
+
+{#if showCustomProviderSheet && sheetUser}
+  <div class="fixed inset-0 z-50 flex justify-end">
+    <button
+      type="button"
+      class="fixed inset-0 bg-black/55 backdrop-blur-sm"
+      aria-label="Close custom provider sheet"
+      onclick={closeCustomProviderSheet}
+    ></button>
+    <aside
+      class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Custom Provider Keys"
+    >
+      <div class="flex items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <Server class="h-4 w-4 shrink-0 text-brand-500" />
+            <h2 class="truncate text-base font-bold text-text-main">Custom Provider Keys</h2>
+          </div>
+          <p class="mt-0.5 truncate text-xs text-text-muted">
+            {sheetUser.name || sheetUser.email}
+            <span class="font-code text-[11px] text-text-subtle">({sheetUser.id})</span>
+          </p>
+          <div class="mt-2">
+            <span
+              class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {sheetKeys.length > 0
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                : 'border-border bg-surface-2 text-text-muted'}"
+            >
+              <span class="h-1.5 w-1.5 rounded-full {sheetKeys.length > 0 ? 'bg-emerald-400' : 'bg-zinc-500'}"></span>
+              {sheetKeys.length > 0 ? `Connected · ${sheetKeys.length} ${sheetKeys.length === 1 ? 'key' : 'keys'}` : 'Not connected · 0'}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="rounded-[8px] border border-border bg-surface-2 p-1.5 text-text-muted hover:text-text-main cursor-pointer"
+          onclick={closeCustomProviderSheet}
+          aria-label="Close"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      <div class="flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
+        {#if sheetError}
+          <div class="flex items-center gap-2 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+            <AlertCircle class="h-4 w-4 shrink-0" />
+            <span>{sheetError}</span>
+          </div>
+        {/if}
+
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attached Keys</h3>
+            <span class="font-code text-xs font-semibold text-text-main">{sheetKeys.length}</span>
+          </div>
+
+          {#if sheetLoading}
+            <div class="rounded-[10px] border border-border bg-surface-2/60 p-4 text-center text-xs text-text-muted">
+              Loading custom provider keys...
+            </div>
+          {:else if sheetKeys.length === 0}
+            <div class="rounded-[10px] border border-dashed border-border bg-surface-2/40 p-5 text-center">
+              <p class="font-code text-lg font-bold text-text-main">0</p>
+              <p class="mt-1 text-xs text-text-muted">No custom provider connected for this user yet.</p>
+            </div>
+          {:else}
+            <div class="space-y-2">
+              {#each sheetKeys as item (item.id)}
+                <div class="flex items-start justify-between gap-3 rounded-[10px] border border-border bg-surface-2/60 p-3">
+                  <div class="min-w-0 space-y-1">
+                    <div class="flex items-center gap-2">
+                      <span class="truncate text-xs font-semibold text-text-main">{item.name || item.provider}</span>
+                      <span class="rounded border border-border bg-surface-1 px-1.5 py-0.5 font-code text-[10px] text-text-muted">
+                        {item.providerName || item.provider}
+                      </span>
+                      {#if item.isActive === 0}
+                        <span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          Paused
+                        </span>
+                      {/if}
+                    </div>
+                    <p class="font-code text-[11px] text-brand-300">{item.keyDisplay || '••••'}</p>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-300 cursor-pointer disabled:opacity-50"
+                      disabled={togglingConnId === item.id}
+                      onclick={() => handleToggleCustomProviderPause(item)}
+                      title={item.isActive === 0 ? 'Resume custom provider key' : 'Pause custom provider key'}
+                    >
+                      {#if item.isActive === 0}
+                        <Play class="h-3.5 w-3.5" />
+                      {:else}
+                        <Pause class="h-3.5 w-3.5" />
+                      {/if}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer disabled:opacity-50"
+                      disabled={deletingConnId === item.id}
+                      onclick={() => handleDeleteCustomProvider(item.id)}
+                      title="Remove custom provider key"
+                    >
+                      <Trash2 class="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        {#if customProvidersAllowed}
+          <form class="space-y-3 rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
+          <div>
+            <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-base-url">Base URL</label>
+            <input
+              id="cp-base-url"
+              type="url"
+              bind:value={attachBaseUrl}
+              placeholder="https://api.example.com/v1"
+              required
+              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-api-key">API Key</label>
+            <input
+              id="cp-api-key"
+              type="password"
+              bind:value={attachApiKey}
+              placeholder="sk-..."
+              required
+              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={attaching || !attachBaseUrl.trim() || !attachApiKey.trim()}
+            class="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] bg-brand-500 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            {attaching ? 'Attaching...' : 'Attach Key'}
+          </button>
+          </form>
+        {:else}
+          <div class="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center justify-between gap-3">
+            <span>Custom providers are disallowed for users.</span>
+            <button
+              type="button"
+              onclick={toggleGlobalCustomProviders}
+              class="rounded-[8px] bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer shrink-0"
+            >
+              Allow Now
+            </button>
+          </div>
+        {/if}
+      </div>
+    </aside>
+  </div>
+{/if}
