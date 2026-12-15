@@ -16,7 +16,7 @@
     ChevronRight,
     ChevronsLeft,
     ChevronsRight,
-    Save,
+    Eye,
     Zap,
     Copy,
     Users,
@@ -34,6 +34,12 @@
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import Modal from '../lib/ui/Modal.svelte'
+
+  interface Props {
+    onSelectUser?: (user: ResellerUser) => void
+  }
+
+  let { onSelectUser }: Props = $props()
 
   const scope = getWebsiteScope()
 
@@ -746,7 +752,10 @@
         <tbody>
           {#each paginatedUsers as u (u.id)}
             {@const webLink = u.subdomain || (u.email && !u.email.includes('@') ? u.email : '')}
-            <tr class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40">
+            <tr
+              class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40 cursor-pointer"
+              onclick={() => onSelectUser?.(u)}
+            >
               <td class="px-4 py-3">
                 <p class="font-semibold text-text-main">{u.name || 'Unnamed User'}</p>
                 <p class="mt-0.5 font-code text-[11px] text-text-muted">{u.id}</p>
@@ -761,6 +770,7 @@
                     href={webLink.startsWith('http://') || webLink.startsWith('https://') ? webLink : `https://${webLink}`}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onclick={(e) => e.stopPropagation()}
                     class="mt-0.5 block max-w-[200px] truncate font-code text-[11px] text-brand-400 hover:underline"
                     title={webLink}
                   >{webLink}</a>
@@ -818,7 +828,10 @@
                 <button
                   type="button"
                   class="inline-flex items-center gap-1 font-code text-xs hover:opacity-80 cursor-pointer"
-                  onclick={() => openKeyModal(u)}
+                  onclick={(e) => {
+                    e.stopPropagation()
+                    openKeyModal(u)
+                  }}
                   title="Active / Inactive API keys"
                 >
                   <Key class="h-3.5 w-3.5 text-brand-400" />
@@ -835,7 +848,10 @@
                     : (u.customProviderKeysCount ?? 0) > 0
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
                       : 'border-border bg-surface-2 text-text-muted hover:text-text-main hover:border-brand-500/40'}"
-                  onclick={() => openCustomProviderSheet(u)}
+                  onclick={(e) => {
+                    e.stopPropagation()
+                    openCustomProviderSheet(u)
+                  }}
                   title={!customProvidersAllowed
                     ? 'Custom providers disallowed for users'
                     : (u.customProviderKeysCount ?? 0) > 0
@@ -855,7 +871,10 @@
               <td class="px-4 py-3">
                 <button
                   type="button"
-                  onclick={() => toggleBan(u)}
+                  onclick={(e) => {
+                    e.stopPropagation()
+                    toggleBan(u)
+                  }}
                   class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer {u.isBanned
                     ? 'border-red-500/40 bg-red-500/10 text-red-400'
                     : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'}"
@@ -869,16 +888,21 @@
                 <div class="flex items-center justify-end gap-1">
                   <button
                     type="button"
-                    onclick={() => saveInline(u)}
-                    disabled={saving}
-                    class="rounded-[8px] border border-emerald-600/60 bg-emerald-950/20 p-1.5 text-emerald-400 hover:bg-emerald-900/40 cursor-pointer disabled:opacity-50"
-                    title="Save quota"
+                    onclick={(e) => {
+                      e.stopPropagation()
+                      onSelectUser?.(u)
+                    }}
+                    class="rounded-[8px] border border-brand-500/40 bg-brand-500/10 p-1.5 text-brand-400 hover:bg-brand-500/20 cursor-pointer"
+                    title="View user details"
                   >
-                    {#if savedId === u.id}<Check class="h-3.5 w-3.5" />{:else}<Save class="h-3.5 w-3.5" />{/if}
+                    <Eye class="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
-                    onclick={() => openEditModal(u)}
+                    onclick={(e) => {
+                      e.stopPropagation()
+                      openEditModal(u)
+                    }}
                     class="rounded-[8px] border border-border bg-surface-2 p-1.5 text-text-muted hover:text-text-main cursor-pointer"
                     title="Edit user"
                   >
@@ -886,7 +910,10 @@
                   </button>
                   <button
                     type="button"
-                    onclick={() => confirmDelete(u)}
+                    onclick={(e) => {
+                      e.stopPropagation()
+                      confirmDelete(u)
+                    }}
                     class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer"
                     title="Delete user"
                   >

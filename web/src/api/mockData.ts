@@ -581,14 +581,6 @@ const DEMO_USERS: ResellerUser[] = [
   },
 ]
 
-const DEMO_USERS_STATS: UsersSummaryStats = {
-  totalUsers: 2,
-  activeUsers: 2,
-  bannedUsers: 0,
-  totalBudget: 6000000,
-  totalTokensUsed: 1626600,
-}
-
 const DEMO_API_KEYS: APIKey[] = [
   {
     id: 'key-demo-1',
@@ -2947,8 +2939,43 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
 
   // Reseller Users
   if (pathname === '/api/users') {
-    if (upperMethod === 'GET') return { users: DEMO_USERS, stats: DEMO_USERS_STATS }
-    if (upperMethod === 'POST') return { ok: true, user: { ...DEMO_USERS[0], ...parsedBody, id: `user-demo-${Date.now()}` } }
+    if (upperMethod === 'GET') {
+      const stats: UsersSummaryStats = {
+        totalUsers: DEMO_USERS.length,
+        activeUsers: DEMO_USERS.filter((u) => !u.isBanned).length,
+        bannedUsers: DEMO_USERS.filter((u) => u.isBanned).length,
+        totalBudget: DEMO_USERS.reduce((acc, u) => acc + (u.tokenBudget || 0), 0),
+        totalTokensUsed: DEMO_USERS.reduce((acc, u) => acc + (u.tokensUsed || 0), 0),
+      }
+      return { users: DEMO_USERS, stats }
+    }
+    if (upperMethod === 'POST') {
+      const created: ResellerUser = {
+        ...DEMO_USERS[0],
+        ...parsedBody,
+        id: typeof parsedBody?.id === 'string' && parsedBody.id ? parsedBody.id : `user-demo-${Date.now()}`,
+        tokensUsed: 0,
+        createdAt: NOW,
+        updatedAt: NOW,
+      }
+      DEMO_USERS.push(created)
+      return { ok: true, user: created }
+    }
+    if (upperMethod === 'PUT' || upperMethod === 'PATCH') {
+      const idx = DEMO_USERS.findIndex((u) => u.id === parsedBody?.id)
+      if (idx >= 0) {
+        DEMO_USERS[idx] = { ...DEMO_USERS[idx], ...parsedBody, updatedAt: NOW }
+      }
+      return { ok: true }
+    }
+    if (upperMethod === 'DELETE') {
+      const id = url.searchParams.get('id')
+      if (id) {
+        const idx = DEMO_USERS.findIndex((u) => u.id === id)
+        if (idx >= 0) DEMO_USERS.splice(idx, 1)
+      }
+      return { ok: true }
+    }
     return { ok: true }
   }
   if (/^\/api\/users\/[^/]+\/custom-providers/.test(pathname)) {

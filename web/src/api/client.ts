@@ -64,11 +64,20 @@ export interface LimitsTargetOption {
   providerId?: string
 }
 
+export interface UserModelLimit {
+  targetId: string
+  targetName?: string
+  providerId?: string
+  limitMode: 'limited' | 'unlimited'
+  tokenLimit: number
+}
+
 export interface ResellerUser {
   id: string
   email: string
   name: string
   planTier: string
+  planMode?: 'limited' | 'unlimited'
   planActivatedAt?: string
   planExpiresAt?: string
   tokenBudget: number
@@ -77,6 +86,7 @@ export interface ResellerUser {
   isBanned: boolean
   subdomain?: string
   allowedModels?: string
+  modelLimits?: UserModelLimit[]
   apiKey?: string
   keysCount?: number
   activeKeysCount?: number

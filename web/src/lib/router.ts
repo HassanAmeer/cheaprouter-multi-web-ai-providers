@@ -271,6 +271,7 @@ export function pathToTab(pathname: string): ActiveTab {
     return 'console-log'
   }
   if (normalized.includes('manage-models')) return 'manage-models'
+  if (normalized.startsWith('/dashboard/users') || normalized.startsWith('/users')) return 'users'
   if (normalized.includes('api-keys')) return 'users'
   if (normalized.includes('api-reference') || normalized.includes('api-docs')) return 'api-docs'
   if (normalized.includes('playground')) return 'playground'
@@ -300,6 +301,24 @@ export function parseProviderId(pathname: string): string | null {
 
 export function providerPath(providerId: string): string {
   return `/dashboard/providers/${encodeURIComponent(providerId)}`
+}
+
+export function parseUserId(pathname: string): string | null {
+  if (!pathname) return null
+  const clean = pathname.trim().split('?')[0].split('#')[0]
+  const normalized = clean.replace(/\/+$/, '')
+  const match = normalized.match(/^(?:\/dashboard)?\/users\/([^/]+)$/)
+  if (match) {
+    const id = match[1].toLowerCase()
+    if (id !== 'new' && id !== 'users') {
+      return decodeURIComponent(match[1])
+    }
+  }
+  return null
+}
+
+export function userPath(userId: string): string {
+  return `/dashboard/users/${encodeURIComponent(userId)}`
 }
 
 export interface MediaProviderRoute {

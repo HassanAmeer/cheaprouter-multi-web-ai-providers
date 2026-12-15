@@ -15,6 +15,7 @@
   import CliToolsView from './components/CliToolsView.svelte'
   import ManageModelsView from './components/ManageModelsView.svelte'
   import UsersView from './components/UsersView.svelte'
+  import UserDetailView from './components/UserDetailView.svelte'
   import ProjectsView from './components/websites/ProjectsView.svelte'
   import ApiDocsView from './components/ApiDocsView.svelte'
   import PlaygroundView from './components/PlaygroundView.svelte'
@@ -44,7 +45,7 @@
   import PipeModelsView from './components/PipeModelsView.svelte'
   import LimitsBankView from './components/LimitsBankView.svelte'
   import TopBar from './components/TopBar.svelte'
-  import { parseMediaProvider, parseProviderId, pathToTab, providerPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
+  import { parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
   import { PROVIDER_CATALOG, loadProviderCatalog } from './lib/providers'
   import { getIconPath } from './components/connections/types'
   import { isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
@@ -110,6 +111,9 @@
   let selectedProviderId = $state<string | null>(
     typeof window !== 'undefined' ? parseProviderId(window.location.pathname) : null
   )
+  let selectedUserId = $state<string | null>(
+    typeof window !== 'undefined' ? parseUserId(window.location.pathname) : null
+  )
   let selectedMedia = $state<MediaProviderRoute | null>(
     typeof window !== 'undefined' ? parseMediaProvider(window.location.pathname) : null
   )
@@ -119,14 +123,29 @@
     typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/callback'
   )
 
-  function navigate(tab: ActiveTab, replace = false, providerId?: string | null) {
+  function navigate(tab: ActiveTab, replace = false, entityId?: string | null) {
     activeTab = tab
     selectedMedia = null
     if (tab === 'connections') {
-      selectedProviderId = providerId || null
-      const path = providerId ? providerPath(providerId) : TAB_ROUTES.connections
+      selectedUserId = null
+      selectedProviderId = entityId || null
+      const path = entityId ? providerPath(entityId) : TAB_ROUTES.connections
       if (typeof window !== 'undefined' && window.location.pathname !== path) {
-        const snapshot = { tab, providerId: providerId ?? null }
+        const snapshot = { tab, providerId: entityId ?? null }
+        if (replace) {
+          window.history.replaceState(snapshot, '', path)
+        } else {
+          window.history.pushState(snapshot, '', path)
+        }
+      }
+      return
+    }
+    if (tab === 'users') {
+      selectedProviderId = null
+      selectedUserId = entityId || null
+      const path = entityId ? userPath(entityId) : TAB_ROUTES.users
+      if (typeof window !== 'undefined' && window.location.pathname !== path) {
+        const snapshot = { tab, userId: entityId ?? null }
         if (replace) {
           window.history.replaceState(snapshot, '', path)
         } else {
@@ -136,6 +155,7 @@
       return
     }
     selectedProviderId = null
+    selectedUserId = null
     const path = TAB_ROUTES[tab]
     if (typeof window !== 'undefined' && window.location.pathname !== path) {
       const snapshot = { tab }
@@ -262,6 +282,7 @@
     function handlePopState() {
       activeTab = pathToTab(window.location.pathname)
       selectedProviderId = parseProviderId(window.location.pathname)
+      selectedUserId = parseUserId(window.location.pathname)
       selectedMedia = parseMediaProvider(window.location.pathname)
     }
     window.addEventListener('popstate', handlePopState)
@@ -632,7 +653,15 @@
             {:else if activeTab === 'projects'}
               <ProjectsView {navigate} {connections} />
             {:else if activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys'}
-              <UsersView />
+              {#if selectedUserId}
+                <UserDetailView
+                  userId={selectedUserId}
+                  onBack={() => navigate('users')}
+                  onNavigate={(next) => navigate(next)}
+                />
+              {:else}
+                <UsersView onSelectUser={(u) => navigate('users', false, u.id)} />
+              {/if}
             {:else if activeTab === 'api-docs'}
               <ApiDocsView />
             {:else if activeTab === 'playground'}

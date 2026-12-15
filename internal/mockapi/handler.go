@@ -477,15 +477,10 @@ func Handler() http.Handler {
 
 		// Users (Reseller / Multi-tenant)
 		case path == "/api/users":
+			users, stats := store.getUsersAndStats()
 			writeJSON(w, http.StatusOK, map[string]any{
-				"users": mockUsers(),
-				"stats": map[string]any{
-					"totalUsers":      3,
-					"activeUsers":     3,
-					"bannedUsers":     0,
-					"totalBudget":     15000000,
-					"totalTokensUsed": 4820500,
-				},
+				"users": users,
+				"stats": stats,
 			})
 
 		case strings.HasPrefix(path, "/api/users/") && strings.HasSuffix(path, "/keys"):
@@ -504,7 +499,7 @@ func Handler() http.Handler {
 						"targetId":       "openai/gpt-4o",
 						"targetName":     "GPT-4o",
 						"providerId":     "openai",
-						"totalTokenPool": 5000000,
+						"totalTokenPool": 200000000,
 						"consumedTokens": 1240000,
 						"rpmLimit":       60,
 						"tpmLimit":       120000,
@@ -513,6 +508,38 @@ func Handler() http.Handler {
 						"fallbackTarget": "anthropic/claude-sonnet-4-20250514",
 						"isActive":       true,
 						"createdAt":      "2026-11-01T00:00:00Z",
+						"updatedAt":      "2026-12-14T08:00:00Z",
+					},
+					{
+						"id":             "lim-2",
+						"targetType":     "model",
+						"targetId":       "anthropic/claude-sonnet-4-20250514",
+						"targetName":     "Claude Sonnet 4",
+						"providerId":     "anthropic",
+						"totalTokenPool": 100000000,
+						"consumedTokens": 840000,
+						"rpmLimit":       50,
+						"tpmLimit":       100000,
+						"resetWindow":    "monthly",
+						"onExhaustion":   "error",
+						"isActive":       true,
+						"createdAt":      "2026-11-05T00:00:00Z",
+						"updatedAt":      "2026-12-14T08:00:00Z",
+					},
+					{
+						"id":             "lim-3",
+						"targetType":     "model",
+						"targetId":       "gemini/gemini-2.5-flash",
+						"targetName":     "Gemini 2.5 Flash",
+						"providerId":     "gemini",
+						"totalTokenPool": 50000000,
+						"consumedTokens": 310000,
+						"rpmLimit":       120,
+						"tpmLimit":       240000,
+						"resetWindow":    "monthly",
+						"onExhaustion":   "error",
+						"isActive":       true,
+						"createdAt":      "2026-11-10T00:00:00Z",
 						"updatedAt":      "2026-12-14T08:00:00Z",
 					},
 				},
@@ -678,6 +705,32 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 			"success": true,
 			"token":   "demo-session-token",
 		})
+
+	// Reseller Users CRUD
+	case path == "/api/users" && r.Method == http.MethodPost:
+		body := readJSONBody(r)
+		user := store.createUser(body)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"user": user,
+		})
+
+	case path == "/api/users" && (r.Method == http.MethodPut || r.Method == http.MethodPatch):
+		body := readJSONBody(r)
+		user, ok := store.updateUser(body)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "user not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"user": user,
+		})
+
+	case path == "/api/users" && r.Method == http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		store.deleteUser(id)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	// Connections CRUD & reorder
 	case path == "/api/connections" && r.Method == http.MethodPost:
@@ -1778,6 +1831,7 @@ type mockStore struct {
 	proxyPools      []map[string]any
 	cliToolStatuses map[string]map[string]any
 	cliToolConfigs  map[string]map[string]any
+	users           []map[string]any
 	hermesProfiles   []string
 	hermesSettings   map[string]map[string]any
 	headroomRunning  bool
@@ -1804,6 +1858,7 @@ func newMockStore() *mockStore {
 		proxyPools:      mockProxyPools(),
 		cliToolStatuses: statuses,
 		cliToolConfigs:  mockCliToolConfigs(statuses),
+		users:           mockUsers(),
 		hermesProfiles:  []string{"default", "coding", "research"},
 		hermesSettings:  mockHermesSettings(),
 		headroomRunning: true,
@@ -4443,6 +4498,129 @@ func mockUsers() []map[string]any {
 			"createdAt":             "2026-11-20T00:00:00Z",
 			"updatedAt":             "2026-12-14T04:10:00Z",
 		},
+	}
+}
+
+func (s *mockStore) getUsersAndStats() ([]map[string]any, map[string]any) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]map[string]any, 0, len(s.users))
+	totalUsers := len(s.users)
+	activeUsers := 0
+	bannedUsers := 0
+	var totalBudget float64
+	var totalTokensUsed float64
+
+	for _, u := range s.users {
+		cp := make(map[string]any, len(u))
+		for k, v := range u {
+			cp[k] = v
+		}
+		out = append(out, cp)
+		if banned, _ := u["isBanned"].(bool); banned {
+			bannedUsers++
+		} else {
+			activeUsers++
+		}
+		totalBudget += asFloat(u["tokenBudget"])
+		totalTokensUsed += asFloat(u["tokensUsed"])
+	}
+
+	return out, map[string]any{
+		"totalUsers":      totalUsers,
+		"activeUsers":     activeUsers,
+		"bannedUsers":     bannedUsers,
+		"totalBudget":     totalBudget,
+		"totalTokensUsed": totalTokensUsed,
+	}
+}
+
+func (s *mockStore) createUser(body map[string]any) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	s.nextSeq++
+	id, _ := body["id"].(string)
+	if strings.TrimSpace(id) == "" {
+		id = fmt.Sprintf("usr-%d", s.nextSeq)
+	}
+	user := map[string]any{
+		"id":                      id,
+		"email":                   body["email"],
+		"name":                    body["name"],
+		"planTier":                body["planTier"],
+		"planMode":                body["planMode"],
+		"tokenBudget":             body["tokenBudget"],
+		"tokensUsed":              0,
+		"rpmLimit":                body["rpmLimit"],
+		"isBanned":                body["isBanned"],
+		"subdomain":               body["subdomain"],
+		"allowedModels":           body["allowedModels"],
+		"modelLimits":             body["modelLimits"],
+		"keysCount":               0,
+		"activeKeysCount":         0,
+		"inactiveKeysCount":       0,
+		"customProviderKeysCount": 0,
+		"createdAt":               now,
+		"updatedAt":               now,
+	}
+	if v, ok := body["planActivatedAt"]; ok {
+		user["planActivatedAt"] = v
+	}
+	if v, ok := body["planExpiresAt"]; ok {
+		user["planExpiresAt"] = v
+	}
+	s.users = append(s.users, user)
+	return user
+}
+
+func (s *mockStore) updateUser(body map[string]any) (map[string]any, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	id, _ := body["id"].(string)
+	for _, u := range s.users {
+		if uid, _ := u["id"].(string); uid == id {
+			for k, v := range body {
+				if k == "id" {
+					continue
+				}
+				u[k] = v
+			}
+			u["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
+			return u, true
+		}
+	}
+	return nil, false
+}
+
+func (s *mockStore) deleteUser(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	filtered := make([]map[string]any, 0, len(s.users))
+	for _, u := range s.users {
+		if uid, _ := u["id"].(string); uid != id {
+			filtered = append(filtered, u)
+		}
+	}
+	s.users = filtered
+}
+
+func asFloat(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
 	}
 }
 
