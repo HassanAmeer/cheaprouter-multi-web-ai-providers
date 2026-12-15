@@ -1,6 +1,7 @@
 export type ActiveTab =
   | 'login'
   | 'home'
+  | 'flow'
   | 'endpoint'
   | 'connections'
   | 'combos'
@@ -39,6 +40,7 @@ export type ActiveTab =
 export const TAB_ROUTES: Record<ActiveTab, string> = {
   login: '/login',
   home: '/dashboard',
+  flow: '/dashboard/flow',
   endpoint: '/dashboard/endpoint',
   connections: '/dashboard/providers',
   combos: '/dashboard/combos',
@@ -98,6 +100,8 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/home': 'analytics',
 
   // connections / providers
+  '/dashboard/flow': 'flow',
+  '/flow': 'flow',
   '/dashboard/providers': 'connections',
   '/dashboard/connections': 'connections',
   '/providers': 'connections',
@@ -250,6 +254,7 @@ export function pathToTab(pathname: string): ActiveTab {
     return ROUTE_TO_TAB[normalized]
   }
   if (normalized.includes('login')) return 'login'
+  if (normalized.includes('flow')) return 'flow'
   if (normalized.includes('home')) return 'home'
   if (normalized.includes('endpoint')) return 'endpoint'
   if (normalized.includes('embedding')) return 'media-embedding'

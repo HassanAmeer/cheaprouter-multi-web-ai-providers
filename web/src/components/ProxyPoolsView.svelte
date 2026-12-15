@@ -10,7 +10,7 @@
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
   import CountedSelect from '../lib/ui/CountedSelect.svelte'
-  import { api, getAuthHeaders, type ProxyPool } from '../api/client'
+  import { api, ApiError, type ProxyPool } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { parseProxyLine } from '../lib/proxy-import'
   import {
@@ -299,26 +299,18 @@
       onConfirm: async () => {
         confirmState = null
         try {
-          const res = await fetch(`/api/proxy-pools/${encodeURIComponent(pool.id)}`, {
-            method: 'DELETE',
-            headers: getAuthHeaders(),
-          })
-          if (res.ok) {
-            proxyPools = proxyPools.filter((item) => item.id !== pool.id)
-            notifications.success('Proxy pool deleted')
-            return
-          }
-          const data = await res.json().catch(() => ({}))
-          if (res.status === 409) {
+          await api.deleteProxyPool(pool.id)
+          proxyPools = proxyPools.filter((item) => item.id !== pool.id)
+          notifications.success('Proxy pool deleted')
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
             notifications.warning(
-              `Cannot delete: ${data.boundConnectionCount || 0} connection(s) are still using this pool.`
+              err.message || 'Cannot delete: connections are still using this pool.'
             )
           } else {
-            notifications.error(data.error || data?.error?.message || 'Failed to delete proxy pool')
+            console.log('Error deleting proxy pool:', err)
+            notifications.error(err instanceof Error ? err.message : 'Failed to delete proxy pool')
           }
-        } catch (err) {
-          console.log('Error deleting proxy pool:', err)
-          notifications.error('Failed to delete proxy pool')
         }
       },
     }
@@ -409,22 +401,15 @@
     }
   }
 
-  // The raw fetch is deliberate here: the gateway answers 409 while a pool is
-  // still bound, and the caller has to tell that apart from a real failure
-  // instead of collapsing both into one thrown Error.
   async function deletePools(ids: string[]): Promise<BulkOutcome> {
     const outcome: BulkOutcome = { ok: 0, blocked: 0, failed: 0 }
     for (const id of ids) {
       try {
-        const res = await fetch(`/api/proxy-pools/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: getAuthHeaders(),
-        })
-        if (res.ok) outcome.ok += 1
-        else if (res.status === 409) outcome.blocked += 1
+        await api.deleteProxyPool(id)
+        outcome.ok += 1
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) outcome.blocked += 1
         else outcome.failed += 1
-      } catch {
-        outcome.failed += 1
       }
     }
     return outcome

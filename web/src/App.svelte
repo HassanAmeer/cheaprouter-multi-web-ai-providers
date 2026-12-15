@@ -25,6 +25,7 @@
   import { parseProviderShareHash, type ProviderShareLink } from './lib/providerShare'
   import OAuthCallbackView from './components/connections/OAuthCallbackView.svelte'
   import EndpointView from './components/EndpointView.svelte'
+  import FlowView from './components/FlowView.svelte'
   import LoginView from './components/LoginView.svelte'
   import MediaKindView from './components/media/MediaKindView.svelte'
   import MediaProviderDetail from './components/media/MediaProviderDetail.svelte'
@@ -320,7 +321,9 @@
   const websiteScope = getWebsiteScope()
 
   const GLOBAL_TABS = new Set<ActiveTab>([
+    'flow',
     'connections',
+    'proxy-pools',
     'media-providers',
     'media-embedding',
     'media-image',
@@ -386,11 +389,15 @@
     if (!pid || pid === 'all' || typeof localStorage === 'undefined') return combos
     try {
       const raw = localStorage.getItem(`cheaprouter_project_combos_${pid}`)
-      const allowed: string[] = raw ? JSON.parse(raw) : []
+      if (!raw) return combos
+      const allowed: string[] = JSON.parse(raw)
+      if (!Array.isArray(allowed) || allowed.length === 0) return combos
       const set = new Set(allowed)
-      return combos.filter((c) => set.has(c.id) || set.has(c.name))
+      return combos.filter(
+        (c) => set.has(c.id) || set.has(c.name) || (c as Combo & { userId?: string }).userId === pid
+      )
     } catch {
-      return []
+      return combos
     }
   })
   // Connections whose last probe or request failed. `lastError` is what the
@@ -423,6 +430,7 @@
   const pageMeta: Record<ActiveTab, { title: string; description: string }> = {
     login: { title: 'Login', description: 'Authenticate to access cheaprouter-go' },
     home: { title: 'Analytics', description: 'Gateway overview — providers, combos, keys and traffic' },
+    flow: { title: 'Flow', description: 'Step-by-step setup and request routing flow' },
     endpoint: { title: 'API Endpoints', description: 'API endpoint and key configuration' },
     'manage-models': { title: 'Pipe Models', description: 'Activate, alias and test models across providers' },
     'api-keys': { title: 'API Keys', description: 'Manage API keys and access' },
@@ -595,7 +603,9 @@
               <span class="font-code text-xs">Connecting to cheaprouter-go Localhost Gateway (:20130)...</span>
             </div>
           {:else}
-            {#if activeTab === 'endpoint'}
+            {#if activeTab === 'flow'}
+              <FlowView {navigate} />
+            {:else if activeTab === 'endpoint'}
               <EndpointView apiKeys={scopedApiKeys} {settings} onRefresh={loadData} navigate={(tab) => navigate(tab)} />
             {:else if activeTab === 'connections'}
               <ConnectionsView

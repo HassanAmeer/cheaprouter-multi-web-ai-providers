@@ -184,20 +184,20 @@
 >
   {#if scope.activeWebsite === null}
   <!-- Brand header: cheaprouter-go with official favicon.svg logo -->
-  <div class="{iconRail ? 'px-2 py-4' : 'px-6 py-4'} flex flex-col gap-2 shrink-0">
+  <div class="p-2 flex flex-col shrink-0">
     <a
       href={TAB_ROUTES.endpoint}
       onclick={(e) => handleNav('endpoint', e)}
-      class="flex items-center {iconRail ? 'justify-center' : 'gap-3'} cursor-pointer group"
+      class="flex items-center {iconRail ? 'justify-center' : 'gap-2'} cursor-pointer group"
       title={iconRail ? displayBrandName : undefined}
     >
       <div
-        class="flex items-center justify-center size-16 flex-shrink-0 group-hover:scale-105 transition-transform overflow-hidden"
+        class="flex items-center justify-center {iconRail ? 'w-full h-14' : 'size-16'} flex-shrink-0 bg-transparent p-0 m-0 group-hover:scale-105 transition-transform overflow-hidden"
       >
         <img
           src={displayBrandLogo}
           alt={displayBrandName}
-          class="w-full h-full object-contain"
+          class="w-full h-full object-contain bg-transparent block"
         />
       </div>
       {#if !iconRail}
@@ -216,7 +216,7 @@
 
   <!-- Navigation -->
   <nav
-    class="flex-1 min-h-0 {iconRail ? 'px-2' : 'px-4'} py-2 space-y-0.5 overflow-y-auto custom-scrollbar"
+    class="flex-1 min-h-0 flex flex-col {iconRail ? 'px-2' : 'px-4'} py-2 space-y-0.5 overflow-y-auto custom-scrollbar"
   >
     {#if favoritesEnabled && visiblePins.length > 0}
       <div class="{iconRail ? '' : 'pt-1'} space-y-0.5">
@@ -278,7 +278,7 @@
         </div>
       </div>
     {/if}
-    {#each navGroups.filter((g) => (scope.activeWebsite === null ? g.id === 'top' || g.id === 'system' : g.id !== 'top' && g.id !== 'system')) as group (group.id)}
+    {#each navGroups.filter((g) => (scope.activeWebsite === null ? g.id === 'top' || g.id === 'system' : g.id !== 'top' && g.id !== 'system' && g.id !== 'bottom')) as group (group.id)}
       <!-- A labelled group folds like an accordion does, so an operator on a
            short screen can press the sections they are not using. Open is the
            default: the set holds the *collapsed* ids, so a build that never
@@ -318,7 +318,7 @@
         {/if}
 
         {#if groupOpen || group.label?.toLowerCase() === 'cheapproxy'}
-          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'console-log' && e.id !== 'logs' && e.id !== 'endpoint')) as entry (entry.id)}
+          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'proxy-pools' && e.id !== 'console-log' && e.id !== 'logs' && e.id !== 'endpoint')) as entry (entry.id)}
             {#if entry.id === 'cli-tools' && !iconRail}
               <div class="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/60">
                 Outgoing Data
@@ -437,60 +437,90 @@
                 <span class="text-[13px] flex-1">Projects</span>
               {/if}
             </a>
-
-            <div class="my-1.5 border-t border-border-subtle"></div>
-
-            <!-- Appearance tab -->
-            <a
-              href={TAB_ROUTES.settings}
-              onclick={(e) => handleNav('settings', e)}
-              title={iconRail ? 'Appearance' : undefined}
-              class="w-full flex items-center {iconRail
-                ? 'justify-center'
-                : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'settings'
-                ? 'bg-primary/10 text-primary font-medium'
-                : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
-            >
-              <span
-                class="material-symbols-outlined text-[18px] {activeTab === 'settings'
-                  ? 'fill-1'
-                  : 'group-hover:text-primary transition-colors'}"
-              >
-                palette
-              </span>
-              {#if !iconRail}
-                <span class="text-[13px] flex-1">Appearance</span>
-              {/if}
-            </a>
-
-            <div class="my-1.5 border-t border-border-subtle"></div>
-
-            <!-- Logs tab -->
-            <a
-              href={TAB_ROUTES['console-log']}
-              onclick={(e) => handleNav('console-log', e)}
-              title={iconRail ? 'Logs' : undefined}
-              class="w-full flex items-center {iconRail
-                ? 'justify-center'
-                : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'console-log'
-                ? 'bg-primary/10 text-primary font-medium'
-                : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
-            >
-              <span
-                class="material-symbols-outlined text-[18px] {activeTab === 'console-log'
-                  ? 'fill-1'
-                  : 'group-hover:text-primary transition-colors'}"
-              >
-                terminal
-              </span>
-              {#if !iconRail}
-                <span class="text-[13px] flex-1">Logs</span>
-              {/if}
-            </a>
           {/if}
         {/if}
       </div>
     {/each}
+
+    {#if scope.activeWebsite === null}
+      <div class="mt-auto pt-2 space-y-0.5">
+        <div class="my-1.5 border-t border-border-subtle"></div>
+        {#if !iconRail}
+          <p class="px-3 pt-1 pb-1 text-[11px] font-semibold text-text-muted/60 uppercase tracking-wider">
+            Settings
+          </p>
+        {/if}
+
+        <!-- Proxy Pools tab -->
+        <a
+          href={TAB_ROUTES['proxy-pools']}
+          onclick={(e) => handleNav('proxy-pools', e)}
+          title={iconRail ? 'Proxy Pools' : undefined}
+          class="w-full flex items-center {iconRail
+            ? 'justify-center'
+            : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'proxy-pools'
+            ? 'bg-primary/10 text-primary font-medium'
+            : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+        >
+          <span
+            class="material-symbols-outlined text-[18px] {activeTab === 'proxy-pools'
+              ? 'fill-1'
+              : 'group-hover:text-primary transition-colors'}"
+          >
+            lan
+          </span>
+          {#if !iconRail}
+            <span class="text-[13px] flex-1">Proxy Pools</span>
+          {/if}
+        </a>
+
+        <!-- Logs tab -->
+        <a
+          href={TAB_ROUTES['console-log']}
+          onclick={(e) => handleNav('console-log', e)}
+          title={iconRail ? 'Logs' : undefined}
+          class="w-full flex items-center {iconRail
+            ? 'justify-center'
+            : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'console-log'
+            ? 'bg-primary/10 text-primary font-medium'
+            : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+        >
+          <span
+            class="material-symbols-outlined text-[18px] {activeTab === 'console-log'
+              ? 'fill-1'
+              : 'group-hover:text-primary transition-colors'}"
+          >
+            terminal
+          </span>
+          {#if !iconRail}
+            <span class="text-[13px] flex-1">Logs</span>
+          {/if}
+        </a>
+
+        <!-- Appearance tab -->
+        <a
+          href={TAB_ROUTES.settings}
+          onclick={(e) => handleNav('settings', e)}
+          title={iconRail ? 'Appearance' : undefined}
+          class="w-full flex items-center {iconRail
+            ? 'justify-center'
+            : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'settings'
+            ? 'bg-primary/10 text-primary font-medium'
+            : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+        >
+          <span
+            class="material-symbols-outlined text-[18px] {activeTab === 'settings'
+              ? 'fill-1'
+              : 'group-hover:text-primary transition-colors'}"
+          >
+            palette
+          </span>
+          {#if !iconRail}
+            <span class="text-[13px] flex-1">Appearance</span>
+          {/if}
+        </a>
+      </div>
+    {/if}
   </nav>
 
   <!-- Bottom Logout button -->

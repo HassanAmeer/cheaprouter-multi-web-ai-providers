@@ -11,6 +11,7 @@
     id: string
     name: string
     apiType?: string
+    isCustom?: boolean
     stats: ProviderStats
     noAuth?: boolean
     onClick: () => void
@@ -21,6 +22,7 @@
     id,
     name,
     apiType,
+    isCustom = false,
     stats,
     noAuth = false,
     onClick,
@@ -75,7 +77,7 @@
               <Badge variant="error" size="sm" dot>
                 {stats.errorCount} Error
               </Badge>
-              {#if stats.connected > 0}
+              {#if !isCustom && stats.connected > 0}
                 <Badge variant="success" size="sm" dot>
                   {stats.connected} Connected
                 </Badge>
@@ -83,41 +85,23 @@
             {:else if noAuth}
               <Badge variant="success" size="sm" dot>Ready</Badge>
             {:else if stats.connected > 0}
-              <Badge variant="success" size="sm" dot>
-                {stats.connected} Connected
-              </Badge>
+              {#if !isCustom}
+                <Badge variant="success" size="sm" dot>
+                  {stats.connected} Connected
+                </Badge>
+              {/if}
               {#if apiType}
                 <Badge variant="default" size="sm">
                   {apiType === 'responses' ? 'Responses' : 'Chat'}
                 </Badge>
+              {:else if isCustom}
+                <Badge variant="success" size="sm" dot>Ready</Badge>
               {/if}
             {:else}
               <span class="text-text-muted">No connections</span>
             {/if}
           </div>
         </div>
-      </div>
-
-      <div class="flex shrink-0 items-center gap-2">
-        {#if stats.total > 0}
-          <div
-            class={toggleClass}
-            onclick={(e) => {
-              e.stopPropagation()
-              onToggleAll?.(isAllDisabled)
-            }}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.stopPropagation()
-                onToggleAll?.(isAllDisabled)
-              }
-            }}
-            role="button"
-            tabindex="0"
-          >
-            <Toggle size="sm" checked={!isAllDisabled} onChange={() => {}} />
-          </div>
-        {/if}
       </div>
     </div>
   </Card>

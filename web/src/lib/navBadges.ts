@@ -54,36 +54,37 @@ function cap(value: number): string {
 export function navBadgeFor(id: string, input: NavBadgeInput): NavBadge | null {
   switch (id) {
     case 'connections': {
-      // A failing connection is the one number that earns the warning colour:
-      // the operator's fleet is degraded and they have not opened the page yet.
+      if (input.totalConnections === 0) return null
       if (input.failingConnections > 0) {
         return {
-          text: cap(input.failingConnections),
+          text: `${cap(input.activeConnections)}/${cap(input.totalConnections)}`,
           tone: 'warn',
-          title: `${input.failingConnections} connection${input.failingConnections === 1 ? '' : 's'} failing their last check`,
+          title: `${input.failingConnections} connection${input.failingConnections === 1 ? '' : 's'} failing their last check (${input.activeConnections}/${input.totalConnections} active)`,
         }
       }
-      if (input.totalConnections === 0) return null
-      // Shown as a fraction, never as a bare total: "3 / 12 active" says a
-      // quarter of the fleet is down, which "12" does not.
-      if (input.activeConnections === input.totalConnections) return null
+      if (input.activeConnections === input.totalConnections) {
+        return {
+          text: cap(input.totalConnections),
+          tone: 'muted',
+          title: `${input.totalConnections} connection${input.totalConnections === 1 ? '' : 's'} active`,
+        }
+      }
       return {
-        text: `${cap(input.activeConnections)} / ${cap(input.totalConnections)}`,
+        text: `${cap(input.activeConnections)}/${cap(input.totalConnections)}`,
         tone: 'muted',
         title: `${input.activeConnections} of ${input.totalConnections} connections active`,
       }
     }
     case 'combos':
-      // A bare total, so it is only shown while the list is short enough that
-      // the number is quicker to read than opening the page.
-      if (input.comboCount === 0 || input.comboCount > 20) return null
+      if (input.comboCount === 0) return null
       return {
         text: cap(input.comboCount),
         tone: 'muted',
         title: `${input.comboCount} combo${input.comboCount === 1 ? '' : 's'} configured`,
       }
+    case 'users':
     case 'api-keys':
-      if (input.apiKeyCount === 0 || input.apiKeyCount > 20) return null
+      if (input.apiKeyCount === 0) return null
       return {
         text: cap(input.apiKeyCount),
         tone: 'muted',

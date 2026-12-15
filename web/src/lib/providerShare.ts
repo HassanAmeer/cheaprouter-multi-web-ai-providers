@@ -249,23 +249,40 @@ export function decodeSetPayload(encoded: string): ProviderShareLink[] {
 // parse / build
 // ---------------------------------------------------------------------------
 
+function slugifyName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+}
+
 function normalizeLink(raw: Record<string, unknown>): ProviderShareLink {
-  const prov = String(raw.prov ?? '').trim()
+  const apiTypeRaw = String(raw.apiType ?? 'chat').trim()
+  const provDefault =
+    apiTypeRaw === 'responses'
+      ? 'openai-compatible-responses-custom'
+      : apiTypeRaw === 'anthropic-compatible'
+        ? 'anthropic-compatible-custom'
+        : 'openai-compatible-chat-custom'
+  const prov = String(raw.prov ?? '').trim() || provDefault
   const { type, apiType } = deriveNodeType(prov)
-  const api = Array.isArray(raw.api)
-    ? raw.api.map((v) => String(v).trim()).filter(Boolean)
-    : String(raw.api ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  const rawApiKey = String(raw.apiKey ?? '').trim()
+  const api = rawApiKey
+    ? [rawApiKey]
+    : Array.isArray(raw.api)
+      ? raw.api.map((v) => String(v).trim()).filter(Boolean)
+      : String(raw.api ?? '').split(',').map((s) => s.trim()).filter(Boolean)
   const keys = Array.isArray(raw.keys)
     ? (raw.keys as KeyEntry[]).map((k) => ({ ...k, name: String(k.name ?? ''), key: String(k.key ?? '') }))
     : []
+  const rawUrl = String(raw.baseUrl ?? raw.url ?? '').trim()
+  const name = String(raw.name ?? '')
+  const prefix = String(raw.prefix ?? '').trim() || slugifyName(name)
   return {
     prov,
-    url: isHTTPURL(String(raw.url ?? '')) ? String(raw.url ?? '') : '',
+    url: isHTTPURL(rawUrl) ? rawUrl : '',
     api,
     keys,
-    models: typeof raw.models === 'string' ? parseModels(raw.models) : ((raw.models as ModelSelection) ?? 'none'),
-    prefix: String(raw.prefix ?? ''),
-    name: String(raw.name ?? ''),
+    models: typeof raw.models === 'string' ? parseModels(raw.models) : ((raw.models as ModelSelection) ?? 'auto'),
+    prefix,
+    name,
     note: String(raw.note ?? '').slice(0, MAX_NOTE_CHARS),
     type: String(raw.type ?? type),
     apiType: String(raw.apiType ?? apiType),
@@ -455,8 +472,14 @@ export function decodeShareFile(text: string): ProviderShareLink[] {
   } catch {
     throw new Error('share file: not valid JSON')
   }
-  const raw = Array.isArray(parsed) ? parsed : (parsed as ShareFile | null)?.links
-  if (!Array.isArray(raw)) throw new Error('share file: expected a "links" array')
+  const raw = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray((parsed as ShareFile | null)?.links)
+      ? (parsed as ShareFile).links
+      : parsed && typeof parsed === 'object' && ('baseUrl' in parsed || 'url' in parsed || 'name' in parsed)
+        ? [parsed]
+        : null
+  if (!Array.isArray(raw)) throw new Error('share file: expected a JSON array or "links" array')
   if (raw.length === 0) throw new Error('share file: carries no providers')
   if (raw.length > SCHEME_CAPS.maxEntries) {
     throw new Error(`share file: carries ${raw.length} providers, over the ${SCHEME_CAPS.maxEntries} limit`)

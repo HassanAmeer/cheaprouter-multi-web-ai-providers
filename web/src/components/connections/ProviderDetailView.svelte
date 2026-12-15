@@ -3554,16 +3554,6 @@
           <span class="ios-back-chev" aria-hidden="true">‹</span>
           <span>Providers</span>
         </button>
-        {#if providerConnections.length > 0}
-          <Toggle
-            size="sm"
-            checked={isProviderActive}
-            onChange={handleToggleProvider}
-            title={isProviderActive
-              ? 'Disable all connections for this provider'
-              : 'Enable all connections for this provider'}
-          />
-        {/if}
       </div>
 
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -3690,14 +3680,6 @@
             <span class="material-symbols-outlined text-[15px]">add_link</span>
             Connect
           </button>
-        {/if}
-        {#if providerConnections.length > 0}
-          <Toggle
-            size="sm"
-            checked={isProviderActive}
-            onChange={handleToggleProvider}
-            title={isProviderActive ? 'Disable all connections for this provider' : 'Enable all connections for this provider'}
-          />
         {/if}
       </div>
     </div>

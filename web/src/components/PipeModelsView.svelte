@@ -377,8 +377,7 @@
     const started = performance.now()
     try {
       const targetModel =
-        item.customAlias?.trim() ||
-        (item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`)
+        item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`
       const keys = await api.getApiKeys().catch(() => [])
       const activeKey = (keys || []).find((k) => k.isActive === 1 && k.key)?.key || ''
       const headers: Record<string, string> = {

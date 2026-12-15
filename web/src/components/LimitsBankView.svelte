@@ -275,35 +275,66 @@
     loading = true
     error = ''
     try {
-      const [res, nodesRes] = await Promise.all([
+      const [res, nodesRes, curationRes, combosRes] = await Promise.all([
         api.getLimits(websiteId),
         websiteId && websiteId !== 'all' ? api.getProviderNodes().catch(() => []) : Promise.resolve([]),
+        api.getModelCuration().catch(() => ({ models: [], providers: [] })),
+        api.getCombos(websiteId).catch(() => []),
       ])
       if (seq !== loadSeq) return
       let nextLimits = res.limits || []
       let nextTargets = res.targets || []
 
+      // Pipe Models gate: only AI models whose switch is ON (isActive === true) pass through
+      const curationList = Array.isArray(curationRes?.models) ? curationRes.models : []
+      const hasCurationData = curationList.length > 0
+      const activePipeModels = curationList.filter((m) => m.isActive)
+      const activePipeModelSet = new Set<string>()
+      for (const m of activePipeModels) {
+        if (m.providerId && m.originalModelId) {
+          activePipeModelSet.add(`${m.providerId}/${m.originalModelId}`.toLowerCase())
+        }
+        if (m.originalModelId) {
+          activePipeModelSet.add(m.originalModelId.toLowerCase())
+        }
+        if (m.customAlias) {
+          activePipeModelSet.add(m.customAlias.toLowerCase())
+        }
+      }
+
+      if (hasCurationData) {
+        nextTargets = nextTargets.filter(
+          (t) => t.type !== 'model' || activePipeModelSet.has(t.id.toLowerCase())
+        )
+        nextLimits = nextLimits.filter(
+          (l) => l.targetType !== 'model' || activePipeModelSet.has(l.targetId.toLowerCase())
+        )
+      }
+
+      let allowedProviders: Set<string> | null = null
+      let allowedCombos: Set<string> | null = null
+
       if (websiteId && websiteId !== 'all' && typeof localStorage !== 'undefined') {
         const customNodes = Array.isArray(nodesRes) ? nodesRes : (nodesRes as { nodes?: unknown[] })?.nodes || []
-        let allowedProviders: Set<string> | null = null
-        let allowedCombos: Set<string> | null = null
         try {
           const rawProv = localStorage.getItem(`cheaprouter_project_providers_${websiteId}`)
-          const provList: string[] = rawProv ? JSON.parse(rawProv) : []
-          if (Array.isArray(provList)) {
-            allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
-            for (const n of customNodes as Array<{ id?: string; prefix?: string; name?: string }>) {
-              const nid = n.id?.toLowerCase()
-              const nprefix = n.prefix?.toLowerCase()
-              const nname = n.name?.toLowerCase()
-              if (
-                (nid && allowedProviders.has(nid)) ||
-                (nprefix && allowedProviders.has(nprefix)) ||
-                (nname && allowedProviders.has(nname))
-              ) {
-                if (nid) allowedProviders.add(nid)
-                if (nprefix) allowedProviders.add(nprefix)
-                if (nname) allowedProviders.add(nname)
+          if (rawProv !== null) {
+            const provList: string[] = JSON.parse(rawProv)
+            if (Array.isArray(provList)) {
+              allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
+              for (const n of customNodes as Array<{ id?: string; prefix?: string; name?: string }>) {
+                const nid = n.id?.toLowerCase()
+                const nprefix = n.prefix?.toLowerCase()
+                const nname = n.name?.toLowerCase()
+                if (
+                  (nid && allowedProviders.has(nid)) ||
+                  (nprefix && allowedProviders.has(nprefix)) ||
+                  (nname && allowedProviders.has(nname))
+                ) {
+                  if (nid) allowedProviders.add(nid)
+                  if (nprefix) allowedProviders.add(nprefix)
+                  if (nname) allowedProviders.add(nname)
+                }
               }
             }
           }
@@ -313,7 +344,7 @@
         try {
           const rawCombos = localStorage.getItem(`cheaprouter_project_combos_${websiteId}`)
           const comboList: string[] = rawCombos ? JSON.parse(rawCombos) : []
-          if (Array.isArray(comboList)) {
+          if (Array.isArray(comboList) && comboList.length > 0) {
             allowedCombos = new Set(comboList.map((s) => String(s).toLowerCase()))
           }
         } catch {
@@ -342,31 +373,91 @@
               nextTargets.push({ type: 'provider', id: p, label: p })
               existingIds.add(`provider:${p}`)
             }
-            for (const cm of getModelsByProviderId(p) || []) {
-              const fullId = `${p}/${cm.id}`
-              if (!existingIds.has(`model:${fullId.toLowerCase()}`)) {
-                nextTargets.push({ type: 'model', id: fullId, label: fullId })
-                existingIds.add(`model:${fullId.toLowerCase()}`)
-              }
-            }
-            const matchedNode = (customNodes as Array<{ id?: string; prefix?: string; name?: string; modelIds?: string[] }>).find(
-              (n) =>
-                n.id?.toLowerCase() === p ||
-                n.prefix?.toLowerCase() === p ||
-                n.name?.toLowerCase() === p
-            )
-            if (matchedNode && Array.isArray(matchedNode.modelIds)) {
-              const prefix = matchedNode.prefix || matchedNode.id || p
-              for (const mid of matchedNode.modelIds) {
-                const mIdStr = typeof mid === 'string' ? mid.trim() : ''
-                if (!mIdStr) continue
-                const fullId = `${prefix}/${mIdStr}`
-                if (!existingIds.has(`model:${fullId.toLowerCase()}`)) {
-                  nextTargets.push({ type: 'model', id: fullId, label: fullId })
-                  existingIds.add(`model:${fullId.toLowerCase()}`)
-                }
-              }
-            }
+          }
+        }
+      }
+
+      // Strictly filter active Pipe Models & Combos by the project's selected providers
+      const scopedActivePipeModels = allowedProviders
+        ? activePipeModels.filter((m) => m.providerId && allowedProviders!.has(m.providerId.toLowerCase()))
+        : activePipeModels
+      const scopedCombos = allowedCombos
+        ? (Array.isArray(combosRes) ? combosRes : []).filter((c) => {
+            const cid = (c.name || c.id || '').toLowerCase()
+            return cid && allowedCombos!.has(cid)
+          })
+        : Array.isArray(combosRes)
+          ? combosRes
+          : []
+
+      // Synthesize rows for Combos + active Pipe Models so they appear directly in Limits Bank
+      {
+        const existingLimitKeys = new Set(
+          nextLimits.map((l) => `${l.targetType}:${l.targetId.toLowerCase()}`)
+        )
+        const nowIso = new Date().toISOString()
+        for (const c of scopedCombos) {
+          const cid = (c.name || c.id || '').trim()
+          if (!cid) continue
+          if (!existingLimitKeys.has(`combo:${cid.toLowerCase()}`)) {
+            nextLimits.push({
+              id: `combo-${cid}`,
+              targetType: 'combo',
+              targetId: cid,
+              targetName: cid,
+              providerId: 'combo',
+              totalTokenPool: 0,
+              consumedTokens: 0,
+              rpmLimit: 0,
+              tpmLimit: 0,
+              resetWindow: 'monthly',
+              onExhaustion: 'error',
+              isActive: true,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            } as ModelLimit)
+            existingLimitKeys.add(`combo:${cid.toLowerCase()}`)
+          }
+        }
+        for (const m of scopedActivePipeModels) {
+          const fullId = `${m.providerId}/${m.originalModelId}`
+          if (!existingLimitKeys.has(`model:${fullId.toLowerCase()}`)) {
+            nextLimits.push({
+              id: `model-${fullId}`,
+              targetType: 'model',
+              targetId: fullId,
+              targetName: m.displayName || m.originalModelId,
+              providerId: m.providerId,
+              totalTokenPool: 0,
+              consumedTokens: 0,
+              rpmLimit: 0,
+              tpmLimit: 0,
+              resetWindow: 'monthly',
+              onExhaustion: 'error',
+              isActive: true,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            } as ModelLimit)
+            existingLimitKeys.add(`model:${fullId.toLowerCase()}`)
+          }
+        }
+      }
+
+      // Add Combos + Pipe Models (with switch ON) to available targets
+      {
+        const existingIds = new Set(nextTargets.map((t) => `${t.type}:${t.id.toLowerCase()}`))
+        for (const c of scopedCombos) {
+          const cid = (c.name || c.id || '').trim()
+          if (cid && !existingIds.has(`combo:${cid.toLowerCase()}`)) {
+            nextTargets.push({ type: 'combo', id: cid, label: cid })
+            existingIds.add(`combo:${cid.toLowerCase()}`)
+          }
+        }
+        for (const m of scopedActivePipeModels) {
+          const fullId = `${m.providerId}/${m.originalModelId}`
+          if (!existingIds.has(`model:${fullId.toLowerCase()}`)) {
+            nextTargets.push({ type: 'model', id: fullId, label: m.displayName || fullId })
+            existingIds.add(`model:${fullId.toLowerCase()}`)
           }
         }
       }

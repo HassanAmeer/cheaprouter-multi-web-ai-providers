@@ -9775,28 +9775,6 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "name": "Lorbus/Qwen3.6-27B-int4-AutoRound"
     }
   ],
-  "antseed": [
-    {
-      "id": "glm-5.1",
-      "name": "GLM 5.1"
-    },
-    {
-      "id": "glm-5.3-flash",
-      "name": "GLM-5.3-Flash"
-    },
-    {
-      "id": "deepseek-v4",
-      "name": "deepseek-v4"
-    },
-    {
-      "id": "qwen-2.5-coder-32b",
-      "name": "qwen-2.5-coder-32b"
-    },
-    {
-      "id": "abliterated-large-v2",
-      "name": "abliterated-large-v2"
-    }
-  ],
   "auggie": [
     {
       "id": "sonnet4.6",

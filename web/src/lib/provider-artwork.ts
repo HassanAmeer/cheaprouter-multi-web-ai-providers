@@ -25,7 +25,6 @@ const PROVIDER_ARTWORK_MAP: Record<string, string> = {
   "anthropic": ".png",
   "anthropic-m": ".png",
   "antigravity": ".png",
-  "antseed": ".svg",
   "anyapi": ".svg",
   "anysearch-search": ".svg",
   "ap_agnesai": ".svg",

@@ -196,7 +196,7 @@
   padding="sm"
   class="group transition-all {isDropTarget ? 'border border-brand-500/30 bg-brand-500/5' : ''} {isDragged ? 'opacity-60' : ''}"
 >
-  <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+  <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
     <!-- Left: Drag handle, select, Icon, Name, Strategy pill, Model Badges & Fusion Judge -->
     <div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center sm:gap-3">
       {#if dragEnabled}
@@ -390,105 +390,18 @@
       </div>
     </div>
 
-    <!-- Actions: Strategy selector + Copy/Edit/Delete -->
-    <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3 sm:shrink-0">
-      <!-- Strategy dropdown -->
-      <div class="w-full sm:w-[200px]">
+    <!-- Actions: Strategy selector + Overflow menu -->
+    <div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end sm:shrink-0">
+      <div class="flex-1 sm:w-[210px] sm:flex-none">
         <CustomSelect
           value={currentStrategy}
           options={strategyOptions}
           ariaLabel="Combo routing strategy"
           align="right"
           minWidth="13rem"
-          triggerClass="py-2 sm:py-1.5"
+          triggerClass="py-1.5"
           onChange={(val) => onSetStrategy(combo, val)}
         />
-        <!-- Respect stored order: skip the rotation and walk the list as it
-             was arranged. Hidden for the smart and cascade strategies, which
-             order the models themselves and would ignore the flag anyway. -->
-        {#if !isSmart && !isCascade}
-          <label
-            class="mt-1.5 flex cursor-pointer items-center gap-1.5 text-[10px] text-text-muted hover:text-text-main select-none"
-            title="Skip the rotation strategy and try models in the order shown. A request that needs vision still floats a capable model to the front."
-          >
-            <input
-              type="checkbox"
-              checked={strategyInfo.respectStoredOrder === true}
-              onchange={(e) => onToggleStoredOrder(combo, e.currentTarget.checked)}
-              class="tap-target size-3 shrink-0 cursor-pointer accent-brand-500"
-            />
-            <span>Respect stored order</span>
-          </label>
-        {/if}
-        <!-- Model response timeout: kept minimal here; the edit modal is the
-             prominent home. The explanation lives in the tooltip. -->
-        <label
-          class="mt-1.5 flex items-center gap-1.5 text-[10px] text-text-muted"
-          title={RESPONSE_TIMEOUT_HELP}
-        >
-          <span class="material-symbols-outlined text-[12px]">timer</span>
-          <span>Response timeout</span>
-          <input
-            type="number"
-            min="0"
-            max={MAX_FIRST_TOKEN_TIMEOUT_SECONDS}
-            step="any"
-            placeholder="Off"
-            aria-label="Model response timeout in seconds"
-            value={timeoutSeconds || ''}
-            onchange={handleResponseTimeoutChange}
-            class="w-14 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] text-text-main focus:outline-none focus:border-brand-500"
-          />
-          <span>s</span>
-        </label>
-        <!-- Call budget: how many requests this combo may serve per window.
-             Blank means unlimited, so a combo written before the field
-             existed behaves exactly as it did. The counter is process-local,
-             so this is a spend limit for the running gateway, not a durable
-             budget that survives a restart. -->
-        <label
-          class="mt-1.5 flex items-center gap-1.5 text-[10px] text-text-muted"
-          title={BUDGET_CALLS_HELP}
-        >
-          <span class="material-symbols-outlined text-[12px]">pacemaker</span>
-          <span>Call budget</span>
-          <input
-            type="number"
-            min="0"
-            max={MAX_BUDGET_CALLS}
-            step="1"
-            placeholder="Off"
-            aria-label="Requests per window for this combo"
-            value={strategyInfo.budgetCalls || ''}
-            onchange={handleBudgetCallsChange}
-            class="w-16 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] text-text-main focus:outline-none focus:border-brand-500"
-          />
-          <span>calls</span>
-        </label>
-        <!-- The window the ceiling spans. Only shown once a ceiling is set,
-             because a window with no ceiling budgets nothing; the backend
-             default of one hour is what the placeholder names. -->
-        {#if strategyInfo.budgetCalls}
-          <label
-            class="mt-1.5 flex items-center gap-1.5 text-[10px] text-text-muted"
-            title={BUDGET_WINDOW_HELP}
-          >
-            <span class="material-symbols-outlined text-[12px]">hourglass_top</span>
-            <span>Window</span>
-            <input
-              type="number"
-              min="1"
-              max={MAX_BUDGET_WINDOW_MINUTES}
-              step="1"
-              placeholder="60"
-              aria-label="Budget window in minutes"
-              value={budgetWindowMinutes}
-              onchange={handleBudgetWindowChange}
-              class="w-14 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] text-text-main focus:outline-none focus:border-brand-500"
-            />
-            <span>min</span>
-          </label>
-        {/if}
       </div>
 
       <!-- Actions menu: Test/Copy/Edit/Delete merged into one overflow menu -->
@@ -504,6 +417,46 @@
         {onDelete}
       />
     </div>
+  </div>
+
+  <!-- Secondary routing & limit controls bar -->
+  <div class="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border-subtle/50 pt-2.5 pl-0 sm:pl-11 text-[11px] text-text-muted">
+    {#if !isSmart && !isCascade}
+      <label
+        class="inline-flex cursor-pointer items-center gap-1.5 hover:text-text-main select-none"
+        title="Skip the rotation strategy and try models in the order shown. A request that needs vision still floats a capable model to the front."
+      >
+        <input
+          type="checkbox"
+          checked={strategyInfo.respectStoredOrder === true}
+          onchange={(e) => onToggleStoredOrder(combo, e.currentTarget.checked)}
+          class="size-3.5 shrink-0 cursor-pointer accent-brand-500 rounded"
+        />
+        <span>Respect stored order</span>
+      </label>
+    {/if}
+
+    <label
+      class="inline-flex items-center gap-1.5 hover:text-text-main"
+      title={RESPONSE_TIMEOUT_HELP}
+    >
+      <span class="material-symbols-outlined text-[13px] text-text-subtle">timer</span>
+      <span>Response timeout</span>
+      <span class="inline-flex items-center rounded-md border border-border bg-surface-2 px-1.5 py-0.5 focus-within:border-brand-500">
+        <input
+          type="number"
+          min="0"
+          max={MAX_FIRST_TOKEN_TIMEOUT_SECONDS}
+          step="any"
+          placeholder="Off"
+          aria-label="Model response timeout in seconds"
+          value={timeoutSeconds || ''}
+          onchange={handleResponseTimeoutChange}
+          class="w-11 bg-transparent text-[11px] font-mono text-text-main placeholder:text-text-subtle focus:outline-none"
+        />
+        <span class="text-[10px] text-text-subtle">s</span>
+      </span>
+    </label>
   </div>
 </Card>
 </div>

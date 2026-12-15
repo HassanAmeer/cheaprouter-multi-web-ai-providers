@@ -91,7 +91,7 @@
   let projectProviders = $state<Record<string, string[]>>({})
   let managingProject = $state<ResellerUser | null>(null)
   let catalogProviders = $state<Array<{ id: string; name: string; category: string; ready?: boolean }>>([])
-  let customNodes = $state<Array<{ id: string; name: string }>>([])
+  let customNodes = $state<Array<{ id: string; prefix: string; name: string }>>([])
   let fetchedConnections = $state<ConnectionItem[]>([])
 
   const effectiveConnections = $derived(connections.length > 0 ? connections : fetchedConnections)
@@ -108,9 +108,12 @@
     const items: Array<{ id: string; name: string; category: string }> = []
     const seen = new Set<string>()
     for (const n of customNodes) {
-      if (n.id && !seen.has(n.id)) {
+      const isConnected = connectedSet.has(n.id) || (n.prefix ? connectedSet.has(n.prefix) : false)
+      const choiceId = n.prefix || n.id
+      if (choiceId && isConnected && !seen.has(choiceId) && !seen.has(n.id)) {
+        seen.add(choiceId)
         seen.add(n.id)
-        items.push({ id: n.id, name: n.name || n.id, category: 'Custom Providers' })
+        items.push({ id: choiceId, name: n.name || choiceId, category: 'Custom Providers' })
       }
     }
     for (const p of catalogProviders) {
@@ -179,7 +182,11 @@
     }
     api.getProviderNodes().then((nodes) => {
       if (Array.isArray(nodes)) {
-        customNodes = nodes.map((n) => ({ id: n.prefix || n.id, name: n.name || n.prefix || n.id }))
+        customNodes = nodes.map((n) => ({
+          id: n.id,
+          prefix: n.prefix || n.id,
+          name: n.name || n.prefix || n.id,
+        }))
       }
     }).catch(() => {})
     loadProviderCatalog().then(() => {
@@ -400,7 +407,7 @@
                       {w.isBanned ? 'Paused' : 'Active'}
                     </button>
                   </div>
-                  <p class="text-[11px] text-text-muted truncate">{w.email || w.id}</p>
+                  <p class="text-[11px] text-text-muted truncate">{w.subdomain || (w.email && !w.email.includes('@') ? w.email : '') || w.id}</p>
                 {/if}
               </div>
             </div>

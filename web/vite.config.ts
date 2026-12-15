@@ -14,6 +14,8 @@ const appVersion = (() => {
   }
 })()
 
+const apiTarget = process.env.VITE_API_TARGET
+
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
@@ -23,13 +25,17 @@ export default defineConfig({
     host: '0.0.0.0',
     allowedHosts: true,
     headers: { 'Cache-Control': 'no-store' },
-    proxy: {
-      '/api': 'http://localhost:20130',
-      '/v1': 'http://localhost:20130',
-      '/usage': 'http://localhost:20130',
-      '/translator': 'http://localhost:20130',
-      '/debug': 'http://localhost:20130',
-      '/admin': 'http://localhost:20130',
-    },
+    ...(apiTarget
+      ? {
+          proxy: {
+            '/api': apiTarget,
+            '/v1': apiTarget,
+            '/usage': apiTarget,
+            '/translator': apiTarget,
+            '/debug': apiTarget,
+            '/admin': apiTarget,
+          },
+        }
+      : {}),
   },
 })

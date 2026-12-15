@@ -1,5 +1,11 @@
 <script lang="ts">
   import { api, type ProviderNode } from '../../api/client'
+  import {
+    appendExampleHeaderJson,
+    CUSTOM_HEADERS_PLACEHOLDER,
+    formatCustomHeadersJson,
+    parseCustomHeadersJson,
+  } from '../../lib/customHeaders'
   import Button from '../../lib/ui/Button.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import RightSheet from '../../lib/ui/RightSheet.svelte'
@@ -60,17 +66,9 @@
   let formModelIds = $derived(
     modelIdsText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
   )
-  let parsedCustomHeaders = $derived.by(() => {
-    const headers: Record<string, string> = {}
-    for (const line of customHeadersText.split('\n')) {
-      const idx = line.indexOf(':')
-      if (idx <= 0) continue
-      const key = line.slice(0, idx).trim()
-      const value = line.slice(idx + 1).trim()
-      if (key) headers[key] = value
-    }
-    return headers
-  })
+  let customHeadersResult = $derived(parseCustomHeadersJson(customHeadersText))
+  let parsedCustomHeaders = $derived(customHeadersResult.headers)
+  let customHeadersError = $derived(customHeadersResult.error)
 
   function slugify(value: string): string {
     return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom'
@@ -117,9 +115,7 @@
     formEndpointPath = editNode.endpointPath || '/chat/completions'
     opencode = !!editNode.opencode
     formApiKey = editNode.apiKey || ''
-    customHeadersText = Object.entries(editNode.customHeaders || {})
-      .map(([key, value]) => `${key}: ${value}`)
-      .join('\n')
+    customHeadersText = formatCustomHeadersJson(editNode.customHeaders)
     modelIdsText = (editNode.modelIds || []).join(', ')
     prefix = editNode.prefix || ''
     urlSuffix = editNode.urlSuffix || ''
@@ -133,12 +129,22 @@
     loadModelsError = ''
   }
 
+  function toggleOpencode(checked: boolean) {
+    opencode = checked
+    const trimmed = formEndpointPath.trim()
+    if (checked && (trimmed === '' || trimmed === '/chat/completions')) {
+      formEndpointPath = '/responses'
+    } else if (!checked && (trimmed === '' || trimmed === '/responses')) {
+      formEndpointPath = '/chat/completions'
+    }
+  }
+
   function addHeader() {
-    customHeadersText = `${customHeadersText.trimEnd()}${customHeadersText.trim() ? '\n' : ''}X-Api-Key: value`
+    customHeadersText = appendExampleHeaderJson(customHeadersText)
   }
 
   async function handleLoadModels() {
-    if (loadingModels || !formBaseUrl.trim()) return
+    if (loadingModels || !formBaseUrl.trim() || customHeadersError) return
     loadingModels = true
     loadModelsStatus = ''
     loadModelsError = ''
@@ -166,7 +172,7 @@
   }
 
   function handleSubmit() {
-    if (!formName.trim() || !formBaseUrl.trim() || submitting) return
+    if (!formName.trim() || !formBaseUrl.trim() || !!customHeadersError || submitting) return
     submitting = true
     Promise.resolve(onSubmit({
       name: formName.trim(),
@@ -175,7 +181,7 @@
       apiType: opencode ? 'responses' : 'chat',
       type: selectedType,
       urlSuffix,
-      endpointPath: formEndpointPath.trim() || '/chat/completions',
+      endpointPath: formEndpointPath.trim() || (opencode ? '/responses' : '/chat/completions'),
       apiKey: formApiKey.trim(),
       modelIds: formModelIds,
       customHeaders: parsedCustomHeaders,
@@ -263,7 +269,12 @@
     </div>
 
     <label class="flex items-start gap-2.5 cursor-pointer">
-      <input type="checkbox" bind:checked={opencode} class="mt-1 accent-brand-500" />
+      <input
+        type="checkbox"
+        checked={opencode}
+        onchange={(e) => toggleOpencode(e.currentTarget.checked)}
+        class="mt-1 accent-brand-500"
+      />
       <span class="flex flex-col gap-1">
         <span class="text-sm font-medium text-text-main">OpenCode / Responses API Mode</span>
         <span class="text-xs text-text-muted leading-relaxed">
@@ -288,15 +299,20 @@
 
       <div>
         <label class="text-sm font-medium text-text-main mb-1.5 block" for="provider-headers">Custom HTTP Headers (Optional)</label>
+        <p class="text-xs text-text-muted mb-1.5">Enter headers as a JSON object (e.g. {'{"X-Api-Key": "your-api-key"}'})</p>
         <textarea
           id="provider-headers"
           bind:value={customHeadersText}
-          rows="3"
-          placeholder="X-Api-Key: value"
-          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:border-brand-500 focus:outline-none font-mono"
+          rows="4"
+          spellcheck="false"
+          placeholder={CUSTOM_HEADERS_PLACEHOLDER}
+          class="w-full rounded-[10px] border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:outline-none font-mono {customHeadersError ? 'border-red-500 focus:border-red-500' : 'border-border focus:border-brand-500'}"
         ></textarea>
+        {#if customHeadersError}
+          <p class="mt-1 text-xs text-red-500">{customHeadersError}</p>
+        {/if}
         <div class="mt-2">
-          <Button type="button" onclick={addHeader} variant="ghost" class="w-full sm:w-auto">Add Header</Button>
+          <Button type="button" onclick={addHeader} disabled={!!customHeadersError} variant="ghost" class="w-full sm:w-auto">Add Header</Button>
         </div>
       </div>
 
@@ -335,7 +351,7 @@
       type="button"
       onclick={handleSubmit}
       fullWidth
-      disabled={!formName.trim() || !formBaseUrl.trim() || submitting}
+      disabled={!formName.trim() || !formBaseUrl.trim() || !!customHeadersError || submitting}
     >
       {submitting ? (isEdit ? 'Saving...' : 'Creating...') : isEdit ? 'Save Changes' : 'Create'}
     </Button>

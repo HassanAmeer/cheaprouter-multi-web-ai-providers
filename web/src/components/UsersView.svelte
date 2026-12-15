@@ -64,6 +64,8 @@
   let formName = $state('')
   let formEmail = $state('')
   let formPlanTier = $state('Free')
+  let formPlanActivatedAt = $state('')
+  let formPlanExpiresAt = $state('')
   let formTokenBudget = $state('10')
   let formRpmLimit = $state('60')
   let formIsBanned = $state(false)
@@ -216,6 +218,14 @@
     return String(value || 0)
   }
 
+  function planTextClass(plan: string): string {
+    const p = (plan || '').toLowerCase()
+    if (p.includes('enterprise')) return 'text-purple-400'
+    if (p.includes('vip')) return 'text-pink-400'
+    if (p.includes('pro')) return 'text-amber-400'
+    return 'text-emerald-400'
+  }
+
   function planBadgeClass(plan: string): string {
     const p = (plan || '').toLowerCase()
     if (p.includes('enterprise')) return 'border-purple-500/40 bg-purple-500/15 text-purple-300'
@@ -259,7 +269,7 @@
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
-        [u.id, u.name, u.email, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+        [u.id, u.name, u.email, u.subdomain, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
       )
     }
     if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
@@ -284,11 +294,33 @@
     currentPage = 1
   })
 
+  function toDateInput(iso?: string): string {
+    if (!iso) return ''
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    return d.toISOString().slice(0, 10)
+  }
+
+  function formatShortDate(iso?: string): string {
+    if (!iso) return '—'
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return '—'
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  }
+
+  function isExpiredDate(iso?: string): boolean {
+    if (!iso) return false
+    const d = new Date(iso)
+    return !Number.isNaN(d.getTime()) && d.getTime() < Date.now()
+  }
+
   function openAddModal() {
     editingUser = null
     formName = ''
     formEmail = ''
     formPlanTier = 'Free'
+    formPlanActivatedAt = new Date().toISOString().slice(0, 10)
+    formPlanExpiresAt = ''
     formTokenBudget = '10'
     formRpmLimit = '60'
     formIsBanned = false
@@ -302,6 +334,8 @@
     formName = u.name || ''
     formEmail = u.email || ''
     formPlanTier = u.planTier || 'Free'
+    formPlanActivatedAt = toDateInput(u.planActivatedAt || u.createdAt)
+    formPlanExpiresAt = toDateInput(u.planExpiresAt)
     formTokenBudget = String(Math.round((u.tokenBudget || 0) / 1_000_000))
     formRpmLimit = String(u.rpmLimit || 60)
     formIsBanned = !!u.isBanned
@@ -327,6 +361,8 @@
         email: formEmail.trim(),
         name: formName.trim(),
         planTier: formPlanTier,
+        planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
+        planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
         tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
         rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
         isBanned: formIsBanned,
@@ -697,10 +733,11 @@
         <thead>
           <tr class="border-b border-border-subtle text-[11px] uppercase tracking-wide text-text-muted">
             <th class="px-4 py-3 font-semibold">User</th>
-            <th class="px-4 py-3 font-semibold">Plan</th>
+            <th class="px-4 py-3 font-semibold">Web ID</th>
+            <th class="px-4 py-3 font-semibold">Current Plan</th>
+            <th class="px-4 py-3 font-semibold">Plan Type</th>
             <th class="px-4 py-3 font-semibold">Used</th>
-            <th class="px-4 py-3 font-semibold">RPM</th>
-            <th class="px-4 py-3 font-semibold">Keys</th>
+            <th class="px-4 py-3 font-semibold">API Keys</th>
             <th class="px-4 py-3 font-semibold">Custom Provider</th>
             <th class="px-4 py-3 font-semibold">Status</th>
             <th class="px-4 py-3 text-right font-semibold">Actions</th>
@@ -708,25 +745,74 @@
         </thead>
         <tbody>
           {#each paginatedUsers as u (u.id)}
+            {@const webLink = u.subdomain || (u.email && !u.email.includes('@') ? u.email : '')}
             <tr class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40">
               <td class="px-4 py-3">
                 <p class="font-semibold text-text-main">{u.name || 'Unnamed User'}</p>
                 <p class="mt-0.5 font-code text-[11px] text-text-muted">{u.id}</p>
-                <p class="mt-0.5 text-[11px] text-text-subtle">{u.email}</p>
+                {#if u.email && u.email.includes('@')}
+                  <p class="mt-0.5 text-[11px] text-text-subtle">{u.email}</p>
+                {/if}
               </td>
               <td class="px-4 py-3">
-                <span class="inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {planBadgeClass(u.planTier)}">
-                  {u.planTier || 'Free'}
-                </span>
+                <p class="font-medium text-text-main truncate max-w-[180px]">{u.name || u.id}</p>
+                {#if webLink}
+                  <a
+                    href={webLink.startsWith('http://') || webLink.startsWith('https://') ? webLink : `https://${webLink}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="mt-0.5 block max-w-[200px] truncate font-code text-[11px] text-brand-400 hover:underline"
+                    title={webLink}
+                  >{webLink}</a>
+                {:else}
+                  <p class="mt-0.5 text-[11px] text-text-subtle">—</p>
+                {/if}
               </td>
-              <td class="px-4 py-3 font-code text-text-muted">{formatNumber(u.tokensUsed)}</td>
               <td class="px-4 py-3">
-                <input
-                  type="number"
-                  bind:value={u.rpmLimit}
-                  class="w-16 rounded-[8px] border border-border bg-surface-2 px-2 py-1 font-code text-[11px] text-text-main outline-none focus:border-brand-500"
-                  title="RPM limit"
-                />
+                <div>
+                  <p class="text-xs font-semibold {planTextClass(u.planTier)}">
+                    {u.planTier || 'Free'}
+                  </p>
+                  <div class="text-[10px] leading-tight text-text-muted">
+                    <div>Active: <span class="font-code text-text-main">{formatShortDate(u.planActivatedAt || u.createdAt)}</span></div>
+                    <div>
+                      Expires:
+                      {#if u.planExpiresAt}
+                        <span class="font-code {isExpiredDate(u.planExpiresAt) ? 'text-red-400 font-semibold' : 'text-text-main'}">
+                          {formatShortDate(u.planExpiresAt)}{isExpiredDate(u.planExpiresAt) ? ' (Expired)' : ''}
+                        </span>
+                      {:else}
+                        <span class="text-text-subtle">No expiry</span>
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+              </td>
+              <td class="px-4 py-3">
+                {#if u.tokenBudget > 0}
+                  <span class="text-xs font-medium text-amber-400">Limited</span>
+                {:else}
+                  <span class="text-xs font-medium text-emerald-400">Unlimited</span>
+                {/if}
+              </td>
+              <td class="px-4 py-3 font-code">
+                <div class="space-y-1 min-w-[110px]">
+                  <div class="text-xs text-text-main">
+                    {formatNumber(u.tokensUsed)}
+                    <span class="text-[10px] text-text-subtle">
+                      / {u.tokenBudget > 0 ? formatNumber(u.tokenBudget) : 'Unlimited'}
+                    </span>
+                  </div>
+                  {#if u.tokenBudget > 0}
+                    {@const pct = Math.min(100, Math.round(((u.tokensUsed || 0) / u.tokenBudget) * 100))}
+                    <div class="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                      <div
+                        class="h-full rounded-full {pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-brand-500'}"
+                        style="width: {pct}%"
+                      ></div>
+                    </div>
+                  {/if}
+                </div>
               </td>
               <td class="px-4 py-3">
                 <button
@@ -856,6 +942,18 @@
           {#each planPresets as preset}<option value={preset}>{preset}</option>{/each}
           {#if editingUser && !planPresets.includes(formPlanTier)}<option value={formPlanTier}>{formPlanTier}</option>{/if}
         </select>
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-budget">Token Budget (M) <span class="font-normal text-text-muted">(0 = Unlimited)</span></label>
+        <input id="user-budget" type="number" min="0" bind:value={formTokenBudget} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-active">Active Plan Date</label>
+        <input id="user-plan-active" type="date" bind:value={formPlanActivatedAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+      </div>
+      <div>
+        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-expiry">Plan Expiry Date <span class="font-normal text-text-muted">(Optional)</span></label>
+        <input id="user-plan-expiry" type="date" bind:value={formPlanExpiresAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-rpm">RPM Limit</label>

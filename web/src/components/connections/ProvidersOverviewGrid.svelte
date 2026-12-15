@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Download, Play, Plus, Search, Server } from 'lucide-svelte'
+  import { Download, Play, Plus, Search, Server, Upload } from 'lucide-svelte'
   import type { ProviderConnection, ProviderNode } from '../../api/client'
   import Button from '../../lib/ui/Button.svelte'
   import { PROVIDER_CATALOG, isChatProvider } from '../../lib/providers'
+  import { encodeShareFile, type ProviderShareLink } from '../../lib/providerShare'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
   import ProviderCard from './ProviderCard.svelte'
   import { getProviderStats, matchesFilter, matchesSearch, providerAuthTypes } from './types'
@@ -123,6 +124,32 @@
       .sort((a, b) => (b.stats.connected > 0 ? 1 : 0) - (a.stats.connected > 0 ? 1 : 0) || a.name.localeCompare(b.name))
   )
 
+  function exportCustomProviders() {
+    if (customNodes.length === 0) return
+    const links: ProviderShareLink[] = customNodes.map((node) => ({
+      prov: node.id,
+      url: node.baseUrl || '',
+      api: node.apiKey ? [node.apiKey] : [],
+      keys: [],
+      models: Array.isArray(node.modelIds) && node.modelIds.length > 0 ? node.modelIds : 'auto',
+      prefix: node.prefix || '',
+      name: node.name || node.id,
+      note: '',
+      type: node.type || 'openai-compatible',
+      apiType: node.apiType || (node.opencode ? 'responses' : 'chat'),
+    }))
+    const content = encodeShareFile(links)
+    const blob = new Blob([content], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'custom-providers.cheaprouter.json'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
   let visibleApikeyProviders = $derived(
     showAllApikey || searchQuery.trim() !== '' || statusFilter !== 'all'
       ? apikeyProviders
@@ -214,6 +241,15 @@
             <Download class="w-4 h-4 mr-1" /> Import
           </Button>
         {/if}
+        <Button
+          size="sm"
+          variant="secondary"
+          onclick={exportCustomProviders}
+          disabled={customNodes.length === 0}
+          class="w-full sm:w-auto"
+        >
+          <Upload class="w-4 h-4 mr-1" /> Export
+        </Button>
       </div>
     </div>
 
@@ -229,6 +265,7 @@
             id={node.id}
             name={node.name}
             apiType={node.apiType}
+            isCustom={true}
             stats={node.stats}
             onClick={() => onSelectProvider(node.id)}
             onToggleAll={(active) => onToggleAll(node.id, active)}

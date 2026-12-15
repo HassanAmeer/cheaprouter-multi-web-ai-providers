@@ -79,6 +79,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'top',
     entries: [
+      { kind: 'link', id: 'flow', label: 'Flow', icon: 'account_tree' },
       { kind: 'link', id: 'connections', label: 'Providers', icon: 'dns' },
     ],
   },
@@ -106,7 +107,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { kind: 'link', id: 'logs', label: 'Logs', icon: 'description' },
       { kind: 'link', id: 'token-saver', label: 'Token Saver', icon: 'savings' },
       { kind: 'link', id: 'console-log', label: 'Console Logs', icon: 'terminal' },
-      { kind: 'link', id: 'proxy-pools', label: 'Proxy Pools', icon: 'lan' },
       { kind: 'link', id: 'playground', label: 'Playground', icon: 'science' },
       { kind: 'link', id: 'cli-tools', label: 'CLI Tools', icon: 'code' },
     ],
@@ -141,7 +141,9 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: 'bottom',
+    label: 'Settings',
     entries: [
+      { kind: 'link', id: 'proxy-pools', label: 'Proxy Pools', icon: 'lan' },
       // Settings is the one entry that must never disappear — it is the final
       // row, out of the way of the delete/arrange gestures above it.
       { kind: 'link', id: 'settings', label: 'Appearance', icon: 'palette' },

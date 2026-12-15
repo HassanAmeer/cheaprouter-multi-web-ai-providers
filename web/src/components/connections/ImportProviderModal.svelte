@@ -23,6 +23,26 @@
   let fileError = $state('')
   let dragging = $state(false)
   let fileInput = $state<HTMLInputElement | null>(null)
+  let copiedExample = $state(false)
+
+  const EXAMPLE_JSON = JSON.stringify(
+    [
+      {
+        name: 'My Custom Provider',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-your-api-key',
+        apiType: 'chat',
+      },
+    ],
+    null,
+    2,
+  )
+
+  function copyExample() {
+    navigator.clipboard?.writeText(EXAMPLE_JSON)
+    copiedExample = true
+    setTimeout(() => (copiedExample = false), 1500)
+  }
 
   // Reset each time the modal opens, so a failed paste is not still sitting
   // there the next time the operator comes back to it.
@@ -148,8 +168,31 @@
         <ul class="flex list-disc flex-col gap-0.5 pl-4">
           <li><span class="font-mono">cheaprouter://&lt;base64url&gt;</span> — one token, best for chat</li>
           <li><span class="font-mono">/add#prov=…</span> — the original URL form</li>
-          <li><span class="font-mono">.cheaprouter.json</span> — for many providers or a block of keys</li>
+          <li><span class="font-mono">.cheaprouter.json</span> — JSON structure for one or many providers</li>
         </ul>
+      </div>
+
+      <div class="rounded-lg border border-border-subtle bg-surface-2/60 p-3 text-xs">
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <span class="font-medium text-text-main">Example Structure (<span class="font-mono">.cheaprouter.json</span>)</span>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              onclick={copyExample}
+              class="cursor-pointer rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted hover:text-text-main transition-colors"
+            >
+              {copiedExample ? 'Copied!' : 'Copy'}
+            </button>
+            <button
+              type="button"
+              onclick={() => { pasted = EXAMPLE_JSON; parseError = '' }}
+              class="cursor-pointer rounded border border-brand-500/40 bg-brand-500/10 px-2 py-0.5 text-[11px] font-medium text-brand-500 hover:bg-brand-500/20 transition-colors"
+            >
+              Use Example
+            </button>
+          </div>
+        </div>
+        <pre class="max-h-44 overflow-auto rounded-md border border-border-subtle bg-bg/70 p-2.5 font-mono text-[11px] leading-relaxed text-text-main">{EXAMPLE_JSON}</pre>
       </div>
     </div>
   {/snippet}
