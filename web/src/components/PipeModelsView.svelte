@@ -22,8 +22,13 @@
     ChevronsRight,
     X,
     AlertCircle,
+    ShieldAlert,
+    Wallet,
+    Zap,
+    Clock,
+    TrendingUp,
   } from 'lucide-svelte'
-  import { api, getAuthHeaders, type CurationModelItem } from '../api/client'
+  import { api, getAuthHeaders, type CurationModelItem, type ModelLimitPolicy } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
 
   const scope = getWebsiteScope()
@@ -50,6 +55,108 @@
   let saveSuccessKey = $state<string | null>(null)
   let origContextWindows = $state<Record<string, number>>({})
   let customContextInputs = $state<Record<string, string>>({})
+  let offerMessages = $state<Record<string, string>>({})
+
+  // Limit Bank state merged into PipeModelsView
+  type ErrorStatusCode = '429' | '402' | '403' | '503'
+  const ERROR_STATUS_DEFAULTS: Record<ErrorStatusCode, { label: string; message: string }> = {
+    '429': {
+      label: '429 Too Many Requests',
+      message: '429 Too Many Requests: Model token pool exhausted. Please try again later or refill your quota.',
+    },
+    '402': {
+      label: '402 Payment Required',
+      message: '402 Payment Required: Insufficient token balance. Please refill your token pool to continue.',
+    },
+    '403': {
+      label: '403 Forbidden',
+      message: '403 Forbidden: Access denied. Token quota limit has been reached for this model.',
+    },
+    '503': {
+      label: '503 Service Unavailable',
+      message: '503 Service Unavailable: Model capacity temporarily exhausted. Please retry after quota reset.',
+    },
+  }
+
+  const RESET_LABELS: Record<'lifetime' | 'monthly' | 'weekly' | 'daily', string> = {
+    lifetime: 'Lifetime',
+    monthly: 'Monthly',
+    weekly: 'Weekly',
+    daily: 'Daily',
+  }
+
+  const EXHAUSTION_LABELS: Record<'error' | 'fallback', string> = {
+    error: 'Return Error',
+    fallback: 'Silent Fallback',
+  }
+
+  interface DraftLimitPolicy {
+    id: string
+    totalTokenPoolM: number
+    consumedTokens: number
+    rpmLimit: number
+    tpmLimit: number
+    resetWindow: 'lifetime' | 'monthly' | 'weekly' | 'daily'
+    onExhaustion: 'error' | 'fallback'
+    fallbackTarget: string
+    customErrorMessage: string
+  }
+
+  let limitDrafts = $state<Record<string, DraftLimitPolicy>>({})
+  let openGlobalDropdown = $state<'exhaustion' | 'errorStatus' | null>(null)
+  let globalExhaustionDropdownEl: HTMLDivElement | undefined = $state()
+  let globalErrorStatusDropdownEl: HTMLDivElement | undefined = $state()
+  let globalOnExhaustion = $state<'error' | 'fallback'>('error')
+  let globalErrorStatus = $state<ErrorStatusCode>('429')
+  let globalCustomError = $state(ERROR_STATUS_DEFAULTS['429'].message)
+  let globalFallbackTarget = $state('')
+  let applyingGlobalExhaustion = $state(false)
+  let globalExhaustionStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
+
+  $effect(() => {
+    if (!openGlobalDropdown) return
+    function handleOutside(e: MouseEvent) {
+      const target = e.target as HTMLElement
+      if (
+        (openGlobalDropdown === 'exhaustion' && globalExhaustionDropdownEl && !globalExhaustionDropdownEl.contains(target)) ||
+        (openGlobalDropdown === 'errorStatus' && globalErrorStatusDropdownEl && !globalErrorStatusDropdownEl.contains(target))
+      ) {
+        openGlobalDropdown = null
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        openGlobalDropdown = null
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  })
+
+  function formatTokens(n: number): string {
+    if (!n || n <= 0) return '0M'
+    const m = n / 1_000_000
+    if (m >= 1000) {
+      const b = n / 1_000_000_000
+      return `${m.toLocaleString(undefined, { maximumFractionDigits: 1 })}M (${b.toFixed(2)}B)`
+    }
+    if (m >= 1) return `${m.toFixed(m % 1 === 0 ? 0 : 1)}M`
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}K`
+    return `${n}`
+  }
+
+  function showGlobalStatus(text: string, kind: 'ok' | 'err' = 'ok') {
+    globalExhaustionStatus = { text, kind }
+    setTimeout(() => {
+      if (globalExhaustionStatus?.text === text) {
+        globalExhaustionStatus = null
+      }
+    }, 3000)
+  }
 
   // Horizontal scrollable tabs container
   let tabsContainer = $state<HTMLElement | null>(null)
@@ -64,11 +171,17 @@
     loading = true
     error = ''
     try {
-      const [res, combosList, nodesRes] = await Promise.all([
+      const [res, combosList, nodesRes, limitsRes, settingsRes] = await Promise.all([
         api.getModelCuration(),
         api.getCombos().catch(() => []),
         api.getProviderNodes().catch(() => ({ nodes: [] })),
+        api.getLimits(scope.selectedWebsiteId).catch(() => ({ limits: [], targets: [] })),
+        api.getSettings().catch(() => null),
       ])
+      const savedOffers = (settingsRes as Record<string, unknown> | null)?.modelOffers
+      if (savedOffers && typeof savedOffers === 'object' && !Array.isArray(savedOffers)) {
+        offerMessages = { ...(savedOffers as Record<string, string>) }
+      }
       const customNodes = Array.isArray(nodesRes) ? nodesRes : nodesRes?.nodes || []
       const pid = scope.selectedWebsiteId
       let allowedCombos: Set<string> | null = null
@@ -226,10 +339,44 @@
       )
       const nextOrigCtx: Record<string, number> = {}
       const nextCustomCtx: Record<string, string> = {}
+      const limitsList = Array.isArray(limitsRes?.limits) ? limitsRes.limits : []
+      const limitByKey = new Map<string, ModelLimitPolicy>()
+      for (const lim of limitsList) {
+        const tid = (lim.targetId || '').toLowerCase()
+        const pid = (lim.providerId || '').toLowerCase()
+        if (lim.targetType === 'combo') {
+          limitByKey.set(`combo::${tid}`, lim)
+        } else {
+          if (tid.includes('/')) {
+            limitByKey.set(`model::${tid}`, lim)
+          } else if (pid) {
+            limitByKey.set(`model::${pid}/${tid}`, lim)
+          }
+          limitByKey.set(`model-raw::${tid}`, lim)
+        }
+      }
+      const nextLimitDrafts: Record<string, DraftLimitPolicy> = {}
       models = rawModels.map((m) => {
         const k = `${m.providerId}::${m.originalModelId}`
         nextOrigCtx[k] = Number(m.contextWindow) || 128000
         nextCustomCtx[k] = ''
+        const matchedLim =
+          m.providerId === 'combo'
+            ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
+            : limitByKey.get(`model::${m.providerId.toLowerCase()}/${m.originalModelId.toLowerCase()}`) ||
+              limitByKey.get(`model-raw::${m.originalModelId.toLowerCase()}`) ||
+              (m.customAlias ? limitByKey.get(`model-raw::${m.customAlias.toLowerCase()}`) : undefined)
+        nextLimitDrafts[k] = {
+          id: matchedLim?.id || '',
+          totalTokenPoolM: Number(((matchedLim?.totalTokenPool || 0) / 1_000_000).toFixed(2)),
+          consumedTokens: matchedLim?.consumedTokens || 0,
+          rpmLimit: matchedLim?.rpmLimit || 0,
+          tpmLimit: matchedLim?.tpmLimit || 0,
+          resetWindow: matchedLim?.resetWindow || 'lifetime',
+          onExhaustion: matchedLim?.onExhaustion || 'error',
+          fallbackTarget: matchedLim?.fallbackTarget || '',
+          customErrorMessage: matchedLim?.customErrorMessage || ERROR_STATUS_DEFAULTS['429'].message,
+        }
         return {
           ...m,
           origInputPrice: m.origInputPrice ?? (m.isFree ? 0 : 1.6),
@@ -242,6 +389,16 @@
       })
       origContextWindows = nextOrigCtx
       customContextInputs = nextCustomCtx
+      limitDrafts = nextLimitDrafts
+      if (limitsList.length > 0) {
+        const first = limitsList[0]
+        globalOnExhaustion = first.onExhaustion || 'error'
+        const savedMsg = first.customErrorMessage?.trim() || ''
+        const matchedCode = (['429', '402', '403', '503'] as ErrorStatusCode[]).find((code) => savedMsg.startsWith(code))
+        globalErrorStatus = matchedCode || '429'
+        globalCustomError = savedMsg || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
+        globalFallbackTarget = first.fallbackTarget || ''
+      }
       const rawProviders = allowedProviders
         ? (res.providers || [])
             .filter((p) => allowedProviders!.has(p.toLowerCase()))
@@ -387,18 +544,50 @@
     savingKey = key
     saveSuccessKey = null
     try {
-      await api.postModelCuration({
-        action: 'save',
+      const draft = limitDrafts[key]
+      const limitPayload: Partial<ModelLimitPolicy> = {
+        ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
+        targetType: item.providerId === 'combo' ? 'combo' : 'model',
+        targetId: item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`,
+        targetName: item.customName || item.displayName || item.originalModelId,
         providerId: item.providerId,
-        originalModelId: item.originalModelId,
-        customName: item.customName || '',
-        customAlias: item.customAlias || '',
-        contextWindow: Number(customContextInputs[key]) || 0,
-        inputPrice: Number(item.inputPrice) || 0,
-        cachePrice: Number(item.cachePrice) || 0,
-        outputPrice: Number(item.outputPrice) || 0,
+        totalTokenPool: Math.floor((Number(draft?.totalTokenPoolM) || 0) * 1_000_000),
+        rpmLimit: Number(draft?.rpmLimit) || 0,
+        tpmLimit: Number(draft?.tpmLimit) || 0,
+        resetWindow: draft?.resetWindow || 'lifetime',
+        onExhaustion: draft?.onExhaustion || 'error',
+        fallbackTarget: draft?.fallbackTarget || '',
+        customErrorMessage: draft?.customErrorMessage || ERROR_STATUS_DEFAULTS['429'].message,
         isActive: item.isActive,
-      })
+        ...(scope.selectedWebsiteId !== 'all' ? { userId: scope.selectedWebsiteId } : {}),
+      }
+      const nextOffers = { ...offerMessages }
+      const trimmedOffer = (offerMessages[key] || '').trim()
+      if (trimmedOffer) {
+        nextOffers[key] = trimmedOffer
+      } else {
+        delete nextOffers[key]
+      }
+      offerMessages = nextOffers
+      const [, savedLimitRes] = await Promise.all([
+        api.postModelCuration({
+          action: 'save',
+          providerId: item.providerId,
+          originalModelId: item.originalModelId,
+          customName: item.customName || '',
+          customAlias: item.customAlias || '',
+          contextWindow: Number(customContextInputs[key]) || 0,
+          inputPrice: Number(item.inputPrice) || 0,
+          cachePrice: Number(item.cachePrice) || 0,
+          outputPrice: Number(item.outputPrice) || 0,
+          isActive: item.isActive,
+        }),
+        api.saveLimit(limitPayload),
+        api.updateSettings({ modelOffers: nextOffers }).catch(() => null),
+      ])
+      if (savedLimitRes?.limit?.id && limitDrafts[key]) {
+        limitDrafts[key].id = savedLimitRes.limit.id
+      }
       saveSuccessKey = key
       setTimeout(() => {
         if (saveSuccessKey === key) saveSuccessKey = null
@@ -407,6 +596,58 @@
       alert('Save failed: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       savingKey = null
+    }
+  }
+
+  async function applyGlobalExhaustion() {
+    if (models.length === 0) return
+    if (globalOnExhaustion === 'fallback' && !globalFallbackTarget.trim()) {
+      showGlobalStatus('Enter a Fallback Target model or combo ID', 'err')
+      return
+    }
+    applyingGlobalExhaustion = true
+    const customMsg = globalCustomError.trim() || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
+    const fallback = globalFallbackTarget.trim()
+    try {
+      const results = await Promise.all(
+        models.map((m) => {
+          const key = `${m.providerId}::${m.originalModelId}`
+          const draft = limitDrafts[key]
+          return api.saveLimit({
+            ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
+            targetType: m.providerId === 'combo' ? 'combo' : 'model',
+            targetId: m.providerId === 'combo' ? m.originalModelId : `${m.providerId}/${m.originalModelId}`,
+            targetName: m.customName || m.displayName || m.originalModelId,
+            providerId: m.providerId,
+            totalTokenPool: Math.floor((Number(draft?.totalTokenPoolM) || 0) * 1_000_000),
+            rpmLimit: Number(draft?.rpmLimit) || 0,
+            tpmLimit: Number(draft?.tpmLimit) || 0,
+            resetWindow: draft?.resetWindow || 'lifetime',
+            onExhaustion: globalOnExhaustion,
+            fallbackTarget: fallback,
+            customErrorMessage: customMsg,
+            isActive: m.isActive,
+            ...(scope.selectedWebsiteId !== 'all' ? { userId: scope.selectedWebsiteId } : {}),
+          })
+        })
+      )
+      models.forEach((m, idx) => {
+        const key = `${m.providerId}::${m.originalModelId}`
+        const draft = limitDrafts[key]
+        if (draft) {
+          draft.onExhaustion = globalOnExhaustion
+          draft.fallbackTarget = fallback
+          draft.customErrorMessage = customMsg
+          if (results[idx]?.limit?.id) {
+            draft.id = results[idx].limit.id
+          }
+        }
+      })
+      showGlobalStatus(`Updated On Exhaustion for ${models.length} models`, 'ok')
+    } catch (err) {
+      showGlobalStatus(err instanceof Error ? err.message : 'Failed to update On Exhaustion', 'err')
+    } finally {
+      applyingGlobalExhaustion = false
     }
   }
 
@@ -465,6 +706,139 @@
 </script>
 
 <div class="w-full space-y-4">
+  <!-- Global On Exhaustion Bar (applies to all models) -->
+  <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/80 p-3">
+    <div class="flex items-center gap-2 shrink-0 text-xs font-semibold text-zinc-200">
+      <ShieldAlert class="w-4 h-4 text-red-400 shrink-0" />
+      <span>On Exhaustion</span>
+    </div>
+
+    <div bind:this={globalExhaustionDropdownEl} class="relative shrink-0">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={openGlobalDropdown === 'exhaustion'}
+        onclick={() => (openGlobalDropdown = openGlobalDropdown === 'exhaustion' ? null : 'exhaustion')}
+        class="h-9 w-full md:w-44 inline-flex items-center justify-between gap-2 rounded-lg border {openGlobalDropdown === 'exhaustion' ? 'border-purple-500 bg-zinc-800/80' : 'border-zinc-800/80 bg-zinc-900/90 hover:bg-zinc-900'} px-3 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+      >
+        <span class="truncate">{EXHAUSTION_LABELS[globalOnExhaustion]}</span>
+        <span
+          class="material-symbols-outlined text-zinc-400 transition-transform duration-150 {openGlobalDropdown === 'exhaustion' ? 'rotate-180' : ''}"
+          style="font-size: 15px; line-height: 1;"
+        >expand_more</span>
+      </button>
+      {#if openGlobalDropdown === 'exhaustion'}
+        <div
+          role="listbox"
+          class="absolute left-0 top-full z-[90] mt-1.5 min-w-[200px] rounded-xl border border-zinc-800/80 bg-zinc-950/95 backdrop-blur-xl p-1 shadow-2xl"
+        >
+          {#each Object.entries(EXHAUSTION_LABELS) as [val, label] (val)}
+            {@const active = globalOnExhaustion === val}
+            <button
+              type="button"
+              role="option"
+              aria-selected={active}
+              onclick={() => {
+                globalOnExhaustion = val as 'error' | 'fallback'
+                openGlobalDropdown = null
+              }}
+              class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-300 font-semibold' : 'text-zinc-200 hover:bg-zinc-800'}"
+            >
+              <span>{label}</span>
+              {#if active}
+                <Check class="w-3.5 h-3.5 text-purple-400" />
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    {#if globalOnExhaustion === 'error'}
+      <div bind:this={globalErrorStatusDropdownEl} class="relative shrink-0">
+        <button
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={openGlobalDropdown === 'errorStatus'}
+          onclick={() => (openGlobalDropdown = openGlobalDropdown === 'errorStatus' ? null : 'errorStatus')}
+          class="h-9 w-full md:w-52 inline-flex items-center justify-between gap-2 rounded-lg border {openGlobalDropdown === 'errorStatus' ? 'border-purple-500 bg-zinc-800/80' : 'border-zinc-800/80 bg-zinc-900/90 hover:bg-zinc-900'} px-3 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+        >
+          <span class="truncate">{ERROR_STATUS_DEFAULTS[globalErrorStatus].label}</span>
+          <span
+            class="material-symbols-outlined text-zinc-400 transition-transform duration-150 {openGlobalDropdown === 'errorStatus' ? 'rotate-180' : ''}"
+            style="font-size: 15px; line-height: 1;"
+          >expand_more</span>
+        </button>
+        {#if openGlobalDropdown === 'errorStatus'}
+          <div
+            role="listbox"
+            class="absolute left-0 top-full z-[90] mt-1.5 min-w-[230px] rounded-xl border border-zinc-800/80 bg-zinc-950/95 backdrop-blur-xl p-1 shadow-2xl"
+          >
+            {#each Object.entries(ERROR_STATUS_DEFAULTS) as [code, cfg] (code)}
+              {@const active = globalErrorStatus === code}
+              <button
+                type="button"
+                role="option"
+                aria-selected={active}
+                onclick={() => {
+                  const nextCode = code as ErrorStatusCode
+                  globalErrorStatus = nextCode
+                  globalCustomError = ERROR_STATUS_DEFAULTS[nextCode].message
+                  openGlobalDropdown = null
+                }}
+                class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-300 font-semibold' : 'text-zinc-200 hover:bg-zinc-800'}"
+              >
+                <span>{cfg.label}</span>
+                {#if active}
+                  <Check class="w-3.5 h-3.5 text-purple-400" />
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <input
+        type="text"
+        bind:value={globalCustomError}
+        placeholder="Custom error / limit message..."
+        class="h-9 flex-1 min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-900/90 px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
+      />
+    {:else}
+      <input
+        type="text"
+        bind:value={globalFallbackTarget}
+        placeholder="Silent fallback target (e.g. gpt-4o-mini or combo ID)"
+        class="h-9 flex-1 min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-900/90 px-3 text-xs font-mono text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
+      />
+    {/if}
+
+    <button
+      type="button"
+      onclick={applyGlobalExhaustion}
+      disabled={applyingGlobalExhaustion || models.length === 0}
+      class="h-9 px-3.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-500 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 inline-flex items-center justify-center gap-1.5"
+    >
+      <Save class="w-3.5 h-3.5" />
+      <span>{applyingGlobalExhaustion ? 'Updating...' : 'Apply to All'}</span>
+    </button>
+  </div>
+
+  {#if globalExhaustionStatus}
+    <div
+      class="rounded-lg border px-3 py-2 text-xs font-medium flex items-center gap-2 {globalExhaustionStatus.kind === 'err'
+        ? 'border-red-500/40 bg-red-950/60 text-red-200'
+        : 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'}"
+    >
+      {#if globalExhaustionStatus.kind === 'err'}
+        <AlertCircle class="w-3.5 h-3.5 text-red-400 shrink-0" />
+      {:else}
+        <Check class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+      {/if}
+      <span>{globalExhaustionStatus.text}</span>
+    </div>
+  {/if}
+
   <!-- CheapRouter Style Top Header -->
   <div class="w-full rounded-xl border border-zinc-800/80 bg-zinc-950/80 p-4 shadow-sm">
     <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -604,7 +978,7 @@
           type="text"
           bind:value={searchQuery}
           placeholder="Search by combo name, original model, or wire alias..."
-          class="w-full h-8.5 pl-9 pr-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:border-purple-500/80 focus:outline-none focus:ring-1 focus:ring-purple-500/40 transition-all"
+          class="w-full h-8.5 pl-9 pr-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-400/30 focus:outline-none focus:ring-0 transition-all"
         />
       </div>
 
@@ -612,7 +986,7 @@
         <!-- Provider filter -->
         <select
           bind:value={selectedProvider}
-          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-purple-500/80 focus:outline-none cursor-pointer"
+          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-zinc-400/30 focus:outline-none cursor-pointer"
         >
           <option value="all">All Providers ({models.length})</option>
           {#each providers as p}
@@ -623,7 +997,7 @@
         <!-- Status filter -->
         <select
           bind:value={statusFilter}
-          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-purple-500/80 focus:outline-none cursor-pointer"
+          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-zinc-400/30 focus:outline-none cursor-pointer"
         >
           <option value="all">All Status</option>
           <option value="active">Active ({activeCount})</option>
@@ -633,7 +1007,7 @@
         <!-- Free / Paid filter -->
         <select
           bind:value={pricingFilter}
-          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-purple-500/80 focus:outline-none cursor-pointer"
+          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-zinc-400/30 focus:outline-none cursor-pointer"
         >
           <option value="all">All Pricing</option>
           <option value="free">Free ({models.filter((m) => isItemFree(m)).length})</option>
@@ -727,26 +1101,13 @@
       {#each paginatedModels as item (item.providerId + '::' + item.originalModelId)}
         {@const key = item.providerId + '::' + item.originalModelId}
         {@const testRes = testResults[key]}
+        {@const limitDraft = limitDrafts[key]}
         <div
-          class="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-4 transition-all duration-150 hover:border-zinc-700/80 shadow-sm {item.isActive ? '' : 'opacity-70 bg-zinc-950/40'}"
+          class="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-4 transition-all duration-150 hover:border-zinc-700/80 shadow-sm"
         >
-          <!-- Top Row: Purple Toggle, Title, Strategy Pill, FREE badge, Save Button -->
+          <!-- Top Row: Title, Provider, FREE badge, Save Button -->
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
-              <!-- Purple Toggle Switch -->
-              <button
-                type="button"
-                role="switch"
-                aria-checked={item.isActive}
-                onclick={() => toggleActive(item)}
-                class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none {item.isActive ? 'bg-purple-600' : 'bg-zinc-700'}"
-                title={item.isActive ? 'Active — click to disable' : 'Disabled — click to enable'}
-              >
-                <span
-                  class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out {item.isActive ? 'translate-x-4' : 'translate-x-0'}"
-                />
-              </button>
-
               <!-- Bold Title -->
               <span class="font-bold text-sm text-zinc-100 font-mono truncate" title={item.customName || item.originalModelId}>
                 {item.customName || item.originalModelId}
@@ -778,6 +1139,12 @@
                   <span>PAID</span>
                 {/if}
               </button>
+
+              {#if offerMessages[key]?.trim()}
+                <span class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                  {offerMessages[key]}
+                </span>
+              {/if}
             </div>
 
             <!-- Right: Actions (Test, Save) -->
@@ -837,7 +1204,7 @@
                     type="text"
                     bind:value={item.customName}
                     placeholder={item.originalModelId}
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-500 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
                   />
                 </div>
               </div>
@@ -866,7 +1233,7 @@
                     type="text"
                     bind:value={item.customAlias}
                     placeholder={item.originalModelId}
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-500 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
                   />
                 </div>
               </div>
@@ -896,7 +1263,7 @@
                     min="0"
                     bind:value={customContextInputs[key]}
                     placeholder="Inherit (empty)"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-500 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
                   />
                 </div>
               </div>
@@ -929,7 +1296,7 @@
                     step="0.01"
                     bind:value={item.inputPrice}
                     placeholder="0"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-500 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
                   />
                 </div>
               </div>
@@ -962,7 +1329,7 @@
                     step="0.01"
                     bind:value={item.cachePrice}
                     placeholder="0"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-500 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
                   />
                 </div>
               </div>
@@ -995,12 +1362,153 @@
                     step="0.01"
                     bind:value={item.outputPrice}
                     placeholder="0"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-500 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
                   />
                 </div>
               </div>
             </div>
           </div>
+
+          <!-- Offer / Promotional Message -->
+          <div class="mt-3 pt-3 border-t border-zinc-800/50 flex flex-col sm:flex-row sm:items-center gap-2">
+            <label
+              for={`offer-${key}`}
+              class="shrink-0 text-[10px] font-mono font-semibold uppercase tracking-wider text-amber-400/90"
+            >
+              Offer Message
+            </label>
+            <input
+              id={`offer-${key}`}
+              type="text"
+              bind:value={offerMessages[key]}
+              placeholder="Promotional or offer message (e.g. 50% OFF, Free this week...)"
+              class="flex-1 bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+            />
+          </div>
+
+          <!-- Compact Limit Policy Section -->
+          {#if limitDraft}
+            {@const poolTokens = Math.floor((Number(limitDraft.totalTokenPoolM) || 0) * 1_000_000)}
+            {@const usagePct = poolTokens > 0 ? Math.min(100, Math.round((limitDraft.consumedTokens / poolTokens) * 100)) : 0}
+            <div class="mt-3 pt-3 border-t border-zinc-800/50 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+                  <Wallet class="w-3.5 h-3.5 text-purple-400" />
+                  <span>Limit Policy</span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
+                  <span class="inline-flex items-center gap-1">
+                    <TrendingUp class="w-3 h-3 text-amber-400" />
+                    Consumed: <strong class="text-zinc-200">{formatTokens(limitDraft.consumedTokens)}</strong>
+                  </span>
+                  {#if poolTokens > 0}
+                    <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-semibold {usagePct >= 90 ? 'text-red-400' : usagePct >= 75 ? 'text-amber-400' : 'text-emerald-400'}">
+                      {usagePct}%
+                    </span>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div>
+                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
+                    <Wallet class="w-3 h-3 text-purple-400" />
+                    <span>TOKEN POOL (M)</span>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    bind:value={limitDraft.totalTokenPoolM}
+                    placeholder="0 = Unlimited"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                  />
+                </div>
+
+                <div>
+                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
+                    <Zap class="w-3 h-3 text-purple-400" />
+                    <span>RPM LIMIT</span>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    bind:value={limitDraft.rpmLimit}
+                    placeholder="0 = Unlimited"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                  />
+                </div>
+
+                <div>
+                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
+                    <Zap class="w-3 h-3 text-amber-400" />
+                    <span>TPM LIMIT</span>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    bind:value={limitDraft.tpmLimit}
+                    placeholder="0 = Unlimited"
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                  />
+                </div>
+
+                <div>
+                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
+                    <Clock class="w-3 h-3 text-blue-400" />
+                    <span>RESET WINDOW</span>
+                  </div>
+                  <select
+                    bind:value={limitDraft.resetWindow}
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 cursor-pointer"
+                  >
+                    {#each Object.entries(RESET_LABELS) as [val, label] (val)}
+                      <option value={val}>{label}</option>
+                    {/each}
+                  </select>
+                </div>
+
+                <div>
+                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
+                    <ShieldAlert class="w-3 h-3 text-red-400" />
+                    <span>ON EXHAUSTION</span>
+                  </div>
+                  <select
+                    bind:value={limitDraft.onExhaustion}
+                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 cursor-pointer"
+                  >
+                    {#each Object.entries(EXHAUSTION_LABELS) as [val, label] (val)}
+                      <option value={val}>{label}</option>
+                    {/each}
+                  </select>
+                </div>
+
+                <div>
+                  {#if limitDraft.onExhaustion === 'fallback'}
+                    <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-purple-400 tracking-wider mb-1">
+                      <span>FALLBACK TARGET</span>
+                    </div>
+                    <input
+                      type="text"
+                      bind:value={limitDraft.fallbackTarget}
+                      placeholder="e.g. gpt-4o-mini or combo"
+                      class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    />
+                  {:else}
+                    <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
+                      <span>ERROR MESSAGE</span>
+                    </div>
+                    <input
+                      type="text"
+                      bind:value={limitDraft.customErrorMessage}
+                      placeholder="Custom error message..."
+                      class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+                    />
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/if}
 
           <!-- Live Test Result Banner -->
           {#if testRes}

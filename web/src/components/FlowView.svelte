@@ -125,7 +125,7 @@
         },
         {
           label: 'Open Project Workspace',
-          text: 'Click the project card (or its website link) to open that project — this unlocks the project-scoped tabs in the sidebar for Pipe Models, Combos, Limits Bank, Users & API Keys, and Usage.',
+          text: 'Click the project card (or its website link) to open that project — this unlocks the project-scoped tabs in the sidebar for Pipe Models, Combos, Users & API Keys, and Usage.',
         },
       ],
       tab: 'projects',
@@ -135,7 +135,7 @@
       number: '03',
       title: 'Combos & Pipe Models',
       icon: 'alt_route',
-      summary: 'Both Combos and Pipe Models are optional — use either or both to route and curate models before Limits Bank.',
+      summary: 'Both Combos and Pipe Models are optional — use either or both to route, curate models, and configure limits.',
       details: [],
       parallelBranches: [
         {
@@ -154,7 +154,7 @@
           title: 'Pipe Models (Model Gate)',
           icon: 'alt_route',
           badge: 'Optional',
-          summary: 'Control which AI models pass through to Limits Bank and client APIs.',
+          summary: 'Control which AI models pass through to client APIs and configure per-model token limits and exhaustion.',
           bullets: [
             'Toggle the switch ON for every AI model you want active — disabled models stay hidden from clients.',
             'Optionally customize display name, model ID/alias, context window, and input/output/cache pricing, or run a live ping test.',
@@ -168,13 +168,13 @@
     },
     {
       number: '04',
-      title: 'Configure Limits Bank',
+      title: 'Configure Limits & Exhaustion',
       icon: 'account_balance_wallet',
-      summary: 'Manage all token quotas and rate limits for both AI models and combos from Limits Bank.',
+      summary: 'Manage token quotas, exhaustion rules, and rate limits for AI models and combos inside Pipe Models.',
       details: [
         {
           label: 'Token Pool',
-          text: 'All token pools for active AI models and combos are managed exclusively in Limits Bank — Combos itself has no limit or reset controls.',
+          text: 'All token pools and exhaustion rules for active AI models and combos are configured inside Pipe Models.',
         },
         {
           label: 'Consumed vs. Remaining',
@@ -184,11 +184,11 @@
           label: 'Requests Per Minute (RPM)',
           tag: 'Optional',
           text: 'Leave at 0 for unlimited requests, or enter a cap (e.g. 60) to rate-limit requests per minute per user.',
-          info: 'Limits Bank is the single place to control token pools and RPM caps at the project level, protecting your upstream provider credits.',
+          info: 'Pipe Models is the single place to control token pools, exhaustion, and RPM caps at the project level, protecting your upstream provider credits.',
         },
       ],
-      tab: 'limits-bank',
-      actionLabel: 'Open Limits Bank',
+      tab: 'pipe-models',
+      actionLabel: 'Open Pipe Models',
     },
     {
       number: '05',
@@ -655,14 +655,14 @@
 
           <button
             type="button"
-            onclick={() => openTabFromDiagram('limits-bank')}
+            onclick={() => openTabFromDiagram('pipe-models')}
             class="h-full rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
             <div class="flex items-center justify-between gap-2">
               <span class="font-code text-[11px] font-semibold text-brand-500">STEP 04</span>
             </div>
-            <div class="mt-1.5 text-sm font-semibold text-text-main">Limits Bank</div>
-            <div class="mt-0.5 text-xs text-text-muted">Token Pool &amp; RPM limits</div>
+            <div class="mt-1.5 text-sm font-semibold text-text-main">Limits &amp; Exhaustion</div>
+            <div class="mt-0.5 text-xs text-text-muted">Configured in Pipe Models</div>
           </button>
         </div>
       </div>

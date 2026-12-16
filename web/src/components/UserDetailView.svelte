@@ -1011,11 +1011,11 @@
               {#if onNavigate}
                 <button
                   type="button"
-                  onclick={() => onNavigate?.('limits-bank')}
+                  onclick={() => onNavigate?.('pipe-models')}
                   class="inline-flex items-center gap-1 rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-[11px] font-medium text-text-muted hover:text-text-main cursor-pointer"
-                  title="Manage models in Limits Bank"
+                  title="Manage models in Pipe Models"
                 >
-                  <span>Limits Bank</span>
+                  <span>Pipe Models</span>
                   <ExternalLink class="h-3 w-3" />
                 </button>
               {/if}

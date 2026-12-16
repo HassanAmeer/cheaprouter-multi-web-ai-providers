@@ -89,7 +89,6 @@ export const NAV_GROUPS: NavGroup[] = [
     entries: [
       { kind: 'link', id: 'combos', label: 'Combos', icon: 'layers' },
       { kind: 'link', id: 'pipe-models', label: 'Pipe Models', icon: 'alt_route' },
-      { kind: 'link', id: 'limits-bank', label: 'Limits Bank', icon: 'account_balance_wallet' },
       { kind: 'link', id: 'users', label: 'Users & Keys', icon: 'group' },
       { kind: 'link', id: 'endpoint', label: 'API Endpoints', icon: 'api' },
       { kind: 'link', id: 'analytics', label: 'Usage', icon: 'bar_chart' },

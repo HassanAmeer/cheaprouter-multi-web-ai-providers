@@ -44,7 +44,6 @@
   import TokenSaverView from './components/TokenSaverView.svelte'
   import JailbreakView from './components/JailbreakView.svelte'
   import PipeModelsView from './components/PipeModelsView.svelte'
-  import LimitsBankView from './components/LimitsBankView.svelte'
   import TopBar from './components/TopBar.svelte'
   import { parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
   import { PROVIDER_CATALOG, loadProviderCatalog } from './lib/providers'
@@ -621,7 +620,7 @@
       <main
         class="flex-1 overflow-y-auto custom-scrollbar pb-safe {activeTab === 'connections' && selectedProviderId ? 'px-6 py-6 sm:px-10 sm:py-8' : activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' ? 'px-4 py-4 sm:px-6 sm:py-6 lg:py-8' : 'px-4 py-4 sm:p-6 lg:p-8'}"
       >
-        <div class={activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'limits-bank' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : 'max-w-7xl mx-auto'}>
+        <div class={activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : 'max-w-7xl mx-auto'}>
           {#if isLoading}
             <div class="flex flex-col items-center justify-center h-[70vh] gap-3 text-text-muted">
               <Loader2 class="w-7 h-7 animate-spin text-brand-500" />
@@ -652,8 +651,6 @@
               <AnalyticsView connections={scopedConnections} providerNodes={scopedProviderNodes} combos={scopedCombos} apiKeys={scopedApiKeys} tab={activeTab === 'home' ? 'analytics' : activeTab} onNavigate={(next) => navigate(next)} />
             {:else if activeTab === 'manage-models' || activeTab === 'pipe-models'}
               <PipeModelsView />
-            {:else if activeTab === 'limits-bank'}
-              <LimitsBankView />
             {:else if activeTab === 'projects'}
               <ProjectsView {navigate} {connections} />
             {:else if activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys'}

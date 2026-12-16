@@ -116,7 +116,6 @@
     { icon: 'dns', label: 'Providers', desc: 'Connect & manage accounts', tab: 'connections' },
     { icon: 'layers', label: 'Combos', desc: 'Model fallback pipelines', tab: 'combos' },
     { icon: 'tune', label: 'Pipe Models', desc: 'Curate pool routing order', tab: 'manage-models' },
-    { icon: 'account_balance_wallet', label: 'Limits Bank', desc: 'Token pools & exhaustion', tab: 'limits-bank' },
     { icon: 'group', label: 'Users & Keys', desc: 'Manage users & API keys', tab: 'users' },
     { icon: 'bar_chart', label: 'Usage', desc: 'Detailed logs & breakdown', tab: 'analytics' },
   ]

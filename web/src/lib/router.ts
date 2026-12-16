@@ -28,7 +28,6 @@ export type ActiveTab =
   | 'plans'
   | 'jailbreak'
   | 'pipe-models'
-  | 'limits-bank'
   | 'users'
   | 'projects'
   | 'keys' // legacy alias for the endpoint tab; see ROUTE_TO_TAB below
@@ -65,7 +64,6 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   plans: '/dashboard/plans',
   jailbreak: '/dashboard/jailbreak',
   'pipe-models': '/dashboard/pipe-models',
-  'limits-bank': '/dashboard/limits',
   users: '/dashboard/users',
   projects: '/dashboard/projects',
   // Legacy alias: keys are managed on the endpoint tab (issue #199), so both
@@ -88,8 +86,8 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/dashboard/pipe-models': 'pipe-models',
   '/dashboard/curation': 'pipe-models',
   '/pipe-models': 'pipe-models',
-  '/dashboard/limits': 'limits-bank',
-  '/limits': 'limits-bank',
+  '/dashboard/limits': 'pipe-models',
+  '/limits': 'pipe-models',
 
   // endpoint
   '/': 'analytics',
