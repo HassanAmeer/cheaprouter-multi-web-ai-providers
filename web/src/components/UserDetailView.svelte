@@ -31,6 +31,8 @@
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import type { ActiveTab } from '../lib/router'
+  import UserApiKeySheet from './users/UserApiKeySheet.svelte'
+  import UserCustomProviderSheet from './users/UserCustomProviderSheet.svelte'
 
   interface Props {
     userId: string
@@ -56,6 +58,8 @@
   let saved = $state(false)
   let error = $state<string | null>(null)
   let user = $state<ResellerUser | null>(null)
+  let showKeySheet = $state(false)
+  let showCustomProviderSheet = $state(false)
   let bankLimits = $state<BankModelOption[]>([])
   let userApiKeys = $state<APIKey[]>([])
   let userCustomProviders = $state<UserCustomProviderKey[]>([])
@@ -553,7 +557,11 @@
         </div>
       </div>
 
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+      <button
+        type="button"
+        onclick={() => (showKeySheet = true)}
+        class="w-full text-left rounded-[12px] border border-border-subtle bg-surface p-4 hover:border-brand-500/40 hover:bg-surface-2/40 transition-colors cursor-pointer"
+      >
         <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">API Keys</div>
         <div class="mt-1.5 flex items-center gap-2 text-xs">
           <Key class="h-4 w-4 text-brand-400" />
@@ -566,9 +574,13 @@
           </span>
         </div>
         <div class="mt-0.5 text-[10px] text-text-subtle">Platform-provided models</div>
-      </div>
+      </button>
 
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+      <button
+        type="button"
+        onclick={() => (showCustomProviderSheet = true)}
+        class="w-full text-left rounded-[12px] border border-border-subtle bg-surface p-4 hover:border-sky-500/40 hover:bg-surface-2/40 transition-colors cursor-pointer"
+      >
         <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Custom Providers</div>
         <div class="mt-1.5 flex items-center gap-2 text-xs">
           <Server class="h-4 w-4 text-sky-400" />
@@ -577,7 +589,7 @@
           </span>
         </div>
         <div class="mt-0.5 text-[10px] text-text-subtle">User base URL & external keys</div>
-      </div>
+      </button>
     </div>
 
     <!-- Account & Profile Details (collapsed by default) -->
@@ -699,6 +711,192 @@
         </div>
       </div>
       {/if}
+    </div>
+
+    <!-- Separate Sections: API Keys (Platform Models) & Custom Providers (User External Keys) -->
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <!-- API Keys Section -->
+      <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-4">
+        <button
+          type="button"
+          onclick={() => (showKeySheet = true)}
+          class="w-full text-left flex items-start justify-between border-b border-border-subtle pb-3 hover:opacity-90 cursor-pointer"
+        >
+          <div class="flex items-start gap-2.5">
+            <div class="mt-0.5 rounded-lg bg-brand-500/15 p-2 text-brand-400">
+              <Key class="h-4 w-4" />
+            </div>
+            <div>
+              <h2 class="text-sm font-semibold text-text-main">API Keys</h2>
+              <p class="text-xs text-text-muted">
+                Platform keys generated for this user to call platform-provided AI models.
+              </p>
+            </div>
+          </div>
+          <span class="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 font-code text-[11px] text-text-muted">
+            {userApiKeys.length}
+          </span>
+        </button>
+
+        {#if userApiKeys.length === 0}
+          <button
+            type="button"
+            onclick={() => (showKeySheet = true)}
+            class="w-full rounded-[10px] border border-dashed border-border bg-surface-2/30 p-6 text-center text-xs text-text-muted hover:border-brand-500/40 hover:text-text-main transition-colors cursor-pointer"
+          >
+            No API keys generated for this user yet. Click to create or manage API keys.
+          </button>
+        {:else}
+          <div class="space-y-2.5">
+            {#each userApiKeys as k (k.id)}
+              {@const enabled = k.isActive !== 0}
+              <div
+                role="button"
+                tabindex="0"
+                onclick={() => (showKeySheet = true)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    showKeySheet = true
+                  }
+                }}
+                class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3 hover:border-brand-500/40 hover:bg-surface-2/70 transition-colors cursor-pointer"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-xs font-semibold text-text-main">{k.name || 'API Key'}</span>
+                    <span
+                      class="rounded-full px-2 py-0.5 text-[10px] font-semibold {enabled
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-zinc-700/50 text-text-muted'}"
+                    >
+                      {enabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p class="mt-0.5 truncate font-code text-[11px] text-text-muted">
+                    {k.keyDisplay || k.key || k.id}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label="Toggle API key"
+                  disabled={togglingKeyId === k.id}
+                  onclick={(e) => {
+                    e.stopPropagation()
+                    toggleUserApiKey(k)
+                  }}
+                  class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {enabled
+                    ? 'bg-emerald-500'
+                    : 'bg-zinc-700'}"
+                  title={enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
+                >
+                  <span
+                    class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {enabled
+                      ? 'translate-x-4'
+                      : 'translate-x-0'}"
+                  ></span>
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Custom Providers Section -->
+      <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-4">
+        <button
+          type="button"
+          onclick={() => (showCustomProviderSheet = true)}
+          class="w-full text-left flex items-start justify-between border-b border-border-subtle pb-3 hover:opacity-90 cursor-pointer"
+        >
+          <div class="flex items-start gap-2.5">
+            <div class="mt-0.5 rounded-lg bg-sky-500/15 p-2 text-sky-400">
+              <Server class="h-4 w-4" />
+            </div>
+            <div>
+              <h2 class="text-sm font-semibold text-text-main">Custom Providers</h2>
+              <p class="text-xs text-text-muted">
+                External base URLs &amp; keys attached by this user for their own custom models.
+              </p>
+            </div>
+          </div>
+          <span class="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 font-code text-[11px] text-text-muted">
+            {userCustomProviders.length}
+          </span>
+        </button>
+
+        {#if userCustomProviders.length === 0}
+          <button
+            type="button"
+            onclick={() => (showCustomProviderSheet = true)}
+            class="w-full rounded-[10px] border border-dashed border-border bg-surface-2/30 p-6 text-center text-xs text-text-muted hover:border-sky-500/40 hover:text-text-main transition-colors cursor-pointer"
+          >
+            No custom providers configured by this user yet. Click to attach a custom provider.
+          </button>
+        {:else}
+          <div class="space-y-2.5">
+            {#each userCustomProviders as cp (cp.id)}
+              {@const enabled = cp.isActive !== 0}
+              <div
+                role="button"
+                tabindex="0"
+                onclick={() => (showCustomProviderSheet = true)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    showCustomProviderSheet = true
+                  }
+                }}
+                class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3 hover:border-sky-500/40 hover:bg-surface-2/70 transition-colors cursor-pointer"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-xs font-semibold text-text-main">{cp.name || cp.providerName || cp.provider}</span>
+                    <span class="rounded bg-surface px-1.5 py-0.5 font-code text-[10px] text-text-muted">
+                      {cp.providerName || cp.provider}
+                    </span>
+                    <span
+                      class="rounded-full px-2 py-0.5 text-[10px] font-semibold {enabled
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-zinc-700/50 text-text-muted'}"
+                    >
+                      {enabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p class="mt-0.5 truncate font-code text-[11px] text-text-muted">
+                    {cp.keyDisplay || cp.id}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label="Toggle custom provider"
+                  disabled={togglingCustomProviderId === cp.id}
+                  onclick={(e) => {
+                    e.stopPropagation()
+                    toggleCustomProvider(cp)
+                  }}
+                  class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {enabled
+                    ? 'bg-emerald-500'
+                    : 'bg-zinc-700'}"
+                  title={enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
+                >
+                  <span
+                    class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {enabled
+                      ? 'translate-x-4'
+                      : 'translate-x-0'}"
+                  ></span>
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
 
     <!-- Plan Mode & AI Model Limits -->
@@ -925,147 +1123,19 @@
         </div>
       {/if}
     </div>
-
-    <!-- Separate Sections: API Keys (Platform Models) & Custom Providers (User External Keys) -->
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
-      <!-- API Keys Section -->
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-4">
-        <div class="flex items-start justify-between border-b border-border-subtle pb-3">
-          <div class="flex items-start gap-2.5">
-            <div class="mt-0.5 rounded-lg bg-brand-500/15 p-2 text-brand-400">
-              <Key class="h-4 w-4" />
-            </div>
-            <div>
-              <h2 class="text-sm font-semibold text-text-main">API Keys</h2>
-              <p class="text-xs text-text-muted">
-                Platform keys generated for this user to call platform-provided AI models.
-              </p>
-            </div>
-          </div>
-          <span class="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 font-code text-[11px] text-text-muted">
-            {userApiKeys.length}
-          </span>
-        </div>
-
-        {#if userApiKeys.length === 0}
-          <div class="rounded-[10px] border border-dashed border-border bg-surface-2/30 p-6 text-center text-xs text-text-muted">
-            No API keys generated for this user yet.
-          </div>
-        {:else}
-          <div class="space-y-2.5">
-            {#each userApiKeys as k (k.id)}
-              {@const enabled = k.isActive !== 0}
-              <div class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-xs font-semibold text-text-main">{k.name || 'API Key'}</span>
-                    <span
-                      class="rounded-full px-2 py-0.5 text-[10px] font-semibold {enabled
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-zinc-700/50 text-text-muted'}"
-                    >
-                      {enabled ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </div>
-                  <p class="mt-0.5 truncate font-code text-[11px] text-text-muted">
-                    {k.keyDisplay || k.key || k.id}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label="Toggle API key"
-                  disabled={togglingKeyId === k.id}
-                  onclick={() => toggleUserApiKey(k)}
-                  class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {enabled
-                    ? 'bg-emerald-500'
-                    : 'bg-zinc-700'}"
-                  title={enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
-                >
-                  <span
-                    class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {enabled
-                      ? 'translate-x-4'
-                      : 'translate-x-0'}"
-                  ></span>
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <!-- Custom Providers Section -->
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-4">
-        <div class="flex items-start justify-between border-b border-border-subtle pb-3">
-          <div class="flex items-start gap-2.5">
-            <div class="mt-0.5 rounded-lg bg-sky-500/15 p-2 text-sky-400">
-              <Server class="h-4 w-4" />
-            </div>
-            <div>
-              <h2 class="text-sm font-semibold text-text-main">Custom Providers</h2>
-              <p class="text-xs text-text-muted">
-                External base URLs &amp; keys attached by this user for their own custom models.
-              </p>
-            </div>
-          </div>
-          <span class="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 font-code text-[11px] text-text-muted">
-            {userCustomProviders.length}
-          </span>
-        </div>
-
-        {#if userCustomProviders.length === 0}
-          <div class="rounded-[10px] border border-dashed border-border bg-surface-2/30 p-6 text-center text-xs text-text-muted">
-            No custom providers configured by this user yet.
-          </div>
-        {:else}
-          <div class="space-y-2.5">
-            {#each userCustomProviders as cp (cp.id)}
-              {@const enabled = cp.isActive !== 0}
-              <div class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-xs font-semibold text-text-main">{cp.name || cp.providerName || cp.provider}</span>
-                    <span class="rounded bg-surface px-1.5 py-0.5 font-code text-[10px] text-text-muted">
-                      {cp.providerName || cp.provider}
-                    </span>
-                    <span
-                      class="rounded-full px-2 py-0.5 text-[10px] font-semibold {enabled
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-zinc-700/50 text-text-muted'}"
-                    >
-                      {enabled ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </div>
-                  <p class="mt-0.5 truncate font-code text-[11px] text-text-muted">
-                    {cp.keyDisplay || cp.id}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label="Toggle custom provider"
-                  disabled={togglingCustomProviderId === cp.id}
-                  onclick={() => toggleCustomProvider(cp)}
-                  class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {enabled
-                    ? 'bg-emerald-500'
-                    : 'bg-zinc-700'}"
-                  title={enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
-                >
-                  <span
-                    class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {enabled
-                      ? 'translate-x-4'
-                      : 'translate-x-0'}"
-                  ></span>
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    </div>
   {/if}
 </div>
+
+<UserApiKeySheet
+  {user}
+  isOpen={showKeySheet}
+  onClose={() => (showKeySheet = false)}
+  onChanged={loadDetail}
+/>
+
+<UserCustomProviderSheet
+  {user}
+  isOpen={showCustomProviderSheet}
+  onClose={() => (showCustomProviderSheet = false)}
+  onChanged={loadDetail}
+/>
