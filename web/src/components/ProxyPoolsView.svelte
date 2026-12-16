@@ -10,6 +10,7 @@
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
   import CountedSelect from '../lib/ui/CountedSelect.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
   import { api, ApiError, type ProxyPool } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { parseProxyLine } from '../lib/proxy-import'
@@ -761,10 +762,62 @@
   </div>
 {/snippet}
 
-{#if loading}
-  <div class="flex w-full flex-col gap-4 px-1 sm:gap-6 sm:px-0">
-    <div class="h-20 rounded-[14px] bg-surface border border-border-subtle animate-pulse"></div>
-    <div class="h-64 rounded-[14px] bg-surface border border-border-subtle animate-pulse"></div>
+{#if loading && proxyPools.length === 0}
+  <div class="flex w-full flex-col gap-4 px-1 sm:gap-6 sm:px-0" role="status" aria-label="Loading proxy pools">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <Skeleton class="h-7 w-36" rounded="sm" />
+      <div class="flex items-center gap-2">
+        <Skeleton class="h-8 w-32" rounded="md" />
+        <Skeleton class="h-8 w-9" rounded="md" />
+      </div>
+    </div>
+
+    <div class="rounded-[14px] border border-border-subtle bg-surface p-4 sm:p-5 space-y-4">
+      <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div class="flex items-center gap-2">
+          <Skeleton class="h-4 w-10" rounded="sm" />
+          <Skeleton class="h-8 w-36" rounded="sm" />
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <Skeleton class="h-8 w-36" rounded="sm" />
+          <Skeleton class="h-8 w-28" rounded="sm" />
+          <Skeleton class="h-8 w-28" rounded="sm" />
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between border-b border-border-subtle pb-3">
+        <Skeleton class="h-4 w-24" rounded="sm" />
+        <div class="flex items-center gap-2">
+          <Skeleton class="h-5 w-16" rounded="full" />
+          <Skeleton class="h-5 w-16" rounded="full" />
+        </div>
+      </div>
+
+      <div class="flex flex-col divide-y divide-border-subtle/60">
+        {#each Array(4) as _}
+          <div class="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <Skeleton class="mt-1 size-4 shrink-0" rounded="sm" />
+              <div class="min-w-0 flex-1 space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <Skeleton class="h-4 w-32" rounded="sm" />
+                  <Skeleton class="h-5 w-16" rounded="full" />
+                  <Skeleton class="h-5 w-14" rounded="full" />
+                  <Skeleton class="h-5 w-16" rounded="full" />
+                </div>
+                <Skeleton class="h-3 w-56 max-w-full" rounded="sm" />
+                <Skeleton class="h-2.5 w-40" rounded="sm" />
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <Skeleton class="h-8 w-8" rounded="sm" />
+              <Skeleton class="h-8 w-8" rounded="sm" />
+              <Skeleton class="h-8 w-8" rounded="sm" />
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
   </div>
 {:else}
   <div class="flex w-full flex-col gap-4 px-1 sm:gap-6 sm:px-0">

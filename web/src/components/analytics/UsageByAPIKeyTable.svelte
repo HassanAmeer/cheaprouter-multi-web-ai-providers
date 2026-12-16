@@ -17,6 +17,7 @@
   import { timeAgo, fmt } from './types'
   import Card from '../../lib/ui/Card.svelte'
   import Badge from '../../lib/ui/Badge.svelte'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
 
   const scope = getWebsiteScope()
@@ -120,10 +121,43 @@
     {/if}
   </div>
 
-  {#if loading}
-    <div class="flex items-center justify-center gap-2 py-8 text-text-muted text-sm font-body">
-      <span class="material-symbols-outlined animate-spin text-[20px]" aria-hidden="true">progress_activity</span>
-      Loading API key usage...
+  {#if loading && items.length === 0}
+    <div class="overflow-x-auto" role="status" aria-label="Loading API key usage">
+      <table class="w-full text-left border-collapse text-xs font-body">
+        <thead class="bg-surface-2 border-b border-border uppercase font-semibold">
+          <tr>
+            <th class="py-3 px-4">API Key</th>
+            <th class="py-3 px-4">Status</th>
+            <th class="py-3 px-4 text-right">Requests</th>
+            <th class="py-3 px-4 text-right">In Tokens</th>
+            <th class="py-3 px-4 text-right">Out Tokens</th>
+            <th class="py-3 px-4 text-right">Cached Tokens</th>
+            <th class="py-3 px-4 text-right">Total Cost</th>
+            <th class="py-3 px-4 text-right">Share</th>
+            <th class="py-3 px-4 text-right">Last Used</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-border/60">
+          {#each Array(5) as _, i (i)}
+            <tr>
+              <td class="py-3 px-4">
+                <div class="flex flex-col gap-1">
+                  <Skeleton class="h-3.5 w-28" rounded="sm" />
+                  <Skeleton class="h-2.5 w-20" rounded="sm" />
+                </div>
+              </td>
+              <td class="py-3 px-4"><Skeleton class="h-5 w-14" rounded="full" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-10 ml-auto" rounded="sm" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-14 ml-auto" rounded="sm" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-14 ml-auto" rounded="sm" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-12 ml-auto" rounded="sm" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-14 ml-auto" rounded="sm" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-10 ml-auto" rounded="sm" /></td>
+              <td class="py-3 px-4"><Skeleton class="h-3.5 w-16 ml-auto" rounded="sm" /></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     </div>
   {:else if failed}
     <div class="p-8 text-center text-text-muted text-sm font-body">

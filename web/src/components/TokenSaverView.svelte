@@ -4,6 +4,7 @@
   import Toggle from '../lib/ui/Toggle.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Button from '../lib/ui/Button.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
   import { copyToClipboard } from '../lib/clipboard'
   import { api, type Settings } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
@@ -1673,8 +1674,10 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
                 {/if}
               </div>
               {#if cavemanPreviewLoading}
-                <div class="p-3 text-xs text-text-muted font-mono bg-surface-1 rounded border border-border animate-pulse">
-                  Loading system prompt...
+                <div class="bg-surface border border-border-subtle rounded-[14px] p-3 space-y-2" role="status" aria-label="Loading system prompt preview">
+                  <Skeleton class="h-3 w-3/4" rounded="sm" />
+                  <Skeleton class="h-3 w-full" rounded="sm" />
+                  <Skeleton class="h-3 w-2/3" rounded="sm" />
                 </div>
               {:else}
                 <pre class="p-2.5 rounded bg-black/5 dark:bg-white/5 font-mono text-[11px] overflow-auto max-h-36 whitespace-pre-wrap text-text-muted">{cavemanPromptPreview || 'Prompt preview unavailable'}</pre>

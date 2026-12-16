@@ -10,6 +10,7 @@
   import { copyToClipboard } from '../lib/clipboard'
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
   import ViewSelect from './analytics/ViewSelect.svelte'
   import PeriodSelect from './analytics/PeriodSelect.svelte'
   import { periodLabel, type Period } from './analytics/types'
@@ -353,6 +354,88 @@
   </div>
 
   {#if activeView === 'prompt'}
+    {#if loading && !stats}
+      <div class="space-y-6" role="status" aria-label="Loading cache analytics">
+        <!-- Hero StatCards Skeleton -->
+        <div class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-5">
+          {#each Array(5) as _, i (i)}
+            <div class="bg-surface border border-border-subtle rounded-[14px] p-4 shadow-sm flex flex-col justify-between {i === 4 ? 'col-span-2 sm:col-span-1' : ''}">
+              <div class="flex items-center justify-between">
+                <Skeleton class="h-3 w-20" rounded="sm" />
+                <Skeleton class="h-5 w-5" rounded="sm" />
+              </div>
+              <div class="mt-3 space-y-2">
+                <Skeleton class="h-7 w-24" rounded="sm" />
+                <Skeleton class="h-3 w-28" rounded="sm" />
+              </div>
+            </div>
+          {/each}
+        </div>
+
+        <!-- Hourly Trend Skeleton -->
+        {#if isPanelVisible('cache.trend')}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="space-y-1.5">
+                <Skeleton class="h-4 w-36" rounded="sm" />
+                <Skeleton class="h-3 w-52" rounded="sm" />
+              </div>
+              <Skeleton class="h-3 w-44 hidden sm:block" rounded="sm" />
+            </div>
+            <div class="h-48 w-full flex items-end gap-1.5 pt-4 pb-1">
+              {#each [30, 52, 40, 68, 55, 82, 46, 74, 88, 60, 44, 72, 65, 50, 78, 62] as pct, i (i)}
+                <div class="flex-1 flex flex-col justify-end h-full">
+                  <div class="shimmer w-full rounded-t" style="height: {pct}%"></div>
+                </div>
+              {/each}
+            </div>
+            <div class="flex items-center justify-between pt-2 border-t border-border-subtle">
+              <div class="flex items-center gap-4">
+                <Skeleton class="h-3 w-24" rounded="sm" />
+                <Skeleton class="h-3 w-24" rounded="sm" />
+              </div>
+              <Skeleton class="h-3 w-16" rounded="sm" />
+            </div>
+          </div>
+        {/if}
+
+        <!-- Provider Breakdown Skeleton -->
+        {#if isPanelVisible('cache.provider')}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-3">
+            <Skeleton class="h-4 w-40" rounded="sm" />
+            <div class="space-y-2.5 pt-2">
+              {#each Array(4) as _, i (i)}
+                <div class="flex items-center justify-between gap-4 py-1.5 border-b border-border-subtle last:border-b-0">
+                  <Skeleton class="h-3.5 w-28" rounded="sm" />
+                  <Skeleton class="h-3.5 w-16" rounded="sm" />
+                  <Skeleton class="h-3.5 w-20" rounded="sm" />
+                  <Skeleton class="h-3.5 w-20" rounded="sm" />
+                  <Skeleton class="h-3.5 w-12" rounded="sm" />
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <!-- Model Breakdown Skeleton -->
+        {#if isPanelVisible('cache.model')}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-3">
+            <Skeleton class="h-4 w-36" rounded="sm" />
+            <div class="space-y-2.5 pt-2">
+              {#each Array(4) as _, i (i)}
+                <div class="flex items-center justify-between gap-4 py-1.5 border-b border-border-subtle last:border-b-0">
+                  <Skeleton class="h-3.5 w-36" rounded="sm" />
+                  <Skeleton class="h-3.5 w-16" rounded="sm" />
+                  <Skeleton class="h-3.5 w-20" rounded="sm" />
+                  <Skeleton class="h-3.5 w-20" rounded="sm" />
+                  <Skeleton class="h-3.5 w-12" rounded="sm" />
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {:else}
     <!-- Hero StatCards -->
     <div class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-5">
       <!-- Cache Rate -->
@@ -621,9 +704,26 @@
         {/if}
     </div>
     {/if}
+    {/if}
 
   {:else if activeView === 'semantic'}
     <!-- Semantic Cache View -->
+    {#if loading && !stats}
+      <div class="grid grid-cols-2 gap-4 sm:grid-cols-4" role="status" aria-label="Loading semantic cache stats">
+        {#each Array(4) as _, i (i)}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-4 shadow-sm">
+            <div class="flex items-center justify-between">
+              <Skeleton class="h-3 w-24" rounded="sm" />
+              <Skeleton class="h-5 w-5" rounded="sm" />
+            </div>
+            <div class="mt-3 space-y-2">
+              <Skeleton class="h-7 w-20" rounded="sm" />
+              <Skeleton class="h-3 w-28" rounded="sm" />
+            </div>
+          </div>
+        {/each}
+      </div>
+    {:else}
     <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
       <!-- Memory Entries -->
       <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm">
@@ -673,6 +773,7 @@
         </div>
       </div>
     </div>
+    {/if}
 
     <!-- Management & Actions Bar -->
     {#if isPanelVisible('cache.invalidation')}
@@ -748,10 +849,32 @@
         </div>
       </div>
 
-      {#if entriesLoading}
-        <div class="py-12 text-center text-xs text-text-subtle flex items-center justify-center gap-2">
-          <span class="material-symbols-outlined animate-spin text-[18px]">sync</span>
-          Loading entries...
+      {#if entriesLoading && entries.length === 0}
+        <div class="overflow-x-auto" role="status" aria-label="Loading cache entries">
+          <table class="w-full text-left text-xs">
+            <thead>
+              <tr class="border-b border-border text-text-muted">
+                <th class="py-2.5 px-3 font-semibold">Signature / Key</th>
+                <th class="py-2.5 px-3 font-semibold">Model</th>
+                <th class="py-2.5 px-3 font-semibold text-right">Hits</th>
+                <th class="py-2.5 px-3 font-semibold text-right">Tokens Saved</th>
+                <th class="py-2.5 px-3 font-semibold">Created</th>
+                <th class="py-2.5 px-3 font-semibold text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border-subtle">
+              {#each Array(5) as _, i (i)}
+                <tr>
+                  <td class="py-2.5 px-3"><Skeleton class="h-3.5 w-48" rounded="sm" /></td>
+                  <td class="py-2.5 px-3"><Skeleton class="h-5 w-24" rounded="sm" /></td>
+                  <td class="py-2.5 px-3"><Skeleton class="h-3.5 w-8 ml-auto" rounded="sm" /></td>
+                  <td class="py-2.5 px-3"><Skeleton class="h-3.5 w-16 ml-auto" rounded="sm" /></td>
+                  <td class="py-2.5 px-3"><Skeleton class="h-3.5 w-28" rounded="sm" /></td>
+                  <td class="py-2.5 px-3"><Skeleton class="h-4 w-4 ml-auto" rounded="sm" /></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
         </div>
       {:else if entries.length === 0}
         <div class="py-12 text-center text-xs text-text-subtle">

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api } from '../../api/client'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
 
   interface AuditEntry {
     provider: string
@@ -44,6 +45,7 @@
   let audit = $state<AuditEntry[]>([])
   let failures = $state<Record<string, Failures>>({})
   let loading = $state(true)
+  let hasLoaded = $state(false)
   let saving = $state(false)
   let error = $state('')
   let savedAt = $state('')
@@ -62,6 +64,7 @@
       error = err instanceof Error ? err.message : String(err)
     } finally {
       loading = false
+      hasLoaded = true
     }
   }
 
@@ -122,6 +125,18 @@
     </p>
   {/if}
 
+  {#if loading && !hasLoaded}
+    <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-4" role="status" aria-label="Loading model health settings">
+      <Skeleton class="h-14 w-full" rounded="md" />
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Skeleton class="h-14 w-full" rounded="md" />
+        <Skeleton class="h-14 w-full" rounded="md" />
+        <Skeleton class="h-14 w-full" rounded="md" />
+        <Skeleton class="h-14 w-full" rounded="md" />
+      </div>
+      <Skeleton class="h-8 w-20" rounded="md" />
+    </div>
+  {:else}
   <!-- Master switch -->
   <label class="flex items-start gap-2.5 rounded-lg border border-border bg-surface-2/40 p-3 cursor-pointer">
     <input
@@ -271,5 +286,6 @@
         {/each}
       </div>
     </div>
+  {/if}
   {/if}
 </div>

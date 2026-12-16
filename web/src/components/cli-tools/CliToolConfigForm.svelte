@@ -14,6 +14,7 @@
     Wrench,
   } from 'lucide-svelte'
   import { copyToClipboard } from '../../lib/clipboard'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
   import {
     api,
     type APIKey,
@@ -354,9 +355,27 @@
   {/if}
 
   {#if loading}
-    <div class="flex flex-col items-center justify-center py-10 space-y-2 text-text-muted text-xs">
-      <Loader2 class="w-6 h-6 animate-spin text-brand-500" />
-      <span>Loading local client configuration...</span>
+    <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-4" role="status" aria-label="Loading client configuration">
+      <Skeleton class="h-10 w-full" rounded="md" />
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="space-y-1.5">
+          <Skeleton class="h-3.5 w-28" rounded="sm" />
+          <Skeleton class="h-8 w-full" rounded="md" />
+        </div>
+        <div class="space-y-1.5">
+          <Skeleton class="h-3.5 w-32" rounded="sm" />
+          <Skeleton class="h-8 w-full" rounded="md" />
+        </div>
+      </div>
+      <div class="space-y-2 pt-1">
+        <Skeleton class="h-3.5 w-40" rounded="sm" />
+        <Skeleton class="h-9 w-full" rounded="md" />
+        <Skeleton class="h-9 w-full" rounded="md" />
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2">
+        <Skeleton class="h-8 w-24" rounded="md" />
+        <Skeleton class="h-8 w-32" rounded="md" />
+      </div>
     </div>
   {:else if activeTab === 'form'}
     <!-- CONFIGURATION FORM -->

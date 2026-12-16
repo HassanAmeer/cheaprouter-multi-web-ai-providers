@@ -100,10 +100,14 @@ export interface UserCustomProviderKey {
   id: string
   provider: string
   providerName?: string
+  providerType?: string
+  baseUrl?: string
+  endpointUrl?: string
   name: string
   keyDisplay: string
   isActive: number
   createdAt: string
+  updatedAt?: string
 }
 
 export interface UsersSummaryStats {
@@ -3171,7 +3175,14 @@ export const api = {
     ),
   attachUserCustomProvider: (
     userId: string,
-    data: { providerId: string; name: string; apiKey: string },
+    data: {
+      providerId: string
+      name: string
+      apiKey: string
+      providerType?: string
+      baseUrl?: string
+      endpointUrl?: string
+    },
   ) =>
     request<{ ok: boolean; key: UserCustomProviderKey }>(
       `/api/users/${encodeURIComponent(userId)}/custom-providers`,

@@ -10,6 +10,7 @@
   import { notifications } from '../../lib/notifications'
   import { getDefaultTestButtonMessage } from '../../lib/testMessage'
   import type { ActiveTab } from '../../lib/router'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
 
   interface ConnectionItem {
     provider?: string
@@ -511,9 +512,43 @@
   {/if}
 
   {#if scope.isLoading && scope.websites.length === 0}
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-      {#each [1, 2, 3] as _}
-        <div class="h-28 rounded-xl border border-border-subtle bg-surface animate-pulse"></div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" role="status" aria-label="Loading projects">
+      {#each Array(3) as _}
+        <div class="rounded-[14px] border border-border-subtle bg-surface p-4 flex flex-col justify-between gap-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+              <Skeleton class="size-9 shrink-0" rounded="sm" />
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="h-4 w-28" rounded="sm" />
+                  <Skeleton class="h-4 w-14" rounded="full" />
+                </div>
+                <Skeleton class="h-3 w-36" rounded="sm" />
+              </div>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <Skeleton class="h-6 w-6" rounded="sm" />
+              <Skeleton class="h-6 w-6" rounded="sm" />
+            </div>
+          </div>
+
+          <div class="space-y-2 pt-2 border-t border-border-subtle/60">
+            <div class="flex items-center justify-between">
+              <Skeleton class="h-2.5 w-16" rounded="sm" />
+              <Skeleton class="h-4 w-6" rounded="full" />
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <Skeleton class="h-5 w-16" rounded="full" />
+              <Skeleton class="h-5 w-20" rounded="full" />
+              <Skeleton class="h-5 w-14" rounded="full" />
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between pt-2 border-t border-border-subtle/60">
+            <Skeleton class="h-3 w-20" rounded="sm" />
+            <Skeleton class="h-6 w-16" rounded="sm" />
+          </div>
+        </div>
       {/each}
     </div>
   {:else if scope.websites.length === 0}

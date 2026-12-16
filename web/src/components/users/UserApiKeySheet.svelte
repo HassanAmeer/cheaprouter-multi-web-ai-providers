@@ -259,17 +259,17 @@
         {/if}
 
         <div class="grid grid-cols-3 gap-2">
-          <div class="rounded-[8px] border border-border bg-surface-2/60 px-2.5 py-2 text-center">
+          <div class="rounded-[8px] border border-border bg-surface-2/60 px-2.5 py-1 text-center">
             <p class="text-[10px] font-medium text-text-muted">Total Keys</p>
-            <p class="font-code text-sm font-bold text-text-main">{userApiKeys.length}</p>
+            <p class="font-code text-lg font-bold leading-tight text-text-main">{userApiKeys.length}</p>
           </div>
-          <div class="rounded-[8px] border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-center">
+          <div class="rounded-[8px] border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-1 text-center">
             <p class="text-[10px] font-medium text-emerald-400">Enabled</p>
-            <p class="font-code text-sm font-bold text-emerald-400">{userApiKeys.filter((k) => k.isActive === 1 && !isKeyExpired(k)).length}</p>
+            <p class="font-code text-lg font-bold leading-tight text-emerald-400">{userApiKeys.filter((k) => k.isActive === 1 && !isKeyExpired(k)).length}</p>
           </div>
-          <div class="rounded-[8px] border border-red-500/30 bg-red-500/5 px-2.5 py-2 text-center">
-            <p class="text-[10px] font-medium text-red-400">Disabled</p>
-            <p class="font-code text-sm font-bold text-red-400">{userApiKeys.filter((k) => k.isActive !== 1 || isKeyExpired(k)).length}</p>
+          <div class="rounded-[8px] border border-orange-500/30 bg-orange-500/5 px-2.5 py-1 text-center">
+            <p class="text-[10px] font-medium text-orange-400">Disabled</p>
+            <p class="font-code text-lg font-bold leading-tight text-orange-400">{userApiKeys.filter((k) => k.isActive !== 1 || isKeyExpired(k)).length}</p>
           </div>
         </div>
 
@@ -288,17 +288,10 @@
               {#each userApiKeys as k (k.id)}
                 <div class="px-3 py-2 space-y-1.5">
                   <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                      <code
-                        class="truncate font-code text-xs text-brand-300"
-                        title={revealedKeyIds[k.id] ? (k.key || k.keyDisplay || k.id) : 'Click eye to reveal'}
-                      >{formatKeyDisplay(k)}</code>
-                      {#if k.name}
-                        <span class="shrink-0 rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
-                          {k.name}
-                        </span>
-                      {/if}
-                    </div>
+                    <code
+                      class="truncate font-code text-xs text-brand-300"
+                      title={revealedKeyIds[k.id] ? (k.key || k.keyDisplay || k.id) : 'Click eye to reveal'}
+                    >{formatKeyDisplay(k)}</code>
                     <div class="flex items-center gap-1 shrink-0">
                       {#if k.key}
                         <button
@@ -330,7 +323,7 @@
                     </div>
                   </div>
                   <div class="flex items-center justify-between gap-2 text-[11px]">
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
                         role="switch"
@@ -349,7 +342,7 @@
                         ></span>
                       </button>
                       <span
-                        class="font-medium {isKeyExpired(k)
+                        class="font-medium shrink-0 {isKeyExpired(k)
                           ? 'text-amber-400'
                           : k.isActive === 1
                             ? 'text-emerald-400'
@@ -357,6 +350,11 @@
                       >
                         {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Enabled' : 'Disabled'}
                       </span>
+                      {#if k.name}
+                        <span class="truncate rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
+                          {k.name}
+                        </span>
+                      {/if}
                     </div>
                     {#if editingExpiryKeyId === k.id}
                       <input

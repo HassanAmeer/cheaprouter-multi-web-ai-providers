@@ -5,6 +5,7 @@
   import { cachedUsageDashboard, rememberUsageDashboard } from '../../lib/usageDashboardCache'
   import { fmtTokens } from '../../lib/compactNumber'
   import Card from '../../lib/ui/Card.svelte'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
   import ActivityHeatmap from './ActivityHeatmap.svelte'
   import NodeHealthTable from './NodeHealthTable.svelte'
   import { isDetailsExpandedByDefault } from '../../lib/displayPrefs'
@@ -152,13 +153,61 @@
   {#if detailBlocks.length === 0}
     <!-- Every card in this stack is hidden in the arrangement: the section
          draws nothing, so it must not paint a loading card either (#506). -->
-  {:else if loading}
-    <Card padding="md">
-      <div class="flex items-center justify-center gap-2 py-8 text-text-muted text-sm">
-        <span class="material-symbols-outlined animate-spin text-[20px]" aria-hidden="true">progress_activity</span>
-        Loading dashboard...
-      </div>
-    </Card>
+  {:else if loading && !data}
+    <div class="flex min-w-0 flex-col gap-6" role="status" aria-label="Loading usage dashboard">
+      {#each detailBlocks as block (block.key)}
+        {#if block.key === 'details.lifetime'}
+          <div class="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 sm:gap-4">
+            {#each Array(6) as _, i (i)}
+              <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] flex min-w-0 flex-col gap-1 px-4 py-3">
+                <Skeleton class="h-4 w-24" rounded="sm" />
+                <div class="flex h-8 items-center">
+                  <Skeleton class="h-6 w-20" rounded="sm" />
+                </div>
+                <Skeleton class="h-2.5 w-16" rounded="sm" />
+              </div>
+            {/each}
+          </div>
+        {:else if block.key === 'details.heatmap'}
+          <div class="bg-surface border border-border-subtle rounded-[14px] overflow-hidden">
+            <div class="flex items-center justify-between bg-surface-2 px-5 py-3 border-b border-border">
+              <div class="space-y-1.5">
+                <Skeleton class="h-4 w-32" rounded="sm" />
+                <Skeleton class="h-3 w-24" rounded="sm" />
+              </div>
+              <Skeleton class="h-6 w-6" rounded="sm" />
+            </div>
+            {#if heatmapOpen}
+              <div class="p-5">
+                <Skeleton class="h-32 w-full" rounded="md" />
+              </div>
+            {/if}
+          </div>
+        {:else if block.key === 'details.nodeHealth'}
+          <div class="bg-surface border border-border-subtle rounded-[14px] overflow-hidden">
+            <div class="flex items-center justify-between bg-surface-2 px-5 py-3 border-b border-border">
+              <div class="space-y-1.5">
+                <Skeleton class="h-4 w-28" rounded="sm" />
+                <Skeleton class="h-3 w-44" rounded="sm" />
+              </div>
+              <Skeleton class="h-6 w-6" rounded="sm" />
+            </div>
+            {#if healthOpen}
+              <div class="p-5 space-y-3">
+                {#each Array(4) as _, i (i)}
+                  <div class="flex items-center justify-between gap-4">
+                    <Skeleton class="h-4 w-32" rounded="sm" />
+                    <Skeleton class="h-4 w-16" rounded="sm" />
+                    <Skeleton class="h-4 w-16" rounded="sm" />
+                    <Skeleton class="h-4 w-20" rounded="sm" />
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </div>
   {:else if failed || !data}
     <Card padding="md">
       <p class="py-6 text-center text-sm text-text-muted">Failed to load usage dashboard</p>

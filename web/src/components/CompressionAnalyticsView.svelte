@@ -10,6 +10,7 @@
   import { periodLabel, type Period } from './analytics/types'
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
   import { costIn, currentCurrency } from '../lib/currency.svelte'
   import { convertFromUsd } from '../lib/currency'
   import { isPanelVisible } from '../lib/usagePanel.svelte'
@@ -235,6 +236,114 @@
     </p>
   </div>
 
+  {#if loading && !stats}
+    <div class="space-y-6" role="status" aria-label="Loading compression analytics">
+      <!-- Hero StatCards Skeleton -->
+      <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+        {#each Array(7) as _, i (i)}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-4 shadow-sm flex flex-col justify-between {i === 6 ? 'col-span-2 sm:col-span-1 lg:col-span-2 xl:col-span-1' : ''}">
+            <div class="flex items-center justify-between">
+              <Skeleton class="h-3 w-20" rounded="sm" />
+              <Skeleton class="h-5 w-5" rounded="sm" />
+            </div>
+            <div class="mt-3 space-y-2">
+              <Skeleton class="h-7 w-20" rounded="sm" />
+              <Skeleton class="h-3 w-24" rounded="sm" />
+            </div>
+          </div>
+        {/each}
+      </div>
+
+      <!-- Hourly Trend Chart Skeleton -->
+      {#if isPanelVisible('compression.trend')}
+        <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-1.5">
+              <Skeleton class="h-4 w-48" rounded="sm" />
+              <Skeleton class="h-3 w-44" rounded="sm" />
+            </div>
+            <Skeleton class="h-3 w-44 hidden sm:block" rounded="sm" />
+          </div>
+          <div class="h-48 w-full flex items-end gap-1.5 pt-4 pb-1">
+            {#each [32, 54, 42, 70, 58, 84, 48, 76, 90, 62, 46, 74, 64, 52, 80, 66] as pct, i (i)}
+              <div class="flex-1 flex flex-col justify-end h-full">
+                <div class="shimmer w-full rounded-t" style="height: {pct}%"></div>
+              </div>
+            {/each}
+          </div>
+          <div class="flex items-center justify-between pt-2 border-t border-border-subtle">
+            <Skeleton class="h-3 w-24" rounded="sm" />
+            <Skeleton class="h-3 w-20" rounded="sm" />
+          </div>
+        </div>
+      {/if}
+
+      <!-- Breakdown Grid Skeleton -->
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        {#each ['compression.mode', 'compression.provider', 'compression.model'] as panelKey (panelKey)}
+          {#if isPanelVisible(panelKey)}
+            <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-4">
+              <div class="flex items-center justify-between">
+                <Skeleton class="h-4 w-36" rounded="sm" />
+                <Skeleton class="h-3 w-16" rounded="sm" />
+              </div>
+              <div class="space-y-4">
+                {#each Array(3) as _, i (i)}
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <Skeleton class="h-3.5 w-24" rounded="sm" />
+                      <Skeleton class="h-3 w-28" rounded="sm" />
+                    </div>
+                    <Skeleton class="h-2 w-full" rounded="full" />
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        {/each}
+      </div>
+
+      <!-- Top Savers Table Skeleton -->
+      {#if isPanelVisible('compression.topSavers')}
+        <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-4">
+          <div class="flex items-center justify-between">
+            <div class="space-y-1.5">
+              <Skeleton class="h-4 w-44" rounded="sm" />
+              <Skeleton class="h-3 w-64" rounded="sm" />
+            </div>
+            <Skeleton class="h-6 w-20" rounded="full" />
+          </div>
+          <div class="space-y-2.5 pt-2">
+            {#each Array(5) as _, i (i)}
+              <div class="flex items-center justify-between gap-4 py-1.5 border-b border-border-subtle last:border-b-0">
+                <Skeleton class="h-3.5 w-24" rounded="sm" />
+                <Skeleton class="h-3.5 w-24" rounded="sm" />
+                <Skeleton class="h-3.5 w-32" rounded="sm" />
+                <Skeleton class="h-4 w-14" rounded="sm" />
+                <Skeleton class="h-3.5 w-16" rounded="sm" />
+                <Skeleton class="h-3.5 w-12" rounded="sm" />
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      <!-- Receipts Telemetry Skeleton -->
+      {#if isPanelVisible('compression.receipts')}
+        <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-3">
+          <Skeleton class="h-4 w-52" rounded="sm" />
+          <div class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-4 pt-2">
+            {#each Array(4) as _, i (i)}
+              <div class="p-3 rounded-xl bg-surface-2/60 border border-border-subtle space-y-2">
+                <Skeleton class="h-3 w-24" rounded="sm" />
+                <Skeleton class="h-6 w-20" rounded="sm" />
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </div>
+  {:else}
   <!-- Hero StatCards -->
   <!-- Seven cards over track counts that divide them evenly. `lg:grid-cols-7`
        with six cards inside left the ROI card outside the grid, where it spanned
@@ -673,5 +782,6 @@
       </div>
     </div>
   </div>
+  {/if}
   {/if}
 </div>

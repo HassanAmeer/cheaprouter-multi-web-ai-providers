@@ -11,7 +11,6 @@
     HelpCircle,
     Key,
     Layers,
-    Loader2,
     RefreshCw,
     Search,
     Shield,
@@ -21,6 +20,7 @@
     Zap
   } from 'lucide-svelte'
   import Card from '../lib/ui/Card.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
   import { copyToClipboard } from '../lib/clipboard'
   import { api, type APIKey } from '../api/client'
   import HermesToolCard from './cli-tools/HermesToolCard.svelte'
@@ -38,6 +38,7 @@
 
   let statuses = $state<Record<string, { installed?: boolean; version?: string | null; hasCheapRouter?: boolean } | null>>({})
   let isLoading = $state(true)
+  let hasLoadedStatuses = $state(false)
   let searchQuery = $state('')
   let activeCategory = $state<'all' | 'cli' | 'ide' | 'mitm'>('all')
   let copiedSnippetId = $state<string | null>(null)
@@ -89,6 +90,7 @@
       statuses = await api.getCliToolsStatuses()
     } finally {
       isLoading = false
+      hasLoadedStatuses = true
     }
   }
 
@@ -674,6 +676,32 @@
   </div>
 
   <!-- TOOLS GRID -->
+  {#if isLoading && !hasLoadedStatuses}
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5" role="status" aria-label="Loading CLI and IDE tools">
+      {#each Array(6) as _, idx (idx)}
+        <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-3">
+              <Skeleton class="size-10" rounded="lg" />
+              <div class="space-y-1.5">
+                <Skeleton class="h-4 w-28" rounded="sm" />
+                <Skeleton class="h-3 w-16" rounded="sm" />
+              </div>
+            </div>
+            <Skeleton class="h-5 w-20" rounded="sm" />
+          </div>
+          <div class="space-y-1.5">
+            <Skeleton class="h-3 w-full" rounded="sm" />
+            <Skeleton class="h-3 w-4/5" rounded="sm" />
+          </div>
+          <div class="flex items-center justify-between pt-2 border-t border-border/40">
+            <Skeleton class="h-7 w-24" rounded="md" />
+            <Skeleton class="h-3 w-16" rounded="sm" />
+          </div>
+        </div>
+      {/each}
+    </div>
+  {:else}
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
     {#each filteredTools as tool (tool.id)}
       {@const status = getToolStatus(tool.id)}
@@ -759,6 +787,7 @@
       </div>
     {/each}
   </div>
+  {/if}
 </div>
 
 <!-- MODAL: Tool Configuration Detail -->

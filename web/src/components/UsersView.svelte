@@ -6,6 +6,7 @@
     RotateCw,
     AlertCircle,
     Check,
+    ChevronDown,
     Coins,
     UserCheck,
     UserX,
@@ -16,8 +17,6 @@
     ChevronRight,
     ChevronsLeft,
     ChevronsRight,
-    Eye,
-    EyeOff,
     Zap,
     Copy,
     Users,
@@ -35,6 +34,7 @@
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import Modal from '../lib/ui/Modal.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
 
   interface Props {
     onSelectUser?: (user: ResellerUser) => void
@@ -150,8 +150,33 @@
     }
   }
 
+  let attachProviderType = $state<'openai' | 'anthropic' | 'gemini' | 'audio' | 'custom'>('openai')
+  let customProviderTypeMenuOpen = $state(false)
   let attachBaseUrl = $state('')
+  let attachEndpointUrl = $state('/chat/completions')
+  let showCustomProviderApiKey = $state(false)
   let togglingConnId = $state<string | null>(null)
+
+  const CUSTOM_PROVIDER_TYPES: Array<{ value: 'openai' | 'anthropic' | 'gemini' | 'audio' | 'custom'; label: string; placeholder: string }> = [
+    { value: 'openai', label: 'OpenAI Compatible', placeholder: '/chat/completions' },
+    { value: 'anthropic', label: 'Anthropic', placeholder: '/messages' },
+    { value: 'gemini', label: 'Gemini', placeholder: '/models/{model}:generateContent' },
+    { value: 'audio', label: 'Audio / Speech', placeholder: '/audio/transcriptions' },
+    { value: 'custom', label: 'Custom', placeholder: '/v1/completions' },
+  ]
+
+  function formatCustomProviderUpdatedAt(iso?: string): string {
+    if (!iso) return 'Just now'
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return iso
+    return d.toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  }
 
   async function handleToggleCustomProviderPause(item: { id: string; isActive?: number }) {
     togglingConnId = item.id
@@ -175,17 +200,24 @@
 
   async function handleAttachCustomProvider(event: SubmitEvent) {
     event.preventDefault()
-    if (!sheetUser || !attachProviderId.trim() || !attachApiKey.trim() || attaching) return
+    if (!sheetUser || !attachApiKey.trim() || attaching) return
+    const providerId = attachProviderId.trim() || attachBaseUrl.trim()
+    if (!providerId) return
     attaching = true
     sheetError = null
     try {
       await api.attachUserCustomProvider(sheetUser.id, {
-        providerId: attachProviderId.trim(),
-        name: attachKeyName.trim(),
+        providerId,
+        name: attachKeyName.trim() || attachBaseUrl.trim(),
         apiKey: attachApiKey.trim(),
+        providerType: attachProviderType,
+        baseUrl: attachBaseUrl.trim(),
+        endpointUrl: attachEndpointUrl.trim(),
       })
       attachKeyName = ''
       attachApiKey = ''
+      attachBaseUrl = ''
+      attachEndpointUrl = CUSTOM_PROVIDER_TYPES.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'
       const res = await api.getUserCustomProviders(sheetUser.id)
       sheetKeys = res.keys || []
       notifications.success('Custom provider key attached')
@@ -690,32 +722,46 @@
     </div>
   </div>
 
-  <div class="grid grid-cols-2 gap-3 md:grid-cols-2 xl:grid-cols-4">
-    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Total Users</p>
-      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-text-main">
-        <Users class="h-5 w-5 text-brand-400" />{stats.totalUsers}
-      </p>
+  {#if loading && users.length === 0}
+    <div class="grid grid-cols-2 gap-3 md:grid-cols-2 xl:grid-cols-4" role="status" aria-label="Loading users">
+      {#each Array(4) as _}
+        <div class="rounded-[14px] border border-border-subtle bg-surface p-4 space-y-2.5">
+          <Skeleton class="h-3 w-24" rounded="sm" />
+          <div class="flex items-center gap-2">
+            <Skeleton class="h-5 w-5" rounded="sm" />
+            <Skeleton class="h-7 w-16" rounded="sm" />
+          </div>
+        </div>
+      {/each}
     </div>
-    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Active Users</p>
-      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-emerald-400">
-        <UserCheck class="h-5 w-5" />{stats.activeUsers}
-      </p>
+  {:else}
+    <div class="grid grid-cols-2 gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+        <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Total Users</p>
+        <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-text-main">
+          <Users class="h-5 w-5 text-brand-400" />{stats.totalUsers}
+        </p>
+      </div>
+      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+        <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Active Users</p>
+        <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-emerald-400">
+          <UserCheck class="h-5 w-5" />{stats.activeUsers}
+        </p>
+      </div>
+      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+        <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Banned Users</p>
+        <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-red-400">
+          <UserX class="h-5 w-5" />{stats.bannedUsers}
+        </p>
+      </div>
+      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
+        <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Tokens Used</p>
+        <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-cyan-400">
+          <Zap class="h-5 w-5" />{formatTokens(stats.totalTokensUsed)}
+        </p>
+      </div>
     </div>
-    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Banned Users</p>
-      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-red-400">
-        <UserX class="h-5 w-5" />{stats.bannedUsers}
-      </p>
-    </div>
-    <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-      <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Tokens Used</p>
-      <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-cyan-400">
-        <Zap class="h-5 w-5" />{formatTokens(stats.totalTokensUsed)}
-      </p>
-    </div>
-  </div>
+  {/if}
 
   <div class="flex flex-wrap items-center gap-3 rounded-[12px] border border-border-subtle bg-surface p-3">
     <div class="relative min-w-[220px] flex-1">
@@ -755,11 +801,63 @@
     </div>
   {/if}
 
-  {#if loading}
-    <div class="space-y-2">
-      {#each Array(4) as _}
-        <div class="h-24 animate-pulse rounded-[12px] border border-border-subtle bg-surface"></div>
-      {/each}
+  {#if loading && users.length === 0}
+    <div class="overflow-x-auto rounded-[14px] border border-border-subtle bg-surface">
+      <table class="w-full min-w-[900px] border-collapse text-left text-xs">
+        <thead>
+          <tr class="border-b border-border-subtle text-[11px] uppercase tracking-wide text-text-muted">
+            <th class="px-4 py-3 font-semibold">User</th>
+            <th class="px-4 py-3 font-semibold">Web ID</th>
+            <th class="px-4 py-3 font-semibold">Current Plan</th>
+            <th class="px-4 py-3 font-semibold">Plan Type</th>
+            <th class="px-4 py-3 font-semibold">Used</th>
+            <th class="px-4 py-3 font-semibold">API Keys</th>
+            <th class="px-4 py-3 font-semibold">Custom Provider</th>
+            <th class="px-4 py-3 font-semibold">Status</th>
+            <th class="px-4 py-3 text-right font-semibold">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each Array(6) as _}
+            <tr class="border-b border-border-subtle/60 last:border-0">
+              <td class="px-4 py-3 space-y-1.5">
+                <Skeleton class="h-3.5 w-28" rounded="sm" />
+                <Skeleton class="h-3 w-20" rounded="sm" />
+              </td>
+              <td class="px-4 py-3 space-y-1.5">
+                <Skeleton class="h-3.5 w-24" rounded="sm" />
+                <Skeleton class="h-3 w-32" rounded="sm" />
+              </td>
+              <td class="px-4 py-3 space-y-1.5">
+                <Skeleton class="h-3.5 w-16" rounded="sm" />
+                <Skeleton class="h-2.5 w-24" rounded="sm" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-3.5 w-16" rounded="sm" />
+              </td>
+              <td class="px-4 py-3 space-y-1.5">
+                <Skeleton class="h-3.5 w-24" rounded="sm" />
+                <Skeleton class="h-1.5 w-24" rounded="full" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-4 w-12" rounded="sm" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-5 w-20" rounded="full" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-5 w-16" rounded="full" />
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex justify-end gap-1.5">
+                  <Skeleton class="h-7 w-7" rounded="sm" />
+                  <Skeleton class="h-7 w-7" rounded="sm" />
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     </div>
   {:else if paginatedUsers.length === 0}
     <div class="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-border py-16">
@@ -1104,17 +1202,17 @@
         {/if}
 
         <div class="grid grid-cols-3 gap-2">
-          <div class="rounded-[8px] border border-border bg-surface-2/60 px-2.5 py-2 text-center">
+          <div class="rounded-[8px] border border-border bg-surface-2/60 px-2.5 py-1 text-center">
             <p class="text-[10px] font-medium text-text-muted">Total Keys</p>
-            <p class="font-code text-sm font-bold text-text-main">{userApiKeys.length}</p>
+            <p class="font-code text-lg font-bold leading-tight text-text-main">{userApiKeys.length}</p>
           </div>
-          <div class="rounded-[8px] border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-center">
+          <div class="rounded-[8px] border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-1 text-center">
             <p class="text-[10px] font-medium text-emerald-400">Enabled</p>
-            <p class="font-code text-sm font-bold text-emerald-400">{userApiKeys.filter((k) => k.isActive === 1 && !isKeyExpired(k)).length}</p>
+            <p class="font-code text-lg font-bold leading-tight text-emerald-400">{userApiKeys.filter((k) => k.isActive === 1 && !isKeyExpired(k)).length}</p>
           </div>
-          <div class="rounded-[8px] border border-red-500/30 bg-red-500/5 px-2.5 py-2 text-center">
-            <p class="text-[10px] font-medium text-red-400">Disabled</p>
-            <p class="font-code text-sm font-bold text-red-400">{userApiKeys.filter((k) => k.isActive !== 1 || isKeyExpired(k)).length}</p>
+          <div class="rounded-[8px] border border-orange-500/30 bg-orange-500/5 px-2.5 py-1 text-center">
+            <p class="text-[10px] font-medium text-orange-400">Disabled</p>
+            <p class="font-code text-lg font-bold leading-tight text-orange-400">{userApiKeys.filter((k) => k.isActive !== 1 || isKeyExpired(k)).length}</p>
           </div>
         </div>
 
@@ -1134,17 +1232,10 @@
               {#each userApiKeys as k (k.id)}
                 <div class="px-3 py-2 space-y-1.5">
                   <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                      <code
-                        class="truncate font-code text-xs text-brand-300"
-                        title={revealedKeyIds[k.id] ? (k.key || k.keyDisplay || k.id) : 'Click eye to reveal'}
-                      >{formatKeyDisplay(k)}</code>
-                      {#if k.name}
-                        <span class="shrink-0 rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
-                          {k.name}
-                        </span>
-                      {/if}
-                    </div>
+                    <code
+                      class="truncate font-code text-xs text-brand-300"
+                      title={revealedKeyIds[k.id] ? (k.key || k.keyDisplay || k.id) : 'Click eye to reveal'}
+                    >{formatKeyDisplay(k)}</code>
                     <div class="flex items-center gap-1 shrink-0">
                       {#if k.key}
                         <button
@@ -1176,7 +1267,7 @@
                     </div>
                   </div>
                   <div class="flex items-center justify-between gap-2 text-[11px]">
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
                         role="switch"
@@ -1195,7 +1286,7 @@
                         ></span>
                       </button>
                       <span
-                        class="font-medium {isKeyExpired(k)
+                        class="font-medium shrink-0 {isKeyExpired(k)
                           ? 'text-amber-400'
                           : k.isActive === 1
                             ? 'text-emerald-400'
@@ -1203,6 +1294,11 @@
                       >
                         {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Enabled' : 'Disabled'}
                       </span>
+                      {#if k.name}
+                        <span class="truncate rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
+                          {k.name}
+                        </span>
+                      {/if}
                     </div>
                     {#if editingExpiryKeyId === k.id}
                       <input
@@ -1288,30 +1384,20 @@
       aria-modal="true"
       aria-label="Custom Provider Keys"
     >
-      <div class="flex items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">
-            <Server class="h-4 w-4 shrink-0 text-brand-500" />
-            <h2 class="truncate text-base font-bold text-text-main">Custom Provider Keys</h2>
-          </div>
-          <p class="mt-0.5 truncate text-xs text-text-muted">
-            {sheetUser.name || sheetUser.email}
-            <span class="font-code text-[11px] text-text-subtle">({sheetUser.id})</span>
-          </p>
-          <div class="mt-2">
-            <span
-              class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {sheetKeys.length > 0
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                : 'border-border bg-surface-2 text-text-muted'}"
-            >
-              <span class="h-1.5 w-1.5 rounded-full {sheetKeys.length > 0 ? 'bg-emerald-400' : 'bg-zinc-500'}"></span>
-              {sheetKeys.length > 0 ? `Connected · ${sheetKeys.length} ${sheetKeys.length === 1 ? 'key' : 'keys'}` : 'Not connected · 0'}
-            </span>
-          </div>
+      <div class="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-3">
+        <div class="flex items-center gap-2 min-w-0">
+          <Server class="h-4 w-4 shrink-0 text-brand-500" />
+          <h2 class="truncate text-sm font-bold text-text-main">Custom Provider Keys</h2>
+          <span
+            title="Active / Total custom providers"
+            class="shrink-0 font-code text-xs font-semibold {sheetKeys.filter((k) => k.isActive !== 0).length > 0 ? 'text-emerald-400' : 'text-text-muted'}"
+          >
+            {sheetKeys.filter((k) => k.isActive !== 0).length}/{sheetKeys.length}
+          </span>
         </div>
         <button
           type="button"
-          class="rounded-[8px] border border-border bg-surface-2 p-1.5 text-text-muted hover:text-text-main cursor-pointer"
+          class="rounded-[8px] border border-border bg-surface-2 p-1 text-text-muted hover:text-text-main cursor-pointer shrink-0"
           onclick={closeCustomProviderSheet}
           aria-label="Close"
         >
@@ -1359,6 +1445,12 @@
                       {/if}
                     </div>
                     <p class="font-code text-[11px] text-brand-300">{item.keyDisplay || '••••'}</p>
+                    {#if item.endpointUrl}
+                      <p class="font-code text-[10px] text-text-muted truncate">{item.endpointUrl}</p>
+                    {/if}
+                    <p class="text-[10px] text-text-subtle">
+                      Updated: {formatCustomProviderUpdatedAt(item.updatedAt || item.createdAt)}
+                    </p>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
                     <button
@@ -1394,26 +1486,87 @@
           <form class="space-y-3 rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
             <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
           <div>
+            <label class="mb-1 block text-[11px] font-medium text-text-muted" for="uv-cp-provider-type">Provider Type</label>
+            <div class="relative">
+              <button
+                id="uv-cp-provider-type"
+                type="button"
+                onclick={() => (customProviderTypeMenuOpen = !customProviderTypeMenuOpen)}
+                aria-expanded={customProviderTypeMenuOpen}
+                class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500 outline-none cursor-pointer transition-colors"
+              >
+                <span>{CUSTOM_PROVIDER_TYPES.find((o) => o.value === attachProviderType)?.label || 'OpenAI Compatible'}</span>
+                <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {customProviderTypeMenuOpen ? 'rotate-180' : ''}" />
+              </button>
+              {#if customProviderTypeMenuOpen}
+                <div class="absolute left-0 right-0 top-full z-30 mt-1 rounded-[10px] border border-border bg-surface p-1 shadow-xl">
+                  {#each CUSTOM_PROVIDER_TYPES as opt (opt.value)}
+                    <button
+                      type="button"
+                      onclick={() => {
+                        attachProviderType = opt.value
+                        attachEndpointUrl = opt.placeholder
+                        customProviderTypeMenuOpen = false
+                      }}
+                      class="flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {attachProviderType === opt.value
+                        ? 'bg-brand-500/15 text-brand-500 font-medium'
+                        : 'text-text-main hover:bg-surface-2'}"
+                    >
+                      <span>{opt.label}</span>
+                      {#if attachProviderType === opt.value}
+                        <Check class="h-3.5 w-3.5 shrink-0" />
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
+          <div>
             <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-base-url">Base URL</label>
             <input
               id="cp-base-url"
               type="url"
               bind:value={attachBaseUrl}
-              placeholder="https://api.example.com/v1"
+              placeholder="https://generativelanguage.googleapis.com/v1beta"
               required
               class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
             />
           </div>
           <div>
-            <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-api-key">API Key</label>
+            <label class="mb-1 block text-[11px] font-medium text-text-muted" for="uv-cp-endpoint-url">Endpoint URL / Path</label>
             <input
-              id="cp-api-key"
-              type="password"
-              bind:value={attachApiKey}
-              placeholder="sk-..."
-              required
+              id="uv-cp-endpoint-url"
+              type="text"
+              bind:value={attachEndpointUrl}
+              placeholder={CUSTOM_PROVIDER_TYPES.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'}
               class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
             />
+          </div>
+          <div>
+            <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-api-key">API Key</label>
+            <div class="relative">
+              <input
+                id="cp-api-key"
+                type={showCustomProviderApiKey ? 'text' : 'password'}
+                bind:value={attachApiKey}
+                placeholder="sk-..."
+                required
+                class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+              />
+              <button
+                type="button"
+                onclick={() => (showCustomProviderApiKey = !showCustomProviderApiKey)}
+                aria-label={showCustomProviderApiKey ? 'Hide API key' : 'Show API key'}
+                class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main cursor-pointer"
+              >
+                {#if showCustomProviderApiKey}
+                  <EyeOff class="h-3.5 w-3.5" />
+                {:else}
+                  <Eye class="h-3.5 w-3.5" />
+                {/if}
+              </button>
+            </div>
           </div>
           <button
             type="submit"

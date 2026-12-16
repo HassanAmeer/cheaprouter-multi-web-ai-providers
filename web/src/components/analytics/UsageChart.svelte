@@ -7,6 +7,7 @@
   import { fmtTokens } from '../../lib/compactNumber'
   import { costIn } from '../../lib/currency.svelte'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
 
   const scope = getWebsiteScope()
 
@@ -215,10 +216,29 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-3">
-  {#if loading}
-    <div class="flex items-center justify-center py-12 text-text-muted text-xs">
-      <span class="material-symbols-outlined animate-spin text-[20px] mr-2" aria-hidden="true">progress_activity</span>
-      Loading chart...
+  {#if loading && buckets.length === 0}
+    <div
+      class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-3"
+      role="status"
+      aria-label="Loading usage chart"
+    >
+      <div class="flex h-44 items-end gap-2 pt-4">
+        {#each [35, 55, 42, 70, 62, 85, 48, 76, 90, 58, 66, 80] as pct, i (i)}
+          <div class="flex-1 flex flex-col justify-end h-full">
+            <div class="shimmer w-full rounded-t" style="height: {pct}%"></div>
+          </div>
+        {/each}
+      </div>
+      <div class="flex flex-wrap items-center gap-4 pt-2 border-t border-border-subtle">
+        <Skeleton class="h-3 w-16" rounded="sm" />
+        <Skeleton class="h-3 w-20" rounded="sm" />
+        <Skeleton class="h-3 w-14" rounded="sm" />
+        <Skeleton class="h-3 w-16 ml-auto" rounded="sm" />
+      </div>
+      <div class="flex justify-between">
+        <Skeleton class="h-2.5 w-12" rounded="sm" />
+        <Skeleton class="h-2.5 w-12" rounded="sm" />
+      </div>
     </div>
   {:else if failed}
     <div class="py-10 text-center text-xs text-text-muted">Usage chart could not be loaded.</div>

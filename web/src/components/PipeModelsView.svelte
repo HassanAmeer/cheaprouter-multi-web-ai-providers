@@ -30,6 +30,8 @@
   } from 'lucide-svelte'
   import { api, type CurationModelItem, type ModelLimitPolicy } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
+  import { getDefaultTestButtonMessage } from '../lib/testMessage'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
 
   const scope = getWebsiteScope()
 
@@ -37,6 +39,8 @@
   let providers = $state<string[]>([])
   let providerLabels = $state<Record<string, string>>({})
   let loading = $state(true)
+  let hasLoaded = $state(false)
+  let lastWebsiteId: string | null | undefined = undefined
   let error = $state('')
   let searchQuery = $state('')
   let selectedProvider = $state<string>('all')
@@ -173,7 +177,7 @@
     try {
       const [res, combosList, nodesRes, limitsRes, settingsRes] = await Promise.all([
         api.getModelCuration(),
-        api.getCombos().catch(() => []),
+        api.getCombos(scope.selectedWebsiteId).catch(() => []),
         api.getProviderNodes().catch(() => ({ nodes: [] })),
         api.getLimits(scope.selectedWebsiteId).catch(() => ({ limits: [], targets: [] })),
         api.getSettings().catch(() => null),
@@ -191,10 +195,14 @@
       if (pid && pid !== 'all' && typeof localStorage !== 'undefined') {
         try {
           const raw = localStorage.getItem(`cheaprouter_project_combos_${pid}`)
-          const list: string[] = raw ? JSON.parse(raw) : []
-          allowedCombos = new Set(list)
+          if (raw !== null) {
+            const list: unknown = JSON.parse(raw)
+            if (Array.isArray(list)) {
+              allowedCombos = new Set(list.map((s) => String(s)))
+            }
+          }
         } catch {
-          allowedCombos = new Set()
+          allowedCombos = null
         }
         try {
           const rawProv = localStorage.getItem(`cheaprouter_project_providers_${pid}`)
@@ -436,9 +444,6 @@
           provSet.add(nodeAliasMap.get(p) || p)
         }
       }
-      if (rawModels.some((m) => m.providerId === 'combo')) {
-        provSet.add('combo')
-      }
       const nextLabels: Record<string, string> = {}
       for (const c of PROVIDER_CATALOG) {
         if (c.id) nextLabels[c.id.toLowerCase()] = c.name
@@ -449,16 +454,21 @@
         if (n.prefix && n.name) nextLabels[n.prefix.toLowerCase()] = n.name
       }
       providerLabels = nextLabels
-      providers = Array.from(provSet)
+      providers = Array.from(provSet).filter((p) => p.toLowerCase() !== 'combo')
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load model curation'
     } finally {
       loading = false
+      hasLoaded = true
     }
   }
 
   $effect(() => {
-    void scope.selectedWebsiteId
+    const websiteId = scope.selectedWebsiteId
+    if (websiteId !== lastWebsiteId) {
+      lastWebsiteId = websiteId
+      hasLoaded = false
+    }
     void loadData()
   })
 
@@ -682,7 +692,7 @@
     try {
       const targetModel =
         item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`
-      const res = await api.testModel(targetModel, undefined, 'how are you')
+      const res = await api.testModel(targetModel, undefined, getDefaultTestButtonMessage())
       const latencyMs =
         typeof res?.latencyMs === 'number' ? res.latencyMs : Math.round(performance.now() - started)
       if (!res?.ok) {
@@ -954,6 +964,25 @@
           </span>
         </button>
 
+        <!-- Combos Tab -->
+        <button
+          type="button"
+          onclick={() => {
+            selectedProvider = 'combo'
+            page = 1
+          }}
+          class="flex-shrink-0 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-mono font-medium transition-all cursor-pointer {selectedProvider === 'combo'
+            ? 'bg-purple-600 text-white shadow-xs ring-1 ring-purple-500 font-bold'
+            : 'border border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-white hover:border-zinc-700 hover:bg-zinc-850'}"
+          title="Filter by Combos"
+        >
+          <span class="w-2 h-2 rounded-full {models.some((m) => m.providerId === 'combo') ? 'bg-emerald-400' : 'bg-zinc-500'}"></span>
+          <span class="font-semibold uppercase tracking-wide">Combos</span>
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] font-bold {selectedProvider === 'combo' ? 'bg-purple-700 text-white' : 'bg-zinc-800 text-zinc-400'}">
+            {models.filter((m) => m.providerId === 'combo').length}
+          </span>
+        </button>
+
         <!-- Connected Provider Tabs -->
         {#each providers as p}
           {@const provModels = models.filter((m) => m.providerId === p)}
@@ -1093,10 +1122,28 @@
   {@render paginationBar()}
 
   <!-- Models List in CheapRouter Card Format -->
-  {#if loading}
-    <div class="p-12 text-center text-zinc-500 font-mono text-xs">
-      <RotateCw class="w-6 h-6 animate-spin mx-auto mb-2 text-purple-400" />
-      Loading CheapRouter Pipe Models...
+  {#if loading && !hasLoaded}
+    <div class="space-y-3" role="status" aria-label="Loading pipe models">
+      {#each Array(4) as _, idx (idx)}
+        <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-3">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <Skeleton class="h-4 w-44" rounded="sm" />
+              <Skeleton class="h-3.5 w-20" rounded="sm" />
+              <Skeleton class="h-4 w-12" rounded="full" />
+            </div>
+            <div class="flex items-center gap-2">
+              <Skeleton class="h-7 w-16" rounded="md" />
+              <Skeleton class="h-7 w-16" rounded="md" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+            <Skeleton class="h-9 w-full" rounded="md" />
+            <Skeleton class="h-9 w-full" rounded="md" />
+            <Skeleton class="h-9 w-full" rounded="md" />
+          </div>
+        </div>
+      {/each}
     </div>
   {:else if error}
     <div class="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs flex items-center gap-3">
@@ -1382,23 +1429,6 @@
             </div>
           </div>
 
-          <!-- Offer / Promotional Message -->
-          <div class="mt-3 pt-3 border-t border-zinc-800/50 flex flex-col sm:flex-row sm:items-center gap-2">
-            <label
-              for={`offer-${key}`}
-              class="shrink-0 text-[10px] font-mono font-semibold uppercase tracking-wider text-amber-400/90"
-            >
-              Offer Message
-            </label>
-            <input
-              id={`offer-${key}`}
-              type="text"
-              bind:value={offerMessages[key]}
-              placeholder="Promotional or offer message (e.g. 50% OFF, Free this week...)"
-              class="flex-1 bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-            />
-          </div>
-
           <!-- Compact Limit Policy Section -->
           {#if limitDraft}
             {@const poolTokens = Math.floor((Number(limitDraft.totalTokenPoolM) || 0) * 1_000_000)}
@@ -1522,6 +1552,23 @@
               </div>
             </div>
           {/if}
+
+          <!-- Offer / Promotional Message -->
+          <div class="mt-3 pt-3 border-t border-zinc-800/50 flex flex-col sm:flex-row sm:items-center gap-2">
+            <label
+              for={`offer-${key}`}
+              class="shrink-0 text-[10px] font-mono font-semibold uppercase tracking-wider text-amber-400/90"
+            >
+              Offer Message
+            </label>
+            <input
+              id={`offer-${key}`}
+              type="text"
+              bind:value={offerMessages[key]}
+              placeholder="Promotional or offer message (e.g. 50% OFF, Free this week...)"
+              class="flex-1 bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
+            />
+          </div>
 
           <!-- Live Test Result Banner -->
           {#if testRes}

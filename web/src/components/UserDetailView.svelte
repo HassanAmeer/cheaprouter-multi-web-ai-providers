@@ -33,6 +33,7 @@
   import type { ActiveTab } from '../lib/router'
   import UserApiKeySheet from './users/UserApiKeySheet.svelte'
   import UserCustomProviderSheet from './users/UserCustomProviderSheet.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
 
   interface Props {
     userId: string
@@ -454,7 +455,15 @@
         <ArrowLeft class="h-4 w-4" />
         <span>Back to Users</span>
       </button>
-      {#if user}
+      {#if loading && (!user || user.id !== userId)}
+        <div class="space-y-1.5">
+          <div class="flex items-center gap-2.5">
+            <Skeleton class="h-6 w-40" rounded="sm" />
+            <Skeleton class="h-5 w-16" rounded="full" />
+          </div>
+          <Skeleton class="h-3.5 w-52" rounded="sm" />
+        </div>
+      {:else if user}
         <div>
           <div class="flex items-center gap-2.5">
             <h1 class="text-xl font-bold text-text-main">{user.name || 'Unnamed User'}</h1>
@@ -510,9 +519,78 @@
     </div>
   {/if}
 
-  {#if loading}
-    <div class="rounded-[12px] border border-border-subtle bg-surface p-10 text-center text-sm text-text-muted">
-      Loading user details...
+  {#if loading && (!user || user.id !== userId)}
+    <div class="space-y-6" role="status" aria-label="Loading user details">
+      <!-- Overview KPI Row Skeleton -->
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {#each Array(5) as _}
+          <div class="rounded-[14px] border border-border-subtle bg-surface p-4 space-y-2.5">
+            <Skeleton class="h-3 w-24" rounded="sm" />
+            <Skeleton class="h-6 w-28" rounded="sm" />
+            <Skeleton class="h-2.5 w-20" rounded="sm" />
+          </div>
+        {/each}
+      </div>
+
+      <!-- Account & Profile Details Skeleton -->
+      <div class="rounded-[14px] border border-border-subtle bg-surface p-5">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <Skeleton class="h-7 w-7" rounded="sm" />
+            <div class="space-y-1.5">
+              <Skeleton class="h-4 w-44" rounded="sm" />
+              <Skeleton class="h-3 w-72 max-w-full" rounded="sm" />
+            </div>
+          </div>
+          <Skeleton class="h-8 w-24" rounded="md" />
+        </div>
+      </div>
+
+      <!-- API Keys Card Skeleton -->
+      <div class="rounded-[14px] border border-border-subtle bg-surface p-5 space-y-4">
+        <div class="flex items-start justify-between border-b border-border-subtle pb-3">
+          <div class="flex items-start gap-2.5">
+            <Skeleton class="h-8 w-8" rounded="sm" />
+            <div class="space-y-1.5">
+              <Skeleton class="h-4 w-24" rounded="sm" />
+              <Skeleton class="h-3 w-64 max-w-full" rounded="sm" />
+            </div>
+          </div>
+          <Skeleton class="h-5 w-8" rounded="full" />
+        </div>
+        <div class="space-y-2.5">
+          {#each Array(2) as _}
+            <div class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3">
+              <div class="space-y-1.5">
+                <Skeleton class="h-3.5 w-32" rounded="sm" />
+                <Skeleton class="h-3 w-48" rounded="sm" />
+              </div>
+              <Skeleton class="h-5 w-9" rounded="full" />
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Custom Providers Card Skeleton -->
+      <div class="rounded-[14px] border border-border-subtle bg-surface p-5 space-y-4">
+        <div class="flex items-start justify-between border-b border-border-subtle pb-3">
+          <div class="flex items-start gap-2.5">
+            <Skeleton class="h-8 w-8" rounded="sm" />
+            <div class="space-y-1.5">
+              <Skeleton class="h-4 w-32" rounded="sm" />
+              <Skeleton class="h-3 w-72 max-w-full" rounded="sm" />
+            </div>
+          </div>
+          <Skeleton class="h-5 w-8" rounded="full" />
+        </div>
+        <div class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3">
+          <div class="space-y-1.5">
+            <Skeleton class="h-3.5 w-36" rounded="sm" />
+            <Skeleton class="h-3 w-44" rounded="sm" />
+          </div>
+          <Skeleton class="h-5 w-9" rounded="full" />
+        </div>
+      </div>
     </div>
   {:else if user}
     <!-- Overview KPI Row -->

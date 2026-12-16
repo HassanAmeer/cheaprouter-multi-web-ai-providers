@@ -14,6 +14,7 @@
     Upload,
   } from 'lucide-svelte'
   import { notifications } from '../lib/notifications'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
 
   interface DbOverview {
     dbPath: string
@@ -43,7 +44,7 @@
   ]
 
   let overview = $state<DbOverview | null>(null)
-  let loading = $state(false)
+  let loading = $state(true)
   let busyAction = $state<string | null>(null)
   let selected = $state<Record<string, boolean>>({
     projects: true,
@@ -216,6 +217,42 @@
     </button>
   </div>
 
+  {#if loading && !overview}
+    <div class="space-y-6" role="status" aria-label="Loading database overview">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {#each Array(4) as _, idx (idx)}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-3.5 space-y-2">
+            <Skeleton class="h-3 w-20" rounded="sm" />
+            <Skeleton class="h-5 w-16" rounded="sm" />
+          </div>
+        {/each}
+      </div>
+
+      <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-3">
+        <Skeleton class="h-4 w-48" rounded="sm" />
+        <Skeleton class="h-3 w-80 max-w-full" rounded="sm" />
+        <div class="flex flex-wrap gap-2.5 pt-1">
+          <Skeleton class="h-9 w-36" rounded="md" />
+          <Skeleton class="h-9 w-64" rounded="md" />
+        </div>
+      </div>
+
+      <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div class="space-y-1.5">
+            <Skeleton class="h-4 w-56" rounded="sm" />
+            <Skeleton class="h-3 w-72 max-w-full" rounded="sm" />
+          </div>
+          <Skeleton class="h-8 w-24" rounded="md" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {#each Array(6) as _, idx (idx)}
+            <Skeleton class="h-14 w-full" rounded="md" />
+          {/each}
+        </div>
+      </div>
+    </div>
+  {:else}
   <!-- Storage & WAL Status -->
   <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
     <div class="rounded-[12px] border border-border bg-surface-1/70 p-3.5">
@@ -382,4 +419,5 @@
       <span>{busyAction === 'format-all' ? 'Formatting...' : 'Format Database'}</span>
     </button>
   </div>
+  {/if}
 </div>

@@ -10,9 +10,11 @@
   import Card from '../lib/ui/Card.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
+  import Skeleton from '../lib/ui/Skeleton.svelte'
   // Preset library.
   let presets = $state<JailbreakDoc[]>([])
-  let loading = $state(false)
+  let loading = $state(true)
+  let hasLoaded = $state(false)
 
   // Preset editor.
   let presetModalOpen = $state(false)
@@ -194,6 +196,7 @@
       importStatus = 'Load failed: ' + errorMessage(e)
     } finally {
       loading = false
+      hasLoaded = true
     }
   }
   function errorMessage(e: unknown): string {
@@ -910,7 +913,41 @@
 
 <div class="space-y-6">
   <!-- No page header: the TopBar already carries the page title and description. -->
-  {#if loading}<span class="text-xs text-text-subtle">Loading…</span>{/if}
+  {#if loading && !hasLoaded}
+    <div class="space-y-6" role="status" aria-label="Loading jailbreak presets and bindings">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {#each Array(3) as _, idx (idx)}
+          <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-2">
+            <Skeleton class="h-3 w-20" rounded="sm" />
+            <Skeleton class="h-7 w-14" rounded="sm" />
+            <Skeleton class="h-3 w-40" rounded="sm" />
+          </div>
+        {/each}
+      </div>
+
+      <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <Skeleton class="h-4 w-36" rounded="sm" />
+          <Skeleton class="h-8 w-28" rounded="md" />
+        </div>
+        <Skeleton class="h-10 w-full" rounded="md" />
+      </div>
+
+      <div class="bg-surface border border-border-subtle rounded-[14px] p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <Skeleton class="h-4 w-28" rounded="sm" />
+          <div class="flex gap-2">
+            <Skeleton class="h-8 w-24" rounded="md" />
+            <Skeleton class="h-8 w-24" rounded="md" />
+          </div>
+        </div>
+        <Skeleton class="h-9 w-full" rounded="md" />
+        {#each Array(4) as _, idx (idx)}
+          <Skeleton class="h-12 w-full" rounded="md" />
+        {/each}
+      </div>
+    </div>
+  {:else}
 
   <!-- Summary strip: label above, number below, description last. -->
   <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1409,6 +1446,7 @@
     {/if}
       {/if}
   </Card>
+  {/if}
 </div>
 
 {#if testMatchOpen}

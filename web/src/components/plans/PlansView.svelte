@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type Plan, type PlanInput, type PlanPeriod } from '../../api/client'
   import { Loader2, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-svelte'
+  import Skeleton from '../../lib/ui/Skeleton.svelte'
 
   const PERIODS: { id: PlanPeriod; label: string; hint: string }[] = [
     { id: 'daily', label: 'Daily', hint: 'Resets every day (UTC)' },
@@ -226,9 +227,48 @@
   {/if}
 
   {#if isLoading && plans.length === 0}
-    <div class="flex items-center gap-2 text-text-muted text-sm py-8">
-      <Loader2 size={16} class="animate-spin" />
-      Loading plans…
+    <div class="rounded-[14px] border border-border-subtle bg-surface overflow-hidden" role="status" aria-label="Loading plans">
+      <table class="w-full text-sm">
+        <thead class="bg-surface-2 text-text-muted">
+          <tr>
+            <th class="text-left font-medium px-4 py-2.5">Name</th>
+            <th class="text-left font-medium px-4 py-2.5">Rate limits</th>
+            <th class="text-left font-medium px-4 py-2.5">Budget</th>
+            <th class="text-left font-medium px-4 py-2.5">Models</th>
+            <th class="text-left font-medium px-4 py-2.5">Keys</th>
+            <th class="px-4 py-2.5"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each Array(4) as _}
+            <tr class="border-t border-border-subtle">
+              <td class="px-4 py-3 space-y-1.5">
+                <Skeleton class="h-4 w-28" rounded="sm" />
+                <Skeleton class="h-3 w-40" rounded="sm" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-3.5 w-32" rounded="sm" />
+              </td>
+              <td class="px-4 py-3 space-y-1.5">
+                <Skeleton class="h-3.5 w-24" rounded="sm" />
+                <Skeleton class="h-3 w-14" rounded="sm" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-3.5 w-20" rounded="sm" />
+              </td>
+              <td class="px-4 py-3">
+                <Skeleton class="h-3.5 w-8" rounded="sm" />
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex items-center justify-end gap-1">
+                  <Skeleton class="h-7 w-7" rounded="sm" />
+                  <Skeleton class="h-7 w-7" rounded="sm" />
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     </div>
   {:else if plans.length === 0}
     <div class="rounded-[14px] border border-border-subtle bg-surface px-5 py-8 text-center">

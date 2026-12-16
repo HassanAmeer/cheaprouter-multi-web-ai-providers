@@ -32,6 +32,7 @@
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
   import { copyToClipboard } from '../../lib/clipboard'
   import { inferModelKind, customModelKeyFor } from '../../lib/modelKindInference'
+  import { getDefaultTestButtonMessage } from '../../lib/testMessage'
   import {
     importCustomModelsBestEffort,
     notifyCustomModelsChanged,
@@ -2528,7 +2529,7 @@
     modelTestResponses[modelId] = null
     if (!silent) activeModelTestError = null
     try {
-      const res = await api.testModel(`${storageAlias}/${modelId}`, undefined, 'hello how are you')
+      const res = await api.testModel(`${storageAlias}/${modelId}`, undefined, getDefaultTestButtonMessage())
       if (pid !== providerId) return
       const verdict = parseModelTestVerdict(res)
       modelTestStatuses[modelId] = verdict.status
@@ -2856,7 +2857,7 @@
     modelTestErrors[modelId] = null
     modelTestResponses[modelId] = null
     try {
-      const res = await api.testModel(`${storageAlias}/${modelId}`, undefined, 'hello how are you')
+      const res = await api.testModel(`${storageAlias}/${modelId}`, undefined, getDefaultTestButtonMessage())
       if (pid !== providerId) return
       // Kept absent when the server reports nothing, so the latency sort
       // treats it as unmeasured rather than as the fastest model on the list.

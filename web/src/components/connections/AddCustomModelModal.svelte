@@ -5,6 +5,7 @@
   import Toggle from '../../lib/ui/Toggle.svelte'
   import { api, type CustomModelBatchEntry } from '../../api/client'
   import { parseModelIds, summarizeBulkModels } from '../../lib/bulk-models'
+  import { getDefaultTestButtonMessage } from '../../lib/testMessage'
 
   export interface ModelCaps {
     text: boolean
@@ -243,7 +244,7 @@
       const data = await api.testModel(
         `${providerAlias}/${cleanId}`,
         undefined,
-        'hello how are you',
+        getDefaultTestButtonMessage(),
         endpointPath.trim() || undefined,
         stateFormat,
         customPayload.trim() || undefined,

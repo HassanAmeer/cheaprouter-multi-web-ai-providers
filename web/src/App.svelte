@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Loader2 } from 'lucide-svelte'
   import {
     api,
     getStoredAPIKey,
@@ -625,9 +624,30 @@
       >
         <div class={activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : 'max-w-7xl mx-auto'}>
           {#if isLoading}
-            <div class="flex flex-col items-center justify-center h-[70vh] gap-3 text-text-muted">
-              <Loader2 class="w-7 h-7 animate-spin text-brand-500" />
-              <span class="font-code text-xs">Connecting to cheaprouter-go Localhost Gateway (:20130)...</span>
+            <div class="space-y-6 py-2" role="status" aria-label="Loading dashboard">
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <div class="space-y-2">
+                  <div class="shimmer h-7 w-48 rounded-[10px]"></div>
+                  <div class="shimmer h-4 w-72 rounded-md"></div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <div class="shimmer h-9 w-28 rounded-[10px]"></div>
+                  <div class="shimmer h-9 w-28 rounded-[10px]"></div>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {#each [0, 1, 2, 3] as i (i)}
+                  <div class="bg-surface border border-border-subtle rounded-[14px] p-5 space-y-3">
+                    <div class="shimmer h-3.5 w-24 rounded-md"></div>
+                    <div class="shimmer h-7 w-28 rounded-[10px]"></div>
+                    <div class="shimmer h-3 w-32 rounded-md"></div>
+                  </div>
+                {/each}
+              </div>
+              <div class="bg-surface border border-border-subtle rounded-[14px] p-6 space-y-4">
+                <div class="shimmer h-5 w-40 rounded-md"></div>
+                <div class="shimmer h-52 w-full rounded-[12px]"></div>
+              </div>
             </div>
           {:else}
             {#if activeTab === 'flow'}
