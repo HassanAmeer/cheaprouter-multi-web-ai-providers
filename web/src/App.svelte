@@ -33,6 +33,7 @@
   import ProxyPoolsView from './components/ProxyPoolsView.svelte'
   import DatabaseView from './components/DatabaseView.svelte'
   import ProfileSettingsView from './components/ProfileSettingsView.svelte'
+  import GlobalSettingsView from './components/GlobalSettingsView.svelte'
   import MediaWebView from './components/media/MediaWebView.svelte'
   import SettingsView from './components/SettingsView.svelte'
   import PlansView from './components/plans/PlansView.svelte'
@@ -357,6 +358,7 @@
     'media-web',
     'projects',
     'settings',
+    'global-settings',
     'console-log',
   ])
 
@@ -480,6 +482,7 @@
     'console-log': { title: 'Console Log', description: 'Live server console output' },
     terminal: { title: 'Console Log', description: 'Live server console output' },
     settings: { title: 'Settings', description: 'Manage your preferences and configuration' },
+    'global-settings': { title: 'Settings', description: 'Configure global defaults and test message' },
     plans: { title: 'Limits Bank', description: 'Model & combo token limits bank — per-key quota plans' },
     jailbreak: { title: 'Persona', description: 'Per-model system-prompt injection and Gemini safety bypass' },
   }
@@ -851,6 +854,8 @@
               <TerminalView />
             {:else if activeTab === 'settings'}
               <ProfileSettingsView {settings} onRefresh={loadData} />
+            {:else if activeTab === 'global-settings'}
+              <GlobalSettingsView />
             {:else if activeTab === 'plans'}
               <PlansView />
             {:else if activeTab === 'jailbreak'}

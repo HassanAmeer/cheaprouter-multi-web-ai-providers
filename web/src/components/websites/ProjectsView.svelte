@@ -8,6 +8,7 @@
   import { PROVIDER_CATALOG, loadProviderCatalog } from '../../lib/providers'
   import { getModelsByProviderId } from '../../lib/models'
   import { notifications } from '../../lib/notifications'
+  import { getDefaultTestButtonMessage } from '../../lib/testMessage'
   import type { ActiveTab } from '../../lib/router'
 
   interface ConnectionItem {
@@ -308,6 +309,7 @@
     modelTestResults = initial
 
     try {
+      const defaultTestMessage = getDefaultTestButtonMessage()
       const batchSize = 3
       for (let i = 0; i < selectedIds.length; i += batchSize) {
         if (!managingProject) break
@@ -317,7 +319,7 @@
             const key = `${pidLower}/${modelId}`
             const started = performance.now()
             try {
-              const res = await api.testModel(`${providerId}/${modelId}`, undefined, 'how are you')
+              const res = await api.testModel(`${providerId}/${modelId}`, undefined, defaultTestMessage)
               const latencyMs =
                 typeof res?.latencyMs === 'number' ? res.latencyMs : Math.round(performance.now() - started)
               modelTestResults = {

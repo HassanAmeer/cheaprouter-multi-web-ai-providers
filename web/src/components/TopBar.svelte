@@ -219,6 +219,11 @@
       description: 'Manage your preferences',
       icon: 'settings',
     },
+    'global-settings': {
+      title: 'Settings',
+      description: 'Configure global defaults and test message',
+      icon: 'tune',
+    },
     plans: {
       title: 'Limits Bank',
       description: 'Model & combo token limits bank — per-key quota plans',

@@ -25,6 +25,7 @@ export type ActiveTab =
   | 'console-log'
   | 'terminal'
   | 'settings'
+  | 'global-settings'
   | 'plans'
   | 'jailbreak'
   | 'pipe-models'
@@ -61,6 +62,7 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   'console-log': '/dashboard/console-log',
   terminal: '/dashboard/console-log',
   settings: '/dashboard/profile',
+  'global-settings': '/dashboard/settings',
   plans: '/dashboard/plans',
   jailbreak: '/dashboard/jailbreak',
   'pipe-models': '/dashboard/pipe-models',
@@ -175,6 +177,8 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   // proxy pools
   '/dashboard/proxy-pools': 'proxy-pools',
   '/proxy-pools': 'proxy-pools',
+  '/dashboard/settings': 'global-settings',
+  '/settings': 'global-settings',
   '/dashboard/database': 'database',
   '/database': 'database',
 
@@ -207,9 +211,7 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
 
   // settings / profile
   '/dashboard/profile': 'settings',
-  '/dashboard/settings': 'settings',
   '/profile': 'settings',
-  '/settings': 'settings',
 
   // plans: reusable policy templates the API keys inherit from (F-3)
   '/dashboard/plans': 'plans',

@@ -111,12 +111,50 @@
   )
   let filteredGroups = $derived(resolveFilteredGroups(groups, searchQuery, target))
   let scopedGroups = $derived.by(() => {
-    if (scope.selectedWebsiteId === 'all') return filteredGroups
+    const pid = scope.selectedWebsiteId
+    if (!pid || pid === 'all') return filteredGroups
+
+    const projectModelsMap = new Map<string, Set<string>>()
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const rawModels = localStorage.getItem(`cheaprouter_project_models_${pid}`)
+        if (rawModels) {
+          const parsedModels = JSON.parse(rawModels) as Record<string, unknown>
+          if (parsedModels && typeof parsedModels === 'object' && !Array.isArray(parsedModels)) {
+            for (const [k, v] of Object.entries(parsedModels)) {
+              if (Array.isArray(v)) {
+                projectModelsMap.set(
+                  k.toLowerCase(),
+                  new Set(v.map((id) => String(id).toLowerCase()))
+                )
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed localStorage entries
+      }
+    }
+
     return filteredGroups
-      .map((g) => ({
-        ...g,
-        models: g.models.filter((m) => scope.isModelAllowed(m.value)),
-      }))
+      .map((g) => {
+        const allowedSet =
+          (g.providerId && projectModelsMap.get(g.providerId.toLowerCase())) ||
+          (g.id && projectModelsMap.get(g.id.toLowerCase())) ||
+          (g.name && projectModelsMap.get(g.name.toLowerCase()))
+
+        return {
+          ...g,
+          models: g.models.filter((m) => {
+            if (!scope.isModelAllowed(m.value)) return false
+            if (!allowedSet) return true
+            const bareValue = (
+              m.value.includes('/') ? m.value.split('/').slice(1).join('/') : m.value
+            ).toLowerCase()
+            return allowedSet.has((m.id || '').toLowerCase()) || allowedSet.has(bareValue)
+          }),
+        }
+      })
       .filter((g) => g.models.length > 0)
   })
 

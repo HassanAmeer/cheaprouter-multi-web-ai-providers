@@ -28,7 +28,7 @@
     Clock,
     TrendingUp,
   } from 'lucide-svelte'
-  import { api, getAuthHeaders, type CurationModelItem, type ModelLimitPolicy } from '../api/client'
+  import { api, type CurationModelItem, type ModelLimitPolicy } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
 
   const scope = getWebsiteScope()
@@ -198,24 +198,32 @@
         }
         try {
           const rawProv = localStorage.getItem(`cheaprouter_project_providers_${pid}`)
-          const provList: string[] = rawProv ? JSON.parse(rawProv) : []
-          if (Array.isArray(provList) && provList.length > 0) {
-            allowedProviders = new Set(provList.map((s) => s.toLowerCase()))
-            for (const n of customNodes) {
-              const nid = n.id?.toLowerCase()
-              const nprefix = n.prefix?.toLowerCase()
-              const nname = n.name?.toLowerCase()
-              const matched =
-                (nid && allowedProviders.has(nid) && nid) ||
-                (nprefix && allowedProviders.has(nprefix) && nprefix) ||
-                (nname && allowedProviders.has(nname) && nname)
-              if (matched) {
-                if (nid) {
-                  allowedProviders.add(nid)
-                  nodeAliasMap.set(nid, matched)
+          if (rawProv !== null) {
+            const provList: unknown = JSON.parse(rawProv)
+            if (Array.isArray(provList)) {
+              allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
+              for (const n of customNodes) {
+                const nid = n.id?.toLowerCase()
+                const nprefix = n.prefix?.toLowerCase()
+                const nname = n.name?.toLowerCase()
+                const matched =
+                  (nid && allowedProviders.has(nid) && nid) ||
+                  (nprefix && allowedProviders.has(nprefix) && nprefix) ||
+                  (nname && allowedProviders.has(nname) && nname)
+                if (matched) {
+                  if (nid) {
+                    allowedProviders.add(nid)
+                    nodeAliasMap.set(nid, matched)
+                  }
+                  if (nprefix) {
+                    allowedProviders.add(nprefix)
+                    nodeAliasMap.set(nprefix, matched)
+                  }
+                  if (nname) {
+                    allowedProviders.add(nname)
+                    nodeAliasMap.set(nname, matched)
+                  }
                 }
-                if (nprefix) allowedProviders.add(nprefix)
-                if (nname) allowedProviders.add(nname)
               }
             }
           }
@@ -243,70 +251,88 @@
         }
       }
       const rawModels = (res.models || [])
-        .map((m) => {
-          const mapped = nodeAliasMap.get(m.providerId.toLowerCase())
-          return mapped ? { ...m, providerId: mapped } : m
-        })
         .filter((m) => {
-          if (m.providerId === 'combo') {
+          const rawProviderIdLower = m.providerId.toLowerCase()
+          const canonicalP = nodeAliasMap.get(rawProviderIdLower) ?? rawProviderIdLower
+          if (rawProviderIdLower === 'combo') {
             return !allowedCombos || allowedCombos.has(m.originalModelId)
           }
-          if (allowedProviders && !allowedProviders.has(m.providerId.toLowerCase())) {
+          if (
+            allowedProviders &&
+            !allowedProviders.has(canonicalP) &&
+            !allowedProviders.has(rawProviderIdLower)
+          ) {
             return false
           }
           if (projectModelsMap) {
-            const allowedModelSet = projectModelsMap.get(m.providerId.toLowerCase())
+            const allowedModelSet =
+              projectModelsMap.get(canonicalP) ?? projectModelsMap.get(rawProviderIdLower)
             if (allowedModelSet && !allowedModelSet.has(m.originalModelId.toLowerCase())) {
               return false
             }
           }
           return true
         })
+        .map((m) => {
+          const mapped = nodeAliasMap.get(m.providerId.toLowerCase())
+          return mapped ? { ...m, providerId: mapped } : m
+        })
       if (allowedProviders) {
-        const presentProviders = new Set(rawModels.map((m) => m.providerId.toLowerCase()))
+        const seenModelKeys = new Set(
+          rawModels.map((m) => `${m.providerId.toLowerCase()}::${m.originalModelId.toLowerCase()}`)
+        )
+        const processedCanonicalProviders = new Set<string>()
         for (const p of allowedProviders) {
           const canonicalP = nodeAliasMap.get(p) || p
-          if (!presentProviders.has(canonicalP)) {
-            presentProviders.add(canonicalP)
-            const allowedModelSet = projectModelsMap?.get(canonicalP) ?? projectModelsMap?.get(p)
-            const catModels = getModelsByProviderId(canonicalP) || getModelsByProviderId(p) || []
-            for (const cm of catModels) {
-              if (allowedModelSet && !allowedModelSet.has(cm.id.toLowerCase())) continue
+          if (processedCanonicalProviders.has(canonicalP)) continue
+          processedCanonicalProviders.add(canonicalP)
+          const allowedModelSet = projectModelsMap?.get(canonicalP) ?? projectModelsMap?.get(p)
+          const catModels = getModelsByProviderId(canonicalP) || getModelsByProviderId(p) || []
+          for (const cm of catModels) {
+            if (allowedModelSet && !allowedModelSet.has(cm.id.toLowerCase())) continue
+            const key = `${canonicalP}::${cm.id.toLowerCase()}`
+            if (seenModelKeys.has(key)) continue
+            seenModelKeys.add(key)
+            rawModels.push({
+              id: `${canonicalP}:${cm.id}`,
+              providerId: canonicalP,
+              originalModelId: cm.id,
+              customName: cm.name || cm.id,
+              isActive: true,
+              isFree: true,
+              contextWindow: 128000,
+              maxInputTokens: 128000,
+              maxOutputTokens: 16384,
+            } as CuratedModelItem)
+          }
+          const matchedNode = customNodes.find(
+            (n) =>
+              n.id.toLowerCase() === canonicalP ||
+              (n.prefix && n.prefix.toLowerCase() === canonicalP) ||
+              (n.name && n.name.toLowerCase() === canonicalP) ||
+              n.id.toLowerCase() === p ||
+              (n.prefix && n.prefix.toLowerCase() === p) ||
+              (n.name && n.name.toLowerCase() === p)
+          )
+          if (matchedNode && Array.isArray(matchedNode.modelIds)) {
+            for (const mid of matchedNode.modelIds) {
+              const mIdStr = typeof mid === 'string' ? mid.trim() : ''
+              if (!mIdStr) continue
+              if (allowedModelSet && !allowedModelSet.has(mIdStr.toLowerCase())) continue
+              const key = `${canonicalP}::${mIdStr.toLowerCase()}`
+              if (seenModelKeys.has(key)) continue
+              seenModelKeys.add(key)
               rawModels.push({
-                id: `${canonicalP}:${cm.id}`,
+                id: `${canonicalP}:${mIdStr}`,
                 providerId: canonicalP,
-                originalModelId: cm.id,
-                customName: cm.name || cm.id,
+                originalModelId: mIdStr,
+                customName: mIdStr,
                 isActive: true,
                 isFree: true,
                 contextWindow: 128000,
                 maxInputTokens: 128000,
                 maxOutputTokens: 16384,
               } as CuratedModelItem)
-            }
-            const matchedNode = customNodes.find(
-              (n) =>
-                n.id.toLowerCase() === p ||
-                (n.prefix && n.prefix.toLowerCase() === p) ||
-                (n.name && n.name.toLowerCase() === p)
-            )
-            if (matchedNode && Array.isArray(matchedNode.modelIds)) {
-              for (const mid of matchedNode.modelIds) {
-                const mIdStr = typeof mid === 'string' ? mid.trim() : ''
-                if (!mIdStr) continue
-                if (allowedModelSet && !allowedModelSet.has(mIdStr.toLowerCase())) continue
-                rawModels.push({
-                  id: `${canonicalP}:${mIdStr}`,
-                  providerId: canonicalP,
-                  originalModelId: mIdStr,
-                  customName: mIdStr,
-                  isActive: true,
-                  isFree: true,
-                  contextWindow: 128000,
-                  maxInputTokens: 128000,
-                  maxOutputTokens: 16384,
-                } as CuratedModelItem)
-              }
             }
           }
         }
@@ -407,9 +433,7 @@
       const provSet = new Set(rawProviders)
       if (allowedProviders) {
         for (const p of allowedProviders) {
-          if (!nodeAliasMap.has(p)) {
-            provSet.add(p)
-          }
+          provSet.add(nodeAliasMap.get(p) || p)
         }
       }
       if (rawModels.some((m) => m.providerId === 'combo')) {
@@ -658,37 +682,26 @@
     try {
       const targetModel =
         item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`
-      const keys = await api.getApiKeys().catch(() => [])
-      const activeKey = (keys || []).find((k) => k.isActive === 1 && k.key)?.key || ''
-      const headers: Record<string, string> = {
-        ...getAuthHeaders(),
-        'Content-Type': 'application/json',
-      }
-      if (activeKey) {
-        headers.Authorization = `Bearer ${activeKey}`
-      }
-      const res = await fetch('/v1/chat/completions', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: targetModel,
-          messages: [{ role: 'user', content: 'Hi, respond in 1 short sentence confirming you are working.' }],
-          max_tokens: 64,
-        }),
-      })
-      const body = await res.json().catch(() => null)
-      if (!res.ok) {
-        throw new Error(body?.error?.message || `HTTP ${res.status}`)
-      }
-      const reply = body?.choices?.[0]?.message?.content?.trim() || '(empty response)'
-      testResults[key] = {
-        ok: true,
-        response: reply,
-        latencyMs: Math.round(performance.now() - started),
+      const res = await api.testModel(targetModel, undefined, 'how are you')
+      const latencyMs =
+        typeof res?.latencyMs === 'number' ? res.latencyMs : Math.round(performance.now() - started)
+      if (!res?.ok) {
+        testResults[key] = {
+          ok: false,
+          latencyMs,
+          error: res?.error || res?.note || 'Test failed',
+        }
+      } else {
+        testResults[key] = {
+          ok: true,
+          response: res?.response || res?.note || '(empty response)',
+          latencyMs,
+        }
       }
     } catch (err) {
       testResults[key] = {
         ok: false,
+        latencyMs: Math.round(performance.now() - started),
         error: err instanceof Error ? err.message : 'Test failed',
       }
     } finally {

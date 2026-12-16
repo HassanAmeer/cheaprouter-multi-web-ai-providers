@@ -534,6 +534,29 @@
           {/if}
         </a>
 
+        <!-- Global Settings tab -->
+        <a
+          href={TAB_ROUTES['global-settings']}
+          onclick={(e) => handleNav('global-settings', e)}
+          title={iconRail ? 'Settings' : undefined}
+          class="w-full flex items-center {iconRail
+            ? 'justify-center'
+            : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'global-settings'
+            ? 'bg-primary/10 text-primary font-medium'
+            : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+        >
+          <span
+            class="material-symbols-outlined text-[18px] {activeTab === 'global-settings'
+              ? 'fill-1'
+              : 'group-hover:text-primary transition-colors'}"
+          >
+            settings
+          </span>
+          {#if !iconRail}
+            <span class="text-[13px] flex-1">Settings</span>
+          {/if}
+        </a>
+
         <!-- Appearance tab -->
         <a
           href={TAB_ROUTES.settings}
