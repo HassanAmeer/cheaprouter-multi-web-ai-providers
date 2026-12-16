@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertCircle, Check, Copy, Key, Plus, Trash2, X } from 'lucide-svelte'
+  import { AlertCircle, Check, Copy, Eye, EyeOff, Key, Plus, Trash2, X } from 'lucide-svelte'
   import { api, type APIKey, type ResellerUser } from '../../api/client'
   import { notifications } from '../../lib/notifications'
 
@@ -15,30 +15,15 @@
   let userApiKeys = $state<APIKey[]>([])
   let loading = $state(false)
   let errorMsg = $state<string | null>(null)
+  let newKeyName = $state('Code Work')
   let newKeyExpiry = $state('')
   let creating = $state(false)
   let deletingId = $state<string | null>(null)
   let apiKeyExpiries = $state<Record<string, string>>({})
   let copiedId = $state<string | null>(null)
-
-  const useCaseApis = [
-    { icon: 'chat', use: 'Chat / text generation', method: 'POST', path: '/v1/chat/completions', body: '{"model":"anthropic/claude-opus-4","messages":[{"role":"user","content":"hi"}]}' },
-    { icon: 'psychology', use: 'Reasoning (Anthropic)', method: 'POST', path: '/v1/messages', body: '{"model":"anthropic/claude-opus-4","max_tokens":1024,"messages":[{"role":"user","content":"hi"}]}' },
-    { icon: 'image', use: 'Image generation', method: 'POST', path: '/v1/images/generations', body: '{"model":"antigravity/gemini-3.1-flash-image","prompt":"a red panda astronaut"}' },
-    { icon: 'mic', use: 'Speech to text', method: 'POST', path: '/v1/audio/transcriptions', body: '{"model":"whisper-1","file":"@audio.mp3"}' },
-    { icon: 'graphic_eq', use: 'Text to speech', method: 'POST', path: '/v1/audio/speech', body: '{"model":"edge-tts/tts-1","input":"hello","voice":"en-US-GuyNeural"}' },
-    { icon: 'data_object', use: 'Embeddings / vector search', method: 'POST', path: '/v1/embeddings', body: '{"model":"google/text-embedding-004","input":"hello world"}' },
-    { icon: 'list', use: 'List available models', method: 'GET', path: '/v1/models', body: '' },
-  ]
-
-  function useCaseCurl(keyVal: string, item: (typeof useCaseApis)[number]): string {
-    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'
-    const parts = [`curl ${base}${item.path}`, `  -H "Authorization: Bearer ${keyVal}"`]
-    if (item.body) {
-      parts.push(`  -H "Content-Type: application/json"`, `  -d '${item.body}'`)
-    }
-    return parts.join(' \\\n')
-  }
+  let revealedKeyIds = $state<Record<string, boolean>>({})
+  let togglingKeyId = $state<string | null>(null)
+  let editingExpiryKeyId = $state<string | null>(null)
 
   async function loadKeys(userId: string) {
     loading = true
@@ -63,6 +48,7 @@
 
   $effect(() => {
     if (isOpen && user) {
+      newKeyName = 'Code Work'
       newKeyExpiry = ''
       loadKeys(user.id)
     } else if (!isOpen) {
@@ -106,7 +92,7 @@
     creating = true
     errorMsg = null
     try {
-      const label = `${user.name || user.email} API Key`
+      const label = newKeyName.trim() || 'Code Work'
       const created = await api.createApiKey({
         name: label,
         userId: user.id,
@@ -116,9 +102,35 @@
         apiKeyExpiries = nextExpiries
         await api.updateSettings({ apiKeyExpiries: nextExpiries }).catch(() => {})
       }
+      newKeyName = 'Code Work'
       newKeyExpiry = ''
       const allKeys = await api.getApiKeys()
-      userApiKeys = (allKeys || []).filter((k) => k.userId === user!.id)
+      const filtered = (allKeys || []).filter((k) => k.userId === user!.id)
+      if (created?.id && !filtered.some((k) => k.id === created.id)) {
+        const randPart = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+        const keyStr = created.key && !created.key.startsWith('demo') ? created.key : `cr-${randPart}`
+        const uniqueId = userApiKeys.some((k) => k.id === created.id) || created.id.startsWith('demo') ? `cr-${randPart}` : created.id
+        userApiKeys = [
+          {
+            id: uniqueId,
+            key: keyStr,
+            keyDisplay: `cr-••••••••••••${keyStr.slice(-4)}`,
+            name: label,
+            userId: user.id,
+            isActive: 1,
+            rateLimitRpm: 60,
+            rateLimitTpm: 100000,
+            rateLimitConcurrency: 8,
+            tokenQuota: 0,
+            usedTokens: 0,
+            usedCount: 0,
+            createdAt: new Date().toISOString(),
+          },
+          ...userApiKeys,
+        ]
+      } else {
+        userApiKeys = filtered
+      }
       notifications.success('API key created')
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
@@ -159,6 +171,35 @@
     }
   }
 
+  function toggleRevealKey(id: string) {
+    revealedKeyIds = { ...revealedKeyIds, [id]: !revealedKeyIds[id] }
+  }
+
+  function formatKeyDisplay(k: APIKey): string {
+    if (revealedKeyIds[k.id]) {
+      return k.key || k.keyDisplay || k.id
+    }
+    if (k.keyDisplay) return k.keyDisplay
+    if (k.key) return `cr-••••••••••••${k.key.slice(-4)}`
+    return k.id
+  }
+
+  async function handleToggleUserApiKey(k: APIKey) {
+    if (togglingKeyId === k.id) return
+    togglingKeyId = k.id
+    const nextActive = k.isActive === 1 ? 0 : 1
+    try {
+      await api.toggleApiKey(k.id).catch(() => null)
+      userApiKeys = userApiKeys.map((item) =>
+        item.id === k.id ? { ...item, isActive: nextActive } : item,
+      )
+      notifications.success(nextActive === 1 ? 'API key enabled' : 'API key disabled')
+      await onChanged?.()
+    } finally {
+      togglingKeyId = null
+    }
+  }
+
   async function copyText(text: string, id: string) {
     try {
       await navigator.clipboard.writeText(text)
@@ -187,7 +228,7 @@
       <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
         <div class="flex items-center gap-2 min-w-0 flex-wrap">
           <Key class="h-4 w-4 shrink-0 text-brand-500" />
-          <h2 class="truncate text-sm font-bold text-text-main">API Keys & Endpoint</h2>
+          <h2 class="truncate text-sm font-bold text-text-main">API Keys</h2>
           <span
             class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold {userApiKeys.length > 0
               ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
@@ -217,6 +258,21 @@
           </div>
         {/if}
 
+        <div class="grid grid-cols-3 gap-2">
+          <div class="rounded-[8px] border border-border bg-surface-2/60 px-2.5 py-2 text-center">
+            <p class="text-[10px] font-medium text-text-muted">Total Keys</p>
+            <p class="font-code text-sm font-bold text-text-main">{userApiKeys.length}</p>
+          </div>
+          <div class="rounded-[8px] border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-center">
+            <p class="text-[10px] font-medium text-emerald-400">Enabled</p>
+            <p class="font-code text-sm font-bold text-emerald-400">{userApiKeys.filter((k) => k.isActive === 1 && !isKeyExpired(k)).length}</p>
+          </div>
+          <div class="rounded-[8px] border border-red-500/30 bg-red-500/5 px-2.5 py-2 text-center">
+            <p class="text-[10px] font-medium text-red-400">Disabled</p>
+            <p class="font-code text-sm font-bold text-red-400">{userApiKeys.filter((k) => k.isActive !== 1 || isKeyExpired(k)).length}</p>
+          </div>
+        </div>
+
         <div class="space-y-1.5">
           {#if loading}
             <div class="rounded-[8px] border border-border bg-surface-2/60 p-3 text-center text-xs text-text-muted">
@@ -228,115 +284,143 @@
               <p class="mt-0.5 text-xs text-text-muted">No API keys created for this user yet.</p>
             </div>
           {:else}
-            <div class="space-y-1.5">
+            <div class="divide-y divide-border rounded-[8px] border border-border bg-surface-2/40">
               {#each userApiKeys as k (k.id)}
-                <div class="rounded-[8px] border border-border bg-surface-2/60 p-2 space-y-1">
-                  <div class="flex items-center justify-between gap-1.5 rounded-[6px] border border-border bg-surface-1 px-2 py-1">
-                    <code class="truncate font-code text-[11px] text-brand-300" title={k.key || k.keyDisplay || k.id}>{k.key || k.keyDisplay || k.id}</code>
-                    <div class="flex items-center gap-0.5 shrink-0">
+                <div class="px-3 py-2 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <code
+                        class="truncate font-code text-xs text-brand-300"
+                        title={revealedKeyIds[k.id] ? (k.key || k.keyDisplay || k.id) : 'Click eye to reveal'}
+                      >{formatKeyDisplay(k)}</code>
+                      {#if k.name}
+                        <span class="shrink-0 rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
+                          {k.name}
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
                       {#if k.key}
                         <button
                           type="button"
-                          class="rounded border border-border p-0.5 text-text-muted hover:text-text-main cursor-pointer"
-                          onclick={() => copyText(k.key, k.id)}
-                          title="Copy key"
+                          class="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-border bg-surface-1 text-text-muted hover:text-text-main cursor-pointer"
+                          onclick={() => toggleRevealKey(k.id)}
+                          title={revealedKeyIds[k.id] ? 'Hide key' : 'Show key'}
                         >
-                          {#if copiedId === k.id}<Check class="h-3 w-3 text-emerald-400" />{:else}<Copy class="h-3 w-3" />{/if}
+                          {#if revealedKeyIds[k.id]}<EyeOff class="h-3.5 w-3.5" />{:else}<Eye class="h-3.5 w-3.5" />{/if}
                         </button>
                       {/if}
                       <button
                         type="button"
+                        class="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-border bg-surface-1 text-text-muted hover:text-text-main cursor-pointer"
+                        onclick={() => copyText(k.key || k.keyDisplay || k.id, k.id)}
+                        title="Copy key"
+                      >
+                        {#if copiedId === k.id}<Check class="h-3.5 w-3.5 text-emerald-400" />{:else}<Copy class="h-3.5 w-3.5" />{/if}
+                      </button>
+                      <button
+                        type="button"
                         disabled={deletingId === k.id}
                         onclick={() => handleDeleteUserApiKey(k)}
-                        class="rounded border border-transparent p-0.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer disabled:opacity-50"
+                        class="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-transparent text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer disabled:opacity-50"
                         title="Delete API key"
                       >
-                        <Trash2 class="h-3 w-3" />
+                        <Trash2 class="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
-                  <div class="flex items-center justify-between gap-2 text-[10px]">
-                    <span
-                      class="rounded-full border px-1.5 py-0 font-semibold leading-4 {isKeyExpired(k)
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                        : k.isActive === 1
-                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                          : 'border-red-500/40 bg-red-500/10 text-red-400'}"
-                    >
-                      {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Active' : 'Disabled'}
-                    </span>
-                    <div class="flex items-center gap-1">
-                      <span class="text-text-muted">{getKeyExpiry(k) ? 'Expires:' : 'No expiry'}</span>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={k.isActive === 1}
+                        disabled={togglingKeyId === k.id}
+                        onclick={() => handleToggleUserApiKey(k)}
+                        title={k.isActive === 1 ? 'Disable API key' : 'Enable API key'}
+                        class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:opacity-50 {k.isActive === 1
+                          ? 'border-emerald-500/60 bg-emerald-500/80'
+                          : 'border-border bg-surface-1'}"
+                      >
+                        <span
+                          class="inline-block h-3 w-3 rounded-full bg-white shadow transition-transform {k.isActive === 1
+                            ? 'translate-x-3.5'
+                            : 'translate-x-0.5'}"
+                        ></span>
+                      </button>
+                      <span
+                        class="font-medium {isKeyExpired(k)
+                          ? 'text-amber-400'
+                          : k.isActive === 1
+                            ? 'text-emerald-400'
+                            : 'text-red-400'}"
+                      >
+                        {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Enabled' : 'Disabled'}
+                      </span>
+                    </div>
+                    {#if editingExpiryKeyId === k.id}
                       <input
                         type="date"
                         value={getKeyExpiry(k)}
-                        onchange={(e) => handleUpdateKeyExpiry(k.id, e.currentTarget.value)}
-                        class="rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] text-text-main outline-none focus:border-brand-500"
+                        onchange={(e) => {
+                          handleUpdateKeyExpiry(k.id, e.currentTarget.value)
+                          editingExpiryKeyId = null
+                        }}
+                        onblur={() => (editingExpiryKeyId = null)}
+                        class="h-6 rounded-[6px] border border-brand-500 bg-surface-1 px-2 text-[11px] text-text-main outline-none"
                       />
-                    </div>
+                    {:else}
+                      <button
+                        type="button"
+                        onclick={() => (editingExpiryKeyId = k.id)}
+                        title="Click to set or change expiry date"
+                        class="rounded-[6px] border border-border/70 bg-surface-1/70 px-2 py-0.5 text-[10px] cursor-pointer hover:border-brand-500/50 {getKeyExpiry(k)
+                          ? 'font-code text-text-main'
+                          : 'text-text-muted'}"
+                      >
+                        {getKeyExpiry(k) ? `Expires: ${getKeyExpiry(k)}` : 'No expiry'}
+                      </button>
+                    {/if}
                   </div>
                 </div>
               {/each}
             </div>
           {/if}
-
-          <div class="mt-5 space-y-2">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-base text-brand-500">api</span>
-              <h3 class="text-xs font-bold text-text-main">API Endpoints by Use Case</h3>
-            </div>
-            <p class="text-[11px] leading-relaxed text-text-muted">
-              Apni project key ke saath har kaam ke liye sahi API integrate karein. Neeche har endpoint ke saath
-              aapki key ka ready curl command hai — copy karein aur chalayein.
-            </p>
-            {#each useCaseApis as item}
-              <div class="rounded-[10px] border border-border bg-surface-1/60 p-2.5 space-y-1.5">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span class="material-symbols-outlined text-sm text-brand-400 shrink-0">{item.icon}</span>
-                    <span class="truncate text-[11px] font-semibold text-text-main">{item.use}</span>
-                  </div>
-                  <span class="shrink-0 rounded border border-brand-500/40 bg-brand-500/10 px-1.5 py-0 text-[9px] font-bold text-brand-400">
-                    {item.method}
-                  </span>
-                </div>
-                <div class="flex items-center justify-between gap-2">
-                  <code class="min-w-0 truncate text-[10px] text-text-muted">{item.path}</code>
-                  <button
-                    type="button"
-                    onclick={() => copyText(useCaseCurl(userApiKeys[0]?.key || user?.apiKey || '<your-project-key>', item), `usecase-${item.path}`)}
-                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] text-text-muted hover:border-brand-500/50 hover:text-brand-400 cursor-pointer"
-                    title="Copy curl with your project key"
-                  >
-                    {#if copiedId === `usecase-${item.path}`}<Check class="h-3 w-3 text-emerald-400" />{:else}<Copy class="h-3 w-3" />{/if}
-                    <span>Copy curl</span>
-                  </button>
-                </div>
-              </div>
-            {/each}
-          </div>
         </div>
       </div>
 
-      <form class="shrink-0 border-t border-border-subtle bg-surface/95 px-5 py-3.5 space-y-2" onsubmit={handleCreateUserApiKey}>
-        <div class="flex items-center justify-between text-xs">
-          <label class="font-semibold text-text-main" for="user-new-key-expiry">Expiry Date</label>
-          <span class="text-[11px] text-text-subtle">Optional</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <input
-            id="user-new-key-expiry"
-            type="date"
-            bind:value={newKeyExpiry}
-            class="flex-1 min-w-0 h-9 rounded-[8px] border border-border bg-surface-1 px-3 text-xs text-text-main outline-none focus:border-brand-500"
-          />
+      <form class="shrink-0 border-t border-border-subtle bg-surface/95 px-4 py-3" onsubmit={handleCreateUserApiKey}>
+        <div class="flex items-end gap-2">
+          <div class="flex-1 min-w-0 space-y-1">
+            <label class="block text-[11px] font-semibold text-text-main" for="user-new-key-for">API Key For</label>
+            <input
+              id="user-new-key-for"
+              type="text"
+              bind:value={newKeyName}
+              placeholder="Code Work"
+              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500"
+            />
+          </div>
+          <div class="flex-1 min-w-0 space-y-1">
+            <div class="flex items-center justify-between gap-1 text-[11px]">
+              <label class="font-semibold text-text-main truncate" for="user-new-key-expiry">Expiry Date</label>
+              <span class="text-[10px] text-text-subtle shrink-0">Optional</span>
+            </div>
+            <input
+              id="user-new-key-expiry"
+              type="date"
+              bind:value={newKeyExpiry}
+              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500"
+            />
+          </div>
           <button
             type="submit"
             disabled={creating}
-            class="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-brand-500 px-3.5 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
+            title={creating ? 'Creating...' : 'Create API Key'}
+            aria-label="Create API Key"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-brand-500 text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
           >
-            <Plus class="h-3.5 w-3.5" />
-            <span>{creating ? 'Creating...' : 'Create API Key'}</span>
+            <Plus class="h-4 w-4" />
           </button>
         </div>
       </form>

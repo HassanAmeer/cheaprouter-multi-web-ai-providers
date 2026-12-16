@@ -158,7 +158,7 @@ func Handler() http.Handler {
 
 		// API Keys & Plans
 		case path == "/api/keys":
-			writeJSON(w, http.StatusOK, mockAPIKeys())
+			writeJSON(w, http.StatusOK, store.listApiKeys())
 
 		case strings.HasPrefix(path, "/api/keys/") && strings.HasSuffix(path, "/models"):
 			id := extractSegment(path, "/api/keys/", "/models")
@@ -1681,6 +1681,52 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 		tool := extractSegment(path, "/api/cli-tools/", "-settings")
 		writeJSON(w, http.StatusOK, store.resetCliToolSettings(tool))
 
+	case path == "/api/keys" && r.Method == http.MethodPost:
+		body := readJSONBody(r)
+		created := store.createApiKey(body)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": true,
+			"id":      created["id"],
+			"key":     created["key"],
+			"apiKey":  created,
+		})
+
+	case strings.HasPrefix(path, "/api/keys/") && strings.HasSuffix(path, "/toggle") && r.Method == http.MethodPut:
+		id := extractSegment(path, "/api/keys/", "/toggle")
+		isActive, ok := store.toggleApiKey(id)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "api key not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"isActive": isActive,
+		})
+
+	case strings.HasPrefix(path, "/api/keys/") && strings.HasSuffix(path, "/active") && (r.Method == http.MethodPut || r.Method == http.MethodPatch):
+		id := extractSegment(path, "/api/keys/", "/active")
+		body := readJSONBody(r)
+		active, _ := body["isActive"].(bool)
+		isActive, ok := store.setApiKeyActive(id, active)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "api key not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"isActive": isActive,
+		})
+
+	case strings.HasPrefix(path, "/api/keys/") && r.Method == http.MethodDelete:
+		id := strings.TrimPrefix(path, "/api/keys/")
+		if !store.deleteApiKey(id) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "api key not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": true,
+		})
+
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": true,
@@ -1832,6 +1878,7 @@ type mockStore struct {
 	cliToolStatuses map[string]map[string]any
 	cliToolConfigs  map[string]map[string]any
 	users           []map[string]any
+	apiKeys         []map[string]any
 	hermesProfiles   []string
 	hermesSettings   map[string]map[string]any
 	headroomRunning  bool
@@ -1859,6 +1906,7 @@ func newMockStore() *mockStore {
 		cliToolStatuses: statuses,
 		cliToolConfigs:  mockCliToolConfigs(statuses),
 		users:           mockUsers(),
+		apiKeys:         mockAPIKeys(),
 		hermesProfiles:  []string{"default", "coding", "research"},
 		hermesSettings:  mockHermesSettings(),
 		headroomRunning: true,
@@ -4607,6 +4655,153 @@ func (s *mockStore) deleteUser(id string) {
 		}
 	}
 	s.users = filtered
+}
+
+func (s *mockStore) recomputeUserKeyCountsLocked(userId string) {
+	if userId == "" {
+		return
+	}
+	total := 0
+	active := 0
+	inactive := 0
+	for _, k := range s.apiKeys {
+		if uid, _ := k["userId"].(string); uid == userId {
+			total++
+			if int(asFloat(k["isActive"])) == 1 {
+				active++
+			} else {
+				inactive++
+			}
+		}
+	}
+	for _, u := range s.users {
+		if uid, _ := u["id"].(string); uid == userId {
+			u["keysCount"] = total
+			u["activeKeysCount"] = active
+			u["inactiveKeysCount"] = inactive
+			break
+		}
+	}
+}
+
+func (s *mockStore) listApiKeys() []map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]map[string]any, 0, len(s.apiKeys))
+	for _, k := range s.apiKeys {
+		cp := make(map[string]any, len(k))
+		for key, val := range k {
+			cp[key] = val
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func (s *mockStore) createApiKey(body map[string]any) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.nextSeq++
+	seq := s.nextSeq
+	now := time.Now().UTC().Format(time.RFC3339)
+	id := fmt.Sprintf("key-%d", seq)
+	rawKey, _ := body["key"].(string)
+	if strings.TrimSpace(rawKey) == "" {
+		rawKey = fmt.Sprintf("cr-%04d%x", seq, time.Now().UnixNano()&0xffffffff)
+	}
+	suffix := rawKey
+	if len(suffix) > 4 {
+		suffix = suffix[len(suffix)-4:]
+	}
+	name, _ := body["name"].(string)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("API Key %d", seq)
+	}
+	userId, _ := body["userId"].(string)
+
+	entry := map[string]any{
+		"id":                   id,
+		"key":                  rawKey,
+		"keyDisplay":           "cr-••••••••••••" + suffix,
+		"name":                 name,
+		"userId":               userId,
+		"machineId":            body["machineId"],
+		"isActive":             1,
+		"rateLimitRpm":         60,
+		"rateLimitTpm":         100000,
+		"rateLimitConcurrency": 8,
+		"tokenQuota":           asFloat(body["tokenQuota"]),
+		"contextLimit":         asFloat(body["contextLimit"]),
+		"usedTokens":           0,
+		"usedCount":            0,
+		"createdAt":            now,
+	}
+	s.apiKeys = append([]map[string]any{entry}, s.apiKeys...)
+	s.recomputeUserKeyCountsLocked(userId)
+	return entry
+}
+
+func (s *mockStore) deleteApiKey(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	found := false
+	userId := ""
+	filtered := make([]map[string]any, 0, len(s.apiKeys))
+	for _, k := range s.apiKeys {
+		if kid, _ := k["id"].(string); kid == id {
+			found = true
+			userId, _ = k["userId"].(string)
+			continue
+		}
+		filtered = append(filtered, k)
+	}
+	if !found {
+		return false
+	}
+	s.apiKeys = filtered
+	s.recomputeUserKeyCountsLocked(userId)
+	return true
+}
+
+func (s *mockStore) toggleApiKey(id string) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, k := range s.apiKeys {
+		if kid, _ := k["id"].(string); kid == id {
+			next := 1
+			if int(asFloat(k["isActive"])) == 1 {
+				next = 0
+			}
+			k["isActive"] = next
+			userId, _ := k["userId"].(string)
+			s.recomputeUserKeyCountsLocked(userId)
+			return next == 1, true
+		}
+	}
+	return false, false
+}
+
+func (s *mockStore) setApiKeyActive(id string, active bool) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, k := range s.apiKeys {
+		if kid, _ := k["id"].(string); kid == id {
+			if active {
+				k["isActive"] = 1
+			} else {
+				k["isActive"] = 0
+			}
+			userId, _ := k["userId"].(string)
+			s.recomputeUserKeyCountsLocked(userId)
+			return active, true
+		}
+	}
+	return false, false
 }
 
 func asFloat(v any) float64 {

@@ -282,47 +282,31 @@
         api.getCombos(websiteId).catch(() => []),
       ])
       if (seq !== loadSeq) return
-      let nextLimits = res.limits || []
-      let nextTargets = res.targets || []
+      const customNodes = (
+        Array.isArray(nodesRes) ? nodesRes : (nodesRes as { nodes?: unknown[] })?.nodes || []
+      ) as Array<{ id?: string; prefix?: string; name?: string; modelIds?: unknown[] }>
 
-      // Pipe Models gate: only AI models whose switch is ON (isActive === true) pass through
-      const curationList = Array.isArray(curationRes?.models) ? curationRes.models : []
-      const hasCurationData = curationList.length > 0
-      const activePipeModels = curationList.filter((m) => m.isActive)
-      const activePipeModelSet = new Set<string>()
-      for (const m of activePipeModels) {
-        if (m.providerId && m.originalModelId) {
-          activePipeModelSet.add(`${m.providerId}/${m.originalModelId}`.toLowerCase())
+      const nodeToAlias = new Map<string, string>()
+      if (websiteId && websiteId !== 'all') {
+        for (const n of customNodes) {
+          const nid = n.id?.toLowerCase()
+          const target = (n.prefix || n.name || '').toLowerCase()
+          if (nid && target) nodeToAlias.set(nid, target)
         }
-        if (m.originalModelId) {
-          activePipeModelSet.add(m.originalModelId.toLowerCase())
-        }
-        if (m.customAlias) {
-          activePipeModelSet.add(m.customAlias.toLowerCase())
-        }
-      }
-
-      if (hasCurationData) {
-        nextTargets = nextTargets.filter(
-          (t) => t.type !== 'model' || activePipeModelSet.has(t.id.toLowerCase())
-        )
-        nextLimits = nextLimits.filter(
-          (l) => l.targetType !== 'model' || activePipeModelSet.has(l.targetId.toLowerCase())
-        )
       }
 
       let allowedProviders: Set<string> | null = null
       let allowedCombos: Set<string> | null = null
+      let projectModelsMap: Map<string, Set<string>> | null = null
 
       if (websiteId && websiteId !== 'all' && typeof localStorage !== 'undefined') {
-        const customNodes = Array.isArray(nodesRes) ? nodesRes : (nodesRes as { nodes?: unknown[] })?.nodes || []
         try {
           const rawProv = localStorage.getItem(`cheaprouter_project_providers_${websiteId}`)
           if (rawProv !== null) {
             const provList: string[] = JSON.parse(rawProv)
             if (Array.isArray(provList)) {
               allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
-              for (const n of customNodes as Array<{ id?: string; prefix?: string; name?: string }>) {
+              for (const n of customNodes) {
                 const nid = n.id?.toLowerCase()
                 const nprefix = n.prefix?.toLowerCase()
                 const nname = n.name?.toLowerCase()
@@ -350,14 +334,146 @@
         } catch {
           allowedCombos = null
         }
+        try {
+          const rawModels = localStorage.getItem(`cheaprouter_project_models_${websiteId}`)
+          if (rawModels) {
+            const parsed = JSON.parse(rawModels)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              projectModelsMap = new Map()
+              for (const [k, v] of Object.entries(parsed)) {
+                if (Array.isArray(v)) {
+                  projectModelsMap.set(
+                    k.toLowerCase(),
+                    new Set(v.map((s) => String(s).toLowerCase()))
+                  )
+                }
+              }
+            }
+          }
+        } catch {
+          projectModelsMap = null
+        }
+      }
 
+      // Normalize providerId via nodeToAlias BEFORE building activePipeModelSet, scopedActivePipeModels, and existingLimitKeys
+      const rawCurationList = Array.isArray(curationRes?.models) ? curationRes.models : []
+      const curationList = rawCurationList.map((m) => {
+        const rawP = (m.providerId || '').toLowerCase()
+        const mapped = nodeToAlias.get(rawP)
+        return mapped ? { ...m, providerId: mapped } : m
+      })
+
+      if (allowedProviders) {
+        const presentProviders = new Set(
+          curationList.map((m) => (m.providerId || '').toLowerCase()).filter(Boolean)
+        )
+        for (const p of allowedProviders) {
+          const canonicalP = nodeToAlias.get(p) || p
+          if (!presentProviders.has(canonicalP)) {
+            presentProviders.add(canonicalP)
+            const catModels = getModelsByProviderId(canonicalP) || getModelsByProviderId(p) || []
+            for (const cm of catModels) {
+              curationList.push({
+                providerId: canonicalP,
+                providerName: canonicalP,
+                originalModelId: cm.id,
+                displayName: cm.name || cm.id,
+                customName: cm.name || cm.id,
+                customAlias: '',
+                contextWindow: 128000,
+                inputPrice: 0,
+                cachePrice: 0,
+                outputPrice: 0,
+                isActive: true,
+                isFree: true,
+              })
+            }
+            const matchedNode = customNodes.find(
+              (n) =>
+                n.id?.toLowerCase() === p ||
+                (n.prefix && n.prefix.toLowerCase() === p) ||
+                (n.name && n.name.toLowerCase() === p)
+            )
+            if (matchedNode && Array.isArray(matchedNode.modelIds)) {
+              for (const mid of matchedNode.modelIds) {
+                const mIdStr = typeof mid === 'string' ? mid.trim() : ''
+                if (!mIdStr) continue
+                curationList.push({
+                  providerId: canonicalP,
+                  providerName: matchedNode.name || canonicalP,
+                  originalModelId: mIdStr,
+                  displayName: mIdStr,
+                  customName: mIdStr,
+                  customAlias: '',
+                  contextWindow: 128000,
+                  inputPrice: 0,
+                  cachePrice: 0,
+                  outputPrice: 0,
+                  isActive: true,
+                  isFree: true,
+                })
+              }
+            }
+          }
+        }
+      }
+
+      let nextLimits = (res.limits || []).map((l) => {
+        const rawP = ((l as { providerId?: string }).providerId || l.targetId.split(/[/:]/)[0] || '').toLowerCase()
+        const mapped = nodeToAlias.get(rawP)
+        return mapped ? { ...l, providerId: mapped } : l
+      })
+      let nextTargets = res.targets || []
+
+      // Pipe Models gate: only AI models whose switch is ON (isActive === true) pass through
+      const hasCurationData = curationList.length > 0
+      const activePipeModels = curationList.filter((m) => m.isActive)
+      const activePipeModelSet = new Set<string>()
+      for (const m of activePipeModels) {
+        if (m.providerId && m.originalModelId) {
+          activePipeModelSet.add(`${m.providerId}/${m.originalModelId}`.toLowerCase())
+        }
+        if (m.originalModelId) {
+          activePipeModelSet.add(m.originalModelId.toLowerCase())
+        }
+        if (m.customAlias) {
+          activePipeModelSet.add(m.customAlias.toLowerCase())
+        }
+      }
+
+      if (hasCurationData) {
+        nextTargets = nextTargets.filter(
+          (t) => t.type !== 'model' || activePipeModelSet.has(t.id.toLowerCase())
+        )
+        nextLimits = nextLimits.filter((l) => {
+          if (l.targetType !== 'model') return true
+          const lid = l.targetId.toLowerCase()
+          if (activePipeModelSet.has(lid)) return true
+          const prov = ((l as { providerId?: string }).providerId || '').toLowerCase()
+          const modelPart = lid.includes('/') ? lid.split('/').slice(1).join('/') : lid
+          return Boolean(prov && activePipeModelSet.has(`${prov}/${modelPart}`))
+        })
+      }
+
+      if (websiteId && websiteId !== 'all') {
         const isTargetAllowed = (tType: string, tId: string, provId?: string) => {
           const lowerId = (tId || '').toLowerCase()
           const lowerProv = (provId || '').toLowerCase()
           if (tType === 'provider') return !allowedProviders || allowedProviders.has(lowerId) || (lowerProv && allowedProviders.has(lowerProv))
           if (tType === 'model') {
             const prov = lowerProv || lowerId.split(/[/:]/)[0] || ''
-            return !allowedProviders || allowedProviders.has(prov)
+            if (allowedProviders && !allowedProviders.has(prov)) return false
+            const modelPart = lowerId.includes('/') ? lowerId.split('/').slice(1).join('/') : lowerId
+            if (projectModelsMap) {
+              const allowedModelSet = projectModelsMap.get(prov)
+              if (allowedModelSet && !allowedModelSet.has(modelPart) && !allowedModelSet.has(lowerId)) {
+                return false
+              }
+            }
+            if (!scope.isModelAllowed(tId) && !scope.isModelAllowed(modelPart) && !(prov && scope.isModelAllowed(`${prov}/${modelPart}`))) {
+              return false
+            }
+            return true
           }
           if (tType === 'combo') return !allowedCombos || allowedCombos.has(lowerId)
           return true
@@ -377,10 +493,28 @@
         }
       }
 
-      // Strictly filter active Pipe Models & Combos by the project's selected providers
-      const scopedActivePipeModels = allowedProviders
-        ? activePipeModels.filter((m) => m.providerId && allowedProviders!.has(m.providerId.toLowerCase()))
-        : activePipeModels
+      // Strictly filter active Pipe Models & Combos by the project's selected providers, models, and website scope
+      const scopedActivePipeModels = activePipeModels.filter((m) => {
+        const prov = (m.providerId || '').toLowerCase()
+        if (allowedProviders && (!prov || !allowedProviders.has(prov))) {
+          return false
+        }
+        if (websiteId && websiteId !== 'all') {
+          if (projectModelsMap) {
+            const allowedModelSet = projectModelsMap.get(prov)
+            if (allowedModelSet && !allowedModelSet.has(m.originalModelId.toLowerCase())) {
+              return false
+            }
+          }
+          if (
+            !scope.isModelAllowed(`${m.providerId}/${m.originalModelId}`) &&
+            !scope.isModelAllowed(m.originalModelId)
+          ) {
+            return false
+          }
+        }
+        return true
+      })
       const scopedCombos = allowedCombos
         ? (Array.isArray(combosRes) ? combosRes : []).filter((c) => {
             const cid = (c.name || c.id || '').toLowerCase()
@@ -392,9 +526,16 @@
 
       // Synthesize rows for Combos + active Pipe Models so they appear directly in Limits Bank
       {
-        const existingLimitKeys = new Set(
-          nextLimits.map((l) => `${l.targetType}:${l.targetId.toLowerCase()}`)
-        )
+        const existingLimitKeys = new Set<string>()
+        for (const l of nextLimits) {
+          existingLimitKeys.add(`${l.targetType}:${l.targetId.toLowerCase()}`)
+          if (l.targetType === 'model') {
+            const prov = ((l as { providerId?: string }).providerId || '').toLowerCase()
+            if (prov && !l.targetId.includes('/')) {
+              existingLimitKeys.add(`model:${prov}/${l.targetId.toLowerCase()}`)
+            }
+          }
+        }
         const nowIso = new Date().toISOString()
         for (const c of scopedCombos) {
           const cid = (c.name || c.id || '').trim()
@@ -421,7 +562,11 @@
         }
         for (const m of scopedActivePipeModels) {
           const fullId = `${m.providerId}/${m.originalModelId}`
-          if (!existingLimitKeys.has(`model:${fullId.toLowerCase()}`)) {
+          const alreadyExists =
+            existingLimitKeys.has(`model:${fullId.toLowerCase()}`) ||
+            existingLimitKeys.has(`model:${m.originalModelId.toLowerCase()}`) ||
+            (m.customAlias ? existingLimitKeys.has(`model:${m.customAlias.toLowerCase()}`) : false)
+          if (!alreadyExists) {
             nextLimits.push({
               id: `model-${fullId}`,
               targetType: 'model',
@@ -439,6 +584,9 @@
               updatedAt: nowIso,
             } as ModelLimit)
             existingLimitKeys.add(`model:${fullId.toLowerCase()}`)
+            if (m.customAlias) {
+              existingLimitKeys.add(`model:${m.customAlias.toLowerCase()}`)
+            }
           }
         }
       }
@@ -462,21 +610,13 @@
         }
       }
 
-      const nodeToAlias = new Map<string, string>()
-      if (websiteId && websiteId !== 'all') {
-        const customNodes = Array.isArray(nodesRes) ? nodesRes : (nodesRes as { nodes?: unknown[] })?.nodes || []
-        for (const n of customNodes as Array<{ id?: string; prefix?: string; name?: string }>) {
-          const nid = n.id?.toLowerCase()
-          const target = (n.prefix || n.name || '').toLowerCase()
-          if (nid && target) nodeToAlias.set(nid, target)
-        }
-      }
-
-      limits = nextLimits.map((l) => {
-        const rawP = ((l as { providerId?: string }).providerId || l.targetId.split(/[/:]/)[0] || '').toLowerCase()
-        const mapped = nodeToAlias.get(rawP)
-        return mapped ? { ...l, providerId: mapped } : l
-      })
+      nextLimits.sort(
+        (a, b) =>
+          ((a as { providerId?: string }).providerId || '').localeCompare(
+            (b as { providerId?: string }).providerId || ''
+          ) || (a.targetName || a.targetId).localeCompare(b.targetName || b.targetId)
+      )
+      limits = nextLimits
       targets = nextTargets
       const pSet = new Set<string>()
       if (websiteId && websiteId !== 'all' && typeof localStorage !== 'undefined') {

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
-  import { api, type ResellerUser } from '../../api/client'
+  import { api, type CurationModelItem, type ResellerUser } from '../../api/client'
   import AddWebsiteModal from './AddWebsiteModal.svelte'
-  import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight } from 'lucide-svelte'
+  import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight, Loader2 } from 'lucide-svelte'
   import { getIconPath } from '../connections/types'
   import { PROVIDER_CATALOG, loadProviderCatalog } from '../../lib/providers'
+  import { getModelsByProviderId } from '../../lib/models'
   import { notifications } from '../../lib/notifications'
   import type { ActiveTab } from '../../lib/router'
 
@@ -89,10 +90,39 @@
     }
   }
   let projectProviders = $state<Record<string, string[]>>({})
+  let projectModelsMap = $state<Record<string, Record<string, string[]>>>({})
   let managingProject = $state<ResellerUser | null>(null)
+  let activeModelProviderId = $state<string | null>(null)
   let catalogProviders = $state<Array<{ id: string; name: string; category: string; ready?: boolean }>>([])
-  let customNodes = $state<Array<{ id: string; prefix: string; name: string }>>([])
+  let customNodes = $state<Array<{ id: string; prefix: string; name: string; modelIds?: string[] }>>([])
+  let curationModels = $state<CurationModelItem[]>([])
   let fetchedConnections = $state<ConnectionItem[]>([])
+
+  interface ModelTestResult {
+    ok: boolean
+    latencyMs?: number
+    response?: string
+    error?: string
+    testing?: boolean
+  }
+  let modelTestResults = $state<Record<string, ModelTestResult>>({})
+  let isTestingModels = $state(false)
+  let copiedTestKey = $state<string | null>(null)
+
+  async function copyTestOutput(e: MouseEvent, key: string, text: string) {
+    e.stopPropagation()
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      copiedTestKey = key
+      notifications.success('Copied to clipboard')
+      setTimeout(() => {
+        if (copiedTestKey === key) copiedTestKey = null
+      }, 1500)
+    } catch {
+      notifications.error('Failed to copy')
+    }
+  }
 
   const effectiveConnections = $derived(connections.length > 0 ? connections : fetchedConnections)
 
@@ -162,14 +192,160 @@
   function toggleProjectProvider(e: MouseEvent, projectId: string, providerId: string) {
     e.stopPropagation()
     const current = getSelectedProviders(projectId)
-    const next = current.includes(providerId)
+    const isSelected = current.includes(providerId)
+    const next = isSelected
       ? current.filter((p) => p !== providerId)
       : [...current, providerId]
     projectProviders = { ...projectProviders, [projectId]: next }
+    if (!isSelected) {
+      activeModelProviderId = providerId
+    } else if (activeModelProviderId === providerId) {
+      activeModelProviderId = next.length > 0 ? next[0] : null
+    }
     try {
       localStorage.setItem(`cheaprouter_project_providers_${projectId}`, JSON.stringify(next))
     } catch {
       // storage unavailable
+    }
+  }
+
+  function getProviderModels(providerId: string): Array<{ id: string; name: string }> {
+    const pidLower = providerId.toLowerCase()
+    const byId = new Map<string, { id: string; name: string }>()
+
+    const builtin = getModelsByProviderId(providerId)
+    const builtinList = builtin.length > 0 || providerId === pidLower ? builtin : getModelsByProviderId(pidLower)
+    for (const m of builtinList) {
+      if (m?.id && !byId.has(m.id)) {
+        byId.set(m.id, { id: m.id, name: m.name || m.id })
+      }
+    }
+
+    for (const n of customNodes) {
+      if (n.id.toLowerCase() === pidLower || n.prefix.toLowerCase() === pidLower) {
+        for (const mid of n.modelIds || []) {
+          if (mid && !byId.has(mid)) {
+            byId.set(mid, { id: mid, name: mid })
+          }
+        }
+      }
+    }
+
+    for (const m of curationModels) {
+      if (m.providerId?.toLowerCase() === pidLower && m.originalModelId) {
+        const label = m.customName || m.displayName || m.originalModelId
+        byId.set(m.originalModelId, { id: m.originalModelId, name: label })
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id))
+  }
+
+  function getProjectModelsMap(projectId: string): Record<string, string[]> {
+    if (projectModelsMap[projectId]) return projectModelsMap[projectId]
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`cheaprouter_project_models_${projectId}`)
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, string[]>
+          }
+        }
+      } catch {
+        // ignore storage parse errors
+      }
+    }
+    return {}
+  }
+
+  function getSelectedModelsForProvider(projectId: string, providerId: string): string[] {
+    const map = getProjectModelsMap(projectId)
+    const key = providerId.toLowerCase()
+    if (Object.prototype.hasOwnProperty.call(map, key) && Array.isArray(map[key])) {
+      return map[key]
+    }
+    return getProviderModels(providerId).map((m) => m.id)
+  }
+
+  function saveProjectModels(projectId: string, providerId: string, modelIds: string[]) {
+    const currentMap = getProjectModelsMap(projectId)
+    const nextMap = { ...currentMap, [providerId.toLowerCase()]: modelIds }
+    projectModelsMap = { ...projectModelsMap, [projectId]: nextMap }
+    try {
+      localStorage.setItem(`cheaprouter_project_models_${projectId}`, JSON.stringify(nextMap))
+    } catch {
+      // storage unavailable
+    }
+  }
+
+  function toggleProjectModel(projectId: string, providerId: string, modelId: string) {
+    const current = getSelectedModelsForProvider(projectId, providerId)
+    const next = current.includes(modelId)
+      ? current.filter((id) => id !== modelId)
+      : [...current, modelId]
+    saveProjectModels(projectId, providerId, next)
+  }
+
+  function toggleSelectAllModels(projectId: string, providerId: string) {
+    const allIds = getProviderModels(providerId).map((m) => m.id)
+    const current = getSelectedModelsForProvider(projectId, providerId)
+    const allSelected = allIds.length > 0 && allIds.every((id) => current.includes(id))
+    saveProjectModels(projectId, providerId, allSelected ? [] : allIds)
+  }
+
+  async function testSelectedModels(projectId: string, providerId: string) {
+    if (isTestingModels) return
+    const selectedIds = getSelectedModelsForProvider(projectId, providerId)
+    if (selectedIds.length === 0) return
+    isTestingModels = true
+    const pidLower = providerId.toLowerCase()
+    const initial: Record<string, ModelTestResult> = { ...modelTestResults }
+    for (const id of selectedIds) {
+      initial[`${pidLower}/${id}`] = { ok: false, testing: true }
+    }
+    modelTestResults = initial
+
+    try {
+      const batchSize = 3
+      for (let i = 0; i < selectedIds.length; i += batchSize) {
+        if (!managingProject) break
+        const batch = selectedIds.slice(i, i + batchSize)
+        await Promise.all(
+          batch.map(async (modelId) => {
+            const key = `${pidLower}/${modelId}`
+            const started = performance.now()
+            try {
+              const res = await api.testModel(`${providerId}/${modelId}`, undefined, 'how are you')
+              const latencyMs =
+                typeof res?.latencyMs === 'number' ? res.latencyMs : Math.round(performance.now() - started)
+              modelTestResults = {
+                ...modelTestResults,
+                [key]: {
+                  ok: Boolean(res?.ok),
+                  latencyMs,
+                  response: res?.response || res?.note || undefined,
+                  error: res?.error,
+                  testing: false,
+                },
+              }
+            } catch (err) {
+              const latencyMs = Math.round(performance.now() - started)
+              modelTestResults = {
+                ...modelTestResults,
+                [key]: {
+                  ok: false,
+                  latencyMs,
+                  error: err instanceof Error ? err.message : String(err),
+                  testing: false,
+                },
+              }
+            }
+          })
+        )
+      }
+    } finally {
+      isTestingModels = false
     }
   }
 
@@ -186,9 +362,15 @@
           id: n.id,
           prefix: n.prefix || n.id,
           name: n.name || n.prefix || n.id,
+          modelIds: Array.isArray(n.modelIds) ? n.modelIds : undefined,
         }))
       }
     }).catch(() => {})
+    api.getModelCuration().then((res) => {
+      if (Array.isArray(res?.models)) {
+        curationModels = res.models
+      }
+    }).catch(() => ({ models: [], providers: [] }))
     loadProviderCatalog().then(() => {
       catalogProviders = PROVIDER_CATALOG.map((p) => ({
         id: p.id,
@@ -491,6 +673,8 @@
               onclick={(e) => {
                 e.stopPropagation()
                 managingProject = w
+                const sel = getSelectedProviders(w.id)
+                activeModelProviderId = sel.length > 0 ? sel[0] : null
               }}
               class="inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer"
             >
@@ -577,6 +761,139 @@
               </div>
             </div>
           {/each}
+
+          {#if selected.length > 0 && activeModelProviderId && selected.includes(activeModelProviderId)}
+            {@const currentProviderId = activeModelProviderId}
+            {@const providerModels = getProviderModels(currentProviderId)}
+            {@const selectedModelIds = getSelectedModelsForProvider(proj.id, currentProviderId)}
+            {@const allModelsSelected = providerModels.length > 0 && providerModels.every((m) => selectedModelIds.includes(m.id))}
+            <div class="rounded-xl border border-border-subtle bg-surface-2/60 overflow-hidden">
+              {#if selected.length > 1}
+                <div class="flex flex-wrap items-center gap-1.5 border-b border-border-subtle bg-surface-2/40 px-3 py-2">
+                  {#each selected as pid (pid)}
+                    {@const pName = allProviders.find((p) => p.id === pid)?.name || pid}
+                    {@const isActiveTab = pid === currentProviderId}
+                    <button
+                      type="button"
+                      onclick={() => (activeModelProviderId = pid)}
+                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer {isActiveTab
+                        ? 'bg-brand-500/20 text-brand-500 border border-brand-500/40'
+                        : 'bg-surface-3/60 text-text-muted hover:text-text-main border border-transparent'}"
+                    >
+                      {pName}
+                    </button>
+                  {/each}
+                </div>
+              {:else}
+                {@const pName = allProviders.find((p) => p.id === currentProviderId)?.name || currentProviderId}
+                <div class="border-b border-border-subtle bg-surface-2/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+                  {pName} Models
+                </div>
+              {/if}
+
+              <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={providerModels.length === 0}
+                    onclick={() => toggleSelectAllModels(proj.id, currentProviderId)}
+                    class="text-xs font-medium text-primary hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer"
+                  >
+                    {allModelsSelected ? 'Deselect All' : 'Select All'}
+                  </button>
+                  <span class="font-code text-[11px] text-text-muted">
+                    ({selectedModelIds.length}/{providerModels.length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isTestingModels || selectedModelIds.length === 0}
+                  onclick={() => testSelectedModels(proj.id, currentProviderId)}
+                  class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface-3 px-2.5 py-1 text-xs font-medium text-text-main hover:bg-surface-2 disabled:opacity-50 cursor-pointer transition-colors"
+                >
+                  {#if isTestingModels}
+                    <Loader2 class="w-3 h-3 animate-spin" />
+                    <span>Testing...</span>
+                  {:else}
+                    <span>Test</span>
+                  {/if}
+                </button>
+              </div>
+
+              {#if providerModels.length === 0}
+                <p class="px-3 py-4 text-center text-xs text-text-subtle">
+                  No models found for this provider.
+                </p>
+              {:else}
+                <div class="max-h-64 overflow-y-auto divide-y divide-border-subtle/50">
+                  {#each providerModels as model (model.id)}
+                    {@const isChecked = selectedModelIds.includes(model.id)}
+                    {@const testKey = `${currentProviderId.toLowerCase()}/${model.id}`}
+                    {@const testRes = modelTestResults[testKey]}
+                    {@const outputText = testRes ? (testRes.ok ? testRes.response || '' : testRes.error || 'Test failed') : ''}
+                    <div class="px-3 py-2 hover:bg-surface-3/50 transition-colors">
+                      <button
+                        type="button"
+                        onclick={() => toggleProjectModel(proj.id, currentProviderId, model.id)}
+                        class="w-full flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
+                      >
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span
+                            class="flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors {isChecked
+                              ? 'border-brand-500 bg-brand-500 text-white'
+                              : 'border-border bg-surface text-transparent'}"
+                          >
+                            <Check class="w-3 h-3" />
+                          </span>
+                          <div class="min-w-0 truncate">
+                            {#if model.name && model.name !== model.id}
+                              <span class="font-medium text-text-main">{model.name}</span>
+                              <span class="ml-1.5 font-code text-[11px] text-text-muted">{model.id}</span>
+                            {:else}
+                              <span class="font-code text-text-main">{model.id}</span>
+                            {/if}
+                          </div>
+                        </div>
+
+                        {#if testRes}
+                          {#if testRes.testing}
+                            <span class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-code text-[10px] bg-surface-3 text-text-muted">
+                              <Loader2 class="w-2.5 h-2.5 animate-spin" />
+                              <span>...</span>
+                            </span>
+                          {:else if testRes.latencyMs != null}
+                            <span
+                              class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-code text-[10px] {testRes.ok
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : 'bg-rose-500/15 text-rose-400'}"
+                            >
+                              {testRes.latencyMs}ms
+                            </span>
+                          {/if}
+                        {/if}
+                      </button>
+
+                      {#if testRes && !testRes.testing && outputText}
+                        <button
+                          type="button"
+                          onclick={(e) => copyTestOutput(e, testKey, outputText)}
+                          title="Click to copy"
+                          class="mt-1 ml-6 block max-w-[calc(100%-1.5rem)] text-left font-code text-[11px] leading-snug break-words rounded px-1.5 py-0.5 transition-colors cursor-pointer {testRes.ok
+                            ? 'text-emerald-400/90 hover:bg-emerald-500/10'
+                            : 'text-rose-400/90 hover:bg-rose-500/10'}"
+                        >
+                          {outputText}
+                          {#if copiedTestKey === testKey}
+                            <span class="ml-1.5 text-[10px] font-sans font-semibold text-text-main">(Copied)</span>
+                          {/if}
+                        </button>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </div>
 
@@ -586,6 +903,9 @@
             type="button"
             onclick={() => {
               projectProviders = { ...projectProviders, [proj.id]: [...connectedProviders] }
+              if (!activeModelProviderId || !connectedProviders.includes(activeModelProviderId)) {
+                activeModelProviderId = connectedProviders.length > 0 ? connectedProviders[0] : null
+              }
               try {
                 localStorage.setItem(`cheaprouter_project_providers_${proj.id}`, JSON.stringify(connectedProviders))
               } catch {}
@@ -599,6 +919,7 @@
             type="button"
             onclick={() => {
               projectProviders = { ...projectProviders, [proj.id]: [] }
+              activeModelProviderId = null
               try {
                 localStorage.setItem(`cheaprouter_project_providers_${proj.id}`, JSON.stringify([]))
               } catch {}

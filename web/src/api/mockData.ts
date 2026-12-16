@@ -2845,11 +2845,45 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
   // API Keys & Plans & Vault & Guardrails
   if (pathname === '/api/keys') {
     if (upperMethod === 'GET') return DEMO_API_KEYS
+    if (upperMethod === 'POST') {
+      const randPart = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+      const id = `cr-${randPart}`
+      const rawKey = typeof parsedBody.key === 'string' && parsedBody.key.trim() ? parsedBody.key.trim() : `cr-${randPart}`
+      const suffix = rawKey.slice(-4)
+      const created: APIKey = {
+        id,
+        key: rawKey,
+        keyDisplay: `cr-••••••••••••${suffix}`,
+        name: typeof parsedBody.name === 'string' && parsedBody.name.trim() ? parsedBody.name.trim() : 'API Key',
+        userId: typeof parsedBody.userId === 'string' ? parsedBody.userId : undefined,
+        machineId: typeof parsedBody.machineId === 'string' ? parsedBody.machineId : undefined,
+        isActive: 1,
+        rateLimitRpm: 60,
+        rateLimitTpm: 100000,
+        rateLimitConcurrency: 8,
+        tokenQuota: typeof parsedBody.tokenQuota === 'number' ? parsedBody.tokenQuota : 0,
+        usedTokens: 0,
+        usedCount: 0,
+        createdAt: new Date().toISOString(),
+      }
+      DEMO_API_KEYS.unshift(created)
+      return { success: true, id, key: rawKey }
+    }
     return { success: true, id: `key-demo-${Date.now()}`, key: 'demo-generated-key' }
   }
   if (pathname.startsWith('/api/keys/')) {
     const keyId = decodeURIComponent(pathname.split('/')[3])
-    if (pathname.endsWith('/toggle')) return { success: true, status: 'ok', id: keyId, isActive: true }
+    if (upperMethod === 'DELETE') {
+      const idx = DEMO_API_KEYS.findIndex((k) => k.id === keyId)
+      if (idx >= 0) DEMO_API_KEYS.splice(idx, 1)
+      return { success: true, status: 'ok', id: keyId }
+    }
+    if (pathname.endsWith('/toggle')) {
+      const target = DEMO_API_KEYS.find((k) => k.id === keyId)
+      const nextActive = target && target.isActive === 1 ? 0 : 1
+      if (target) target.isActive = nextActive
+      return { success: true, status: 'ok', id: keyId, isActive: nextActive === 1 }
+    }
     if (pathname.endsWith('/rotate')) return { status: 'ok', id: keyId, key: 'demo-rotated-key' }
     if (pathname.endsWith('/reset-quota')) return { status: 'ok', id: keyId, usedTokens: 0, tokenQuota: 5000000, quotaResetId: 2 }
     if (pathname.endsWith('/models')) return { id: keyId, models: (parsedBody.models as string[]) || [] }

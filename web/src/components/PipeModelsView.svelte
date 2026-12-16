@@ -73,6 +73,7 @@
       const pid = scope.selectedWebsiteId
       let allowedCombos: Set<string> | null = null
       let allowedProviders: Set<string> | null = null
+      let projectModelsMap: Map<string, Set<string>> | null = null
       const nodeAliasMap = new Map<string, string>()
       if (pid && pid !== 'all' && typeof localStorage !== 'undefined') {
         try {
@@ -108,6 +109,25 @@
         } catch {
           allowedProviders = null
         }
+        try {
+          const rawModels = localStorage.getItem(`cheaprouter_project_models_${pid}`)
+          if (rawModels) {
+            const parsed = JSON.parse(rawModels)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              projectModelsMap = new Map()
+              for (const [k, v] of Object.entries(parsed)) {
+                if (Array.isArray(v)) {
+                  projectModelsMap.set(
+                    k.toLowerCase(),
+                    new Set(v.map((s) => String(s).toLowerCase()))
+                  )
+                }
+              }
+            }
+          }
+        } catch {
+          projectModelsMap = null
+        }
       }
       const rawModels = (res.models || [])
         .map((m) => {
@@ -118,17 +138,30 @@
           if (m.providerId === 'combo') {
             return !allowedCombos || allowedCombos.has(m.originalModelId)
           }
-          return !allowedProviders || allowedProviders.has(m.providerId.toLowerCase())
+          if (allowedProviders && !allowedProviders.has(m.providerId.toLowerCase())) {
+            return false
+          }
+          if (projectModelsMap) {
+            const allowedModelSet = projectModelsMap.get(m.providerId.toLowerCase())
+            if (allowedModelSet && !allowedModelSet.has(m.originalModelId.toLowerCase())) {
+              return false
+            }
+          }
+          return true
         })
       if (allowedProviders) {
         const presentProviders = new Set(rawModels.map((m) => m.providerId.toLowerCase()))
         for (const p of allowedProviders) {
-          if (!presentProviders.has(p)) {
-            const catModels = getModelsByProviderId(p) || []
+          const canonicalP = nodeAliasMap.get(p) || p
+          if (!presentProviders.has(canonicalP)) {
+            presentProviders.add(canonicalP)
+            const allowedModelSet = projectModelsMap?.get(canonicalP) ?? projectModelsMap?.get(p)
+            const catModels = getModelsByProviderId(canonicalP) || getModelsByProviderId(p) || []
             for (const cm of catModels) {
+              if (allowedModelSet && !allowedModelSet.has(cm.id.toLowerCase())) continue
               rawModels.push({
-                id: `${p}:${cm.id}`,
-                providerId: p,
+                id: `${canonicalP}:${cm.id}`,
+                providerId: canonicalP,
                 originalModelId: cm.id,
                 customName: cm.name || cm.id,
                 isActive: true,
@@ -148,9 +181,10 @@
               for (const mid of matchedNode.modelIds) {
                 const mIdStr = typeof mid === 'string' ? mid.trim() : ''
                 if (!mIdStr) continue
+                if (allowedModelSet && !allowedModelSet.has(mIdStr.toLowerCase())) continue
                 rawModels.push({
-                  id: `${p}:${mIdStr}`,
-                  providerId: p,
+                  id: `${canonicalP}:${mIdStr}`,
+                  providerId: canonicalP,
                   originalModelId: mIdStr,
                   customName: mIdStr,
                   isActive: true,
@@ -185,6 +219,11 @@
           isFree: true,
         })
       }
+      rawModels.sort(
+        (a, b) =>
+          (a.providerId || '').localeCompare(b.providerId || '') ||
+          (a.originalModelId || '').localeCompare(b.originalModelId || '')
+      )
       const nextOrigCtx: Record<string, number> = {}
       const nextCustomCtx: Record<string, string> = {}
       models = rawModels.map((m) => {
