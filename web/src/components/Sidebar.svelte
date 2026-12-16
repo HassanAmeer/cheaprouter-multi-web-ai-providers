@@ -96,6 +96,8 @@
       // An unreadable value is the same as none: every group starts open.
     }
   })
+  let settingsGroupOpen = $state(false)
+
   function toggleAccordion(id: string) {
     const next = new Set(openAccordions)
     if (next.has(id)) next.delete(id)
@@ -446,10 +448,22 @@
       <div class="mt-auto pt-2 space-y-0.5">
         <div class="my-1.5 border-t border-border-subtle"></div>
         {#if !iconRail}
-          <p class="px-3 pt-1 pb-1 text-[11px] font-semibold text-text-muted/60 uppercase tracking-wider">
-            Settings
-          </p>
+          <button
+            type="button"
+            onclick={() => (settingsGroupOpen = !settingsGroupOpen)}
+            aria-expanded={settingsGroupOpen}
+            class="w-full flex items-center justify-between px-3 pt-1.5 pb-1 text-text-muted/60 hover:text-text-main transition-colors cursor-pointer"
+          >
+            <span class="text-[11px] font-semibold uppercase tracking-wider">Settings</span>
+            <span
+              class="material-symbols-outlined text-[14px] transition-transform duration-200 {settingsGroupOpen
+                ? ''
+                : '-rotate-90'}"
+            >expand_more</span>
+          </button>
         {/if}
+
+        {#if settingsGroupOpen || iconRail}
 
         <!-- Proxy Pools tab -->
         <a
@@ -471,6 +485,29 @@
           </span>
           {#if !iconRail}
             <span class="text-[13px] flex-1">Proxy Pools</span>
+          {/if}
+        </a>
+
+        <!-- Database tab -->
+        <a
+          href={TAB_ROUTES.database}
+          onclick={(e) => handleNav('database', e)}
+          title={iconRail ? 'Database' : undefined}
+          class="w-full flex items-center {iconRail
+            ? 'justify-center'
+            : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'database'
+            ? 'bg-primary/10 text-primary font-medium'
+            : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+        >
+          <span
+            class="material-symbols-outlined text-[18px] {activeTab === 'database'
+              ? 'fill-1'
+              : 'group-hover:text-primary transition-colors'}"
+          >
+            database
+          </span>
+          {#if !iconRail}
+            <span class="text-[13px] flex-1">Database</span>
           {/if}
         </a>
 
@@ -519,6 +556,7 @@
             <span class="text-[13px] flex-1">Appearance</span>
           {/if}
         </a>
+        {/if}
       </div>
     {/if}
   </nav>

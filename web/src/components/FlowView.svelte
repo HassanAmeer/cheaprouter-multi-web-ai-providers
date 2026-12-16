@@ -104,22 +104,28 @@
       icon: 'web',
       badge: 'Required',
       summary:
-        'It is necessary to create a project because providers are divided and distributed by project across multiple websites or apps.',
+        'Create a project, assign its providers and AI models in the two Manage tabs, and scope every downstream feature to those selections.',
       details: [
         {
           label: 'Add or Delete Projects',
           tag: 'Required',
           text: 'Open Projects and click + Add Project to add a website link (required) and title (optional), or delete projects anytime.',
-          info: 'Projects let you distribute or resell API access across multiple websites through separate API links. Each website gets only the providers you assign to it.',
+          info: 'Projects let you distribute or resell API access across multiple websites through separate API links. Each website gets only the providers and AI models you assign to it.',
         },
         {
-          label: 'Select Providers (Manage Button)',
+          label: 'Tab 1: Select Providers (Manage Sheet)',
           tag: 'Required',
-          text: 'Click Manage on a project card to open the right-side sheet and pick from your connected providers. Only the providers you select here will work for that project’s API — no other providers will be used.',
+          text: 'Click Manage on a project card to open the right-side sheet. In the Providers tab, select which connected providers are assigned to this project.',
+        },
+        {
+          label: 'Tab 2: Select AI Models (Manage Sheet)',
+          tag: 'Required',
+          text: 'Switch to the AI Models tab inside the Manage sheet to choose which specific AI models from those selected providers are enabled for this project.',
+          info: 'Only the providers and AI models selected across these two tabs will flow forward: only those models can be piped in Pipe Models, combined in Combos, used by Users via the project API, and counted in Project Usage & Limits.',
         },
         {
           label: 'Open Project Workspace',
-          text: 'Click the project card (or its website link) to open that project — this unlocks the project tabs in the sidebar for routing, models, limits, keys, and usage.',
+          text: 'Click the project card (or its website link) to open that project — this unlocks the project-scoped tabs in the sidebar for Pipe Models, Combos, Limits Bank, Users & API Keys, and Usage.',
         },
       ],
       tab: 'projects',

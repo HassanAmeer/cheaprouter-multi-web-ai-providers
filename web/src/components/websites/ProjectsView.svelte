@@ -92,6 +92,7 @@
   let projectProviders = $state<Record<string, string[]>>({})
   let projectModelsMap = $state<Record<string, Record<string, string[]>>>({})
   let managingProject = $state<ResellerUser | null>(null)
+  let manageSheetTab = $state<'providers' | 'models'>('providers')
   let activeModelProviderId = $state<string | null>(null)
   let catalogProviders = $state<Array<{ id: string; name: string; category: string; ready?: boolean }>>([])
   let customNodes = $state<Array<{ id: string; prefix: string; name: string; modelIds?: string[] }>>([])
@@ -673,6 +674,7 @@
               onclick={(e) => {
                 e.stopPropagation()
                 managingProject = w
+                manageSheetTab = 'providers'
                 const sel = getSelectedProviders(w.id)
                 activeModelProviderId = sel.length > 0 ? sel[0] : null
               }}
@@ -702,196 +704,234 @@
     tabindex="-1"
   >
     <div class="relative z-10 flex h-full w-[90vw] sm:w-[40%] sm:min-w-[380px] flex-col border-l border-border-subtle bg-surface shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]">
-      <div class="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-4">
-        <div>
-          <h2 class="text-base font-bold text-text-main">Manage Providers — {proj.name}</h2>
-          <p class="text-xs text-text-muted">
+      <div class="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-2.5">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <h2 class="text-sm font-bold text-text-main truncate">Manage Providers — {proj.name}</h2>
+          <span class="shrink-0 rounded-full bg-surface-2 border border-border-subtle px-2 py-0.5 text-[11px] text-text-muted">
             Selected: <span class="font-code font-semibold text-text-main">{selected.length}</span>
-          </p>
+          </span>
         </div>
         <button
           type="button"
           onclick={() => (managingProject = null)}
-          class="rounded-lg p-1.5 text-text-muted hover:bg-surface-2 hover:text-text-main cursor-pointer"
+          class="rounded-lg p-1 text-text-muted hover:bg-surface-2 hover:text-text-main cursor-pointer"
           aria-label="Close"
         >
           <X class="w-4 h-4" />
         </button>
       </div>
 
-      <div class="flex-1 overflow-y-auto p-5 space-y-5">
-        {#if connectedProviders.length === 0}
-          <p class="rounded-xl border border-dashed border-border p-4 text-center text-xs text-text-subtle">
-            No connected providers found.
-          </p>
-        {:else}
-          {#each groupedProviders as [category, items] (category)}
-            <div class="space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="text-[11px] font-semibold uppercase tracking-wide text-text-subtle">{category}</span>
-                <span class="font-code text-[10px] text-text-muted">
-                  {items.filter((i) => selected.includes(i.id)).length}
-                </span>
-              </div>
-              <div class="flex flex-wrap gap-2">
-                {#each items as item (item.id)}
-                  {@const active = selected.includes(item.id)}
-                  <button
-                    type="button"
-                    onclick={(e) => toggleProjectProvider(e, proj.id, item.id)}
-                    class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {active
-                      ? 'border-brand-500 bg-brand-500/15 text-brand-500'
-                      : 'border-border bg-surface-2 text-text-muted hover:border-border-subtle hover:text-text-main'}"
-                  >
-                    <span class="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-surface-3 text-[9px] font-bold uppercase text-text-muted overflow-hidden">
-                      <span>{item.name.slice(0, 2)}</span>
-                      <img
-                        src={getIconPath(item.id)}
-                        alt=""
-                        class="absolute inset-0 h-full w-full object-contain bg-surface-2"
-                        onerror={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
-                      />
-                    </span>
-                    <span>{item.name}</span>
-                    {#if active}
-                      <Check class="w-3.5 h-3.5 shrink-0" />
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/each}
+      <div class="grid grid-cols-[1fr_1px_1fr] border-b border-border-subtle">
+        <button
+          type="button"
+          onclick={() => (manageSheetTab = 'providers')}
+          class="flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer {manageSheetTab === 'providers'
+            ? 'border-b-brand-500 text-text-main'
+            : 'border-b-transparent text-text-muted hover:text-text-main'}"
+        >
+          <span class="text-[10px] font-medium text-text-subtle">Step 1</span>
+          <span>Providers</span>
+          <span class="font-code text-[10px] text-text-muted">({selected.length})</span>
+        </button>
+        <div class="bg-border-subtle"></div>
+        <button
+          type="button"
+          onclick={() => {
+            manageSheetTab = 'models'
+            if ((!activeModelProviderId || !selected.includes(activeModelProviderId)) && selected.length > 0) {
+              activeModelProviderId = selected[0]
+            }
+          }}
+          class="flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer {manageSheetTab === 'models'
+            ? 'border-b-brand-500 text-text-main'
+            : 'border-b-transparent text-text-muted hover:text-text-main'}"
+        >
+          <span class="text-[10px] font-medium text-text-subtle">Step 2</span>
+          <span>AI Models</span>
+        </button>
+      </div>
 
-          {#if selected.length > 0 && activeModelProviderId && selected.includes(activeModelProviderId)}
-            {@const currentProviderId = activeModelProviderId}
-            {@const providerModels = getProviderModels(currentProviderId)}
-            {@const selectedModelIds = getSelectedModelsForProvider(proj.id, currentProviderId)}
-            {@const allModelsSelected = providerModels.length > 0 && providerModels.every((m) => selectedModelIds.includes(m.id))}
-            <div class="rounded-xl border border-border-subtle bg-surface-2/60 overflow-hidden">
-              {#if selected.length > 1}
-                <div class="flex flex-wrap items-center gap-1.5 border-b border-border-subtle bg-surface-2/40 px-3 py-2">
-                  {#each selected as pid (pid)}
-                    {@const pName = allProviders.find((p) => p.id === pid)?.name || pid}
-                    {@const isActiveTab = pid === currentProviderId}
+      <div class="flex-1 overflow-y-auto p-5 space-y-5">
+        {#if manageSheetTab === 'providers'}
+          {#if connectedProviders.length === 0}
+            <p class="rounded-xl border border-dashed border-border p-4 text-center text-xs text-text-subtle">
+              No connected providers found.
+            </p>
+          {:else}
+            {#each groupedProviders as [category, items] (category)}
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-[11px] font-semibold uppercase tracking-wide text-text-subtle">{category}</span>
+                  <span class="font-code text-[10px] text-text-muted">
+                    {items.filter((i) => selected.includes(i.id)).length}
+                  </span>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                  {#each items as item (item.id)}
+                    {@const active = selected.includes(item.id)}
                     <button
                       type="button"
-                      onclick={() => (activeModelProviderId = pid)}
-                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer {isActiveTab
-                        ? 'bg-brand-500/20 text-brand-500 border border-brand-500/40'
-                        : 'bg-surface-3/60 text-text-muted hover:text-text-main border border-transparent'}"
+                      onclick={(e) => toggleProjectProvider(e, proj.id, item.id)}
+                      class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {active
+                        ? 'border-brand-500 bg-brand-500/15 text-brand-500'
+                        : 'border-border bg-surface-2 text-text-muted hover:border-border-subtle hover:text-text-main'}"
                     >
-                      {pName}
+                      <span class="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-surface-3 text-[9px] font-bold uppercase text-text-muted overflow-hidden">
+                        <span>{item.name.slice(0, 2)}</span>
+                        <img
+                          src={getIconPath(item.id)}
+                          alt=""
+                          class="absolute inset-0 h-full w-full object-contain bg-surface-2"
+                          onerror={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
+                        />
+                      </span>
+                      <span>{item.name}</span>
+                      {#if active}
+                        <Check class="w-3.5 h-3.5 shrink-0" />
+                      {/if}
                     </button>
                   {/each}
                 </div>
-              {:else}
-                {@const pName = allProviders.find((p) => p.id === currentProviderId)?.name || currentProviderId}
-                <div class="border-b border-border-subtle bg-surface-2/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
-                  {pName} Models
-                </div>
-              {/if}
-
-              <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
-                <div class="flex items-center gap-2">
+              </div>
+            {/each}
+          {/if}
+        {:else}
+          {#if selected.length === 0}
+            <div class="rounded-xl border border-dashed border-border p-6 text-center space-y-2">
+              <p class="text-xs text-text-subtle">Select at least one provider first to configure AI models.</p>
+              <button
+                type="button"
+                onclick={() => (manageSheetTab = 'providers')}
+                class="text-xs font-semibold text-primary hover:underline cursor-pointer"
+              >
+                Go to Providers
+              </button>
+            </div>
+          {:else}
+            {@const currentProviderId = (activeModelProviderId && selected.includes(activeModelProviderId)) ? activeModelProviderId : selected[0]}
+            {@const providerModels = getProviderModels(currentProviderId)}
+            {@const selectedModelIds = getSelectedModelsForProvider(proj.id, currentProviderId)}
+            {@const allModelsSelected = providerModels.length > 0 && providerModels.every((m) => selectedModelIds.includes(m.id))}
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#each selected as pid (pid)}
+                  {@const pName = allProviders.find((p) => p.id === pid)?.name || pid}
+                  {@const isActiveTab = pid === currentProviderId}
                   <button
                     type="button"
-                    disabled={providerModels.length === 0}
-                    onclick={() => toggleSelectAllModels(proj.id, currentProviderId)}
-                    class="text-xs font-medium text-primary hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer"
+                    onclick={() => (activeModelProviderId = pid)}
+                    class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {isActiveTab
+                      ? 'bg-brand-500/15 text-brand-500 border border-brand-500'
+                      : 'bg-surface-2 text-text-muted hover:text-text-main border border-border'}"
                   >
-                    {allModelsSelected ? 'Deselect All' : 'Select All'}
+                    <span>{pName}</span>
                   </button>
-                  <span class="font-code text-[11px] text-text-muted">
-                    ({selectedModelIds.length}/{providerModels.length})
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={isTestingModels || selectedModelIds.length === 0}
-                  onclick={() => testSelectedModels(proj.id, currentProviderId)}
-                  class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface-3 px-2.5 py-1 text-xs font-medium text-text-main hover:bg-surface-2 disabled:opacity-50 cursor-pointer transition-colors"
-                >
-                  {#if isTestingModels}
-                    <Loader2 class="w-3 h-3 animate-spin" />
-                    <span>Testing...</span>
-                  {:else}
-                    <span>Test</span>
-                  {/if}
-                </button>
+                {/each}
               </div>
 
-              {#if providerModels.length === 0}
-                <p class="px-3 py-4 text-center text-xs text-text-subtle">
-                  No models found for this provider.
-                </p>
-              {:else}
-                <div class="max-h-64 overflow-y-auto divide-y divide-border-subtle/50">
-                  {#each providerModels as model (model.id)}
-                    {@const isChecked = selectedModelIds.includes(model.id)}
-                    {@const testKey = `${currentProviderId.toLowerCase()}/${model.id}`}
-                    {@const testRes = modelTestResults[testKey]}
-                    {@const outputText = testRes ? (testRes.ok ? testRes.response || '' : testRes.error || 'Test failed') : ''}
-                    <div class="px-3 py-2 hover:bg-surface-3/50 transition-colors">
-                      <button
-                        type="button"
-                        onclick={() => toggleProjectModel(proj.id, currentProviderId, model.id)}
-                        class="w-full flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
-                      >
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span
-                            class="flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors {isChecked
-                              ? 'border-brand-500 bg-brand-500 text-white'
-                              : 'border-border bg-surface text-transparent'}"
-                          >
-                            <Check class="w-3 h-3" />
-                          </span>
-                          <div class="min-w-0 truncate">
-                            {#if model.name && model.name !== model.id}
-                              <span class="font-medium text-text-main">{model.name}</span>
-                              <span class="ml-1.5 font-code text-[11px] text-text-muted">{model.id}</span>
-                            {:else}
-                              <span class="font-code text-text-main">{model.id}</span>
-                            {/if}
-                          </div>
-                        </div>
+              <div class="rounded-xl border border-border-subtle bg-surface-2/60 overflow-hidden">
+                <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={providerModels.length === 0}
+                      onclick={() => toggleSelectAllModels(proj.id, currentProviderId)}
+                      class="text-xs font-medium text-primary hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer"
+                    >
+                      {allModelsSelected ? 'Deselect All' : 'Select All'}
+                    </button>
+                    <span class="font-code text-[11px] text-text-muted">
+                      ({selectedModelIds.length}/{providerModels.length})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isTestingModels || selectedModelIds.length === 0}
+                    onclick={() => testSelectedModels(proj.id, currentProviderId)}
+                    class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface-3 px-2.5 py-1 text-xs font-medium text-text-main hover:bg-surface-2 disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    {#if isTestingModels}
+                      <Loader2 class="w-3 h-3 animate-spin" />
+                      <span>Testing...</span>
+                    {:else}
+                      <span>Test</span>
+                    {/if}
+                  </button>
+                </div>
 
-                        {#if testRes}
-                          {#if testRes.testing}
-                            <span class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-code text-[10px] bg-surface-3 text-text-muted">
-                              <Loader2 class="w-2.5 h-2.5 animate-spin" />
-                              <span>...</span>
-                            </span>
-                          {:else if testRes.latencyMs != null}
-                            <span
-                              class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-code text-[10px] {testRes.ok
-                                ? 'bg-emerald-500/15 text-emerald-400'
-                                : 'bg-rose-500/15 text-rose-400'}"
-                            >
-                              {testRes.latencyMs}ms
-                            </span>
-                          {/if}
-                        {/if}
-                      </button>
-
-                      {#if testRes && !testRes.testing && outputText}
+                {#if providerModels.length === 0}
+                  <p class="px-3 py-6 text-center text-xs text-text-subtle">
+                    No models found for this provider.
+                  </p>
+                {:else}
+                  <div class="divide-y divide-border-subtle/50">
+                    {#each providerModels as model (model.id)}
+                      {@const isChecked = selectedModelIds.includes(model.id)}
+                      {@const testKey = `${currentProviderId.toLowerCase()}/${model.id}`}
+                      {@const testRes = modelTestResults[testKey]}
+                      {@const outputText = testRes ? (testRes.ok ? testRes.response || '' : testRes.error || 'Test failed') : ''}
+                      <div class="px-3 py-2 hover:bg-surface-3/50 transition-colors">
                         <button
                           type="button"
-                          onclick={(e) => copyTestOutput(e, testKey, outputText)}
-                          title="Click to copy"
-                          class="mt-1 ml-6 block max-w-[calc(100%-1.5rem)] text-left font-code text-[11px] leading-snug break-words rounded px-1.5 py-0.5 transition-colors cursor-pointer {testRes.ok
-                            ? 'text-emerald-400/90 hover:bg-emerald-500/10'
-                            : 'text-rose-400/90 hover:bg-rose-500/10'}"
+                          onclick={() => toggleProjectModel(proj.id, currentProviderId, model.id)}
+                          class="w-full flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
                         >
-                          {outputText}
-                          {#if copiedTestKey === testKey}
-                            <span class="ml-1.5 text-[10px] font-sans font-semibold text-text-main">(Copied)</span>
+                          <div class="flex items-center gap-2 min-w-0">
+                            <span
+                              class="flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors {isChecked
+                                ? 'border-brand-500 bg-brand-500 text-white'
+                                : 'border-border bg-surface text-transparent'}"
+                            >
+                              <Check class="w-3 h-3" />
+                            </span>
+                            <div class="min-w-0 truncate">
+                              {#if model.name && model.name !== model.id}
+                                <span class="font-medium text-text-main">{model.name}</span>
+                                <span class="ml-1.5 font-code text-[11px] text-text-muted">{model.id}</span>
+                              {:else}
+                                <span class="font-code text-text-main">{model.id}</span>
+                              {/if}
+                            </div>
+                          </div>
+
+                          {#if testRes}
+                            {#if testRes.testing}
+                              <span class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-code text-[10px] bg-surface-3 text-text-muted">
+                                <Loader2 class="w-2.5 h-2.5 animate-spin" />
+                                <span>...</span>
+                              </span>
+                            {:else if testRes.latencyMs != null}
+                              <span
+                                class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-code text-[10px] {testRes.ok
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'}"
+                              >
+                                {testRes.latencyMs}ms
+                              </span>
+                            {/if}
                           {/if}
                         </button>
-                      {/if}
-                    </div>
-                  {/each}
-                </div>
-              {/if}
+
+                        {#if testRes && !testRes.testing && outputText}
+                          <button
+                            type="button"
+                            onclick={(e) => copyTestOutput(e, testKey, outputText)}
+                            title="Click to copy"
+                            class="mt-1 ml-6 block max-w-[calc(100%-1.5rem)] text-left font-code text-[11px] leading-snug break-words rounded px-1.5 py-0.5 transition-colors cursor-pointer {testRes.ok
+                              ? 'text-emerald-400/90 hover:bg-emerald-500/10'
+                              : 'text-rose-400/90 hover:bg-rose-500/10'}"
+                          >
+                            {outputText}
+                            {#if copiedTestKey === testKey}
+                              <span class="ml-1.5 text-[10px] font-sans font-semibold text-text-main">(Copied)</span>
+                            {/if}
+                          </button>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             </div>
           {/if}
         {/if}

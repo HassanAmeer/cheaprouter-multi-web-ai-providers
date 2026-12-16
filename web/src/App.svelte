@@ -31,6 +31,7 @@
   import MediaKindView from './components/media/MediaKindView.svelte'
   import MediaProviderDetail from './components/media/MediaProviderDetail.svelte'
   import ProxyPoolsView from './components/ProxyPoolsView.svelte'
+  import DatabaseView from './components/DatabaseView.svelte'
   import ProfileSettingsView from './components/ProfileSettingsView.svelte'
   import MediaWebView from './components/media/MediaWebView.svelte'
   import SettingsView from './components/SettingsView.svelte'
@@ -303,6 +304,7 @@
       'connections',
       'combos',
       'proxy-pools',
+    'database',
       'media-embedding',
       'media-image',
       'media-tts',
@@ -345,6 +347,7 @@
     'flow',
     'connections',
     'proxy-pools',
+    'database',
     'media-providers',
     'media-embedding',
     'media-image',
@@ -474,6 +477,7 @@
     'media-systemone': { title: 'System One', description: 'Structured state evaluation models' },
     'media-web': { title: 'Web Fetch & Search', description: 'Configure web search and scrape tools' },
     'proxy-pools': { title: 'Proxy Pools', description: 'Manage your proxy pool configurations' },
+    database: { title: 'Database', description: 'SQLite + WAL backup, import, seed, and format' },
     'console-log': { title: 'Console Log', description: 'Live server console output' },
     terminal: { title: 'Console Log', description: 'Live server console output' },
     settings: { title: 'Settings', description: 'Manage your preferences and configuration' },
@@ -844,6 +848,8 @@
               {/if}
             {:else if activeTab === 'proxy-pools'}
               <ProxyPoolsView />
+            {:else if activeTab === 'database'}
+              <DatabaseView />
             {:else if activeTab === 'console-log' || activeTab === 'terminal'}
               <TerminalView />
             {:else if activeTab === 'settings'}
