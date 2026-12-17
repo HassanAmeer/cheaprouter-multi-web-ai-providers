@@ -21,7 +21,7 @@
   let sheetError = $state<string | null>(null)
   let providerNodes = $state<ProviderNode[]>([])
   let attachProviderId = $state('')
-  let attachProviderType = $state<'openai' | 'anthropic' | 'gemini' | 'audio' | 'custom'>('openai')
+  let attachProviderType = $state<'openai' | 'anthropic' | 'gemini'>('openai')
   let providerTypeMenuOpen = $state(false)
   let providerTypeMenuEl = $state<HTMLDivElement | undefined>(undefined)
   let attachBaseUrl = $state('')
@@ -29,13 +29,12 @@
   let attachKeyName = $state('')
   let attachApiKey = $state('')
   let showAttachApiKey = $state(false)
+  let attachCustomHeaders = $state('')
 
-  const PROVIDER_TYPE_OPTIONS: Array<{ value: 'openai' | 'anthropic' | 'gemini' | 'audio' | 'custom'; label: string; placeholder: string }> = [
+  const PROVIDER_TYPE_OPTIONS: Array<{ value: 'openai' | 'anthropic' | 'gemini'; label: string; placeholder: string }> = [
     { value: 'openai', label: 'OpenAI Compatible', placeholder: '/chat/completions' },
     { value: 'anthropic', label: 'Anthropic', placeholder: '/messages' },
     { value: 'gemini', label: 'Gemini', placeholder: '/models/{model}:generateContent' },
-    { value: 'audio', label: 'Audio / Speech', placeholder: '/audio/transcriptions' },
-    { value: 'custom', label: 'Custom', placeholder: '/v1/completions' },
   ]
 
   function formatUpdatedAt(iso?: string): string {
@@ -62,6 +61,7 @@
     attachKeyName = ''
     attachApiKey = ''
     attachBaseUrl = ''
+    attachCustomHeaders = ''
     attachProviderType = 'openai'
     attachEndpointUrl = '/chat/completions'
     providerTypeMenuOpen = false
@@ -127,11 +127,42 @@
     }
   }
 
+  function handleAddHeaderPreset() {
+    let current: Record<string, string> = {}
+    if (attachCustomHeaders.trim()) {
+      try {
+        const parsed = JSON.parse(attachCustomHeaders)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          current = { ...(parsed as Record<string, string>) }
+        }
+      } catch {
+        // reset to empty object if malformed
+      }
+    }
+    const idx = Object.keys(current).length + 1
+    current[idx === 1 ? 'X-Api-Key' : `X-Custom-Header-${idx}`] = idx === 1 ? 'your-api-key' : 'value'
+    attachCustomHeaders = JSON.stringify(current, null, 2)
+  }
+
   async function handleAttachCustomProvider(event: SubmitEvent) {
     event.preventDefault()
-    if (!user || !attachApiKey.trim() || attaching) return
+    if (!user || !attachBaseUrl.trim() || attaching) return
     const providerId = attachProviderId.trim() || attachBaseUrl.trim()
     if (!providerId) return
+    let parsedHeaders: Record<string, string> | undefined
+    if (attachCustomHeaders.trim()) {
+      try {
+        const obj = JSON.parse(attachCustomHeaders.trim())
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+          sheetError = 'Custom HTTP Headers must be a valid JSON object'
+          return
+        }
+        parsedHeaders = obj as Record<string, string>
+      } catch {
+        sheetError = 'Custom HTTP Headers must be valid JSON'
+        return
+      }
+    }
     attaching = true
     sheetError = null
     try {
@@ -142,10 +173,12 @@
         providerType: attachProviderType,
         baseUrl: attachBaseUrl.trim(),
         endpointUrl: attachEndpointUrl.trim(),
+        ...(parsedHeaders ? { customHeaders: parsedHeaders } : {}),
       })
       attachKeyName = ''
       attachApiKey = ''
       attachBaseUrl = ''
+      attachCustomHeaders = ''
       attachEndpointUrl = PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'
       const res = await api.getUserCustomProviders(user.id)
       sheetKeys = res.keys || []
@@ -221,6 +254,133 @@
           </div>
         {/if}
 
+        {#if customProvidersAllowed}
+          <form class="space-y-3 rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
+            <div>
+              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-provider-type">Provider Format Type *</label>
+              <div class="relative" bind:this={providerTypeMenuEl}>
+                <button
+                  id="cp-provider-type"
+                  type="button"
+                  onclick={() => (providerTypeMenuOpen = !providerTypeMenuOpen)}
+                  aria-expanded={providerTypeMenuOpen}
+                  class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500 outline-none cursor-pointer transition-colors"
+                >
+                  <span>{PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.label || 'OpenAI Compatible'}</span>
+                  <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {providerTypeMenuOpen ? 'rotate-180' : ''}" />
+                </button>
+                {#if providerTypeMenuOpen}
+                  <div class="absolute left-0 right-0 top-full z-30 mt-1 rounded-[10px] border border-border bg-surface p-1 shadow-xl">
+                    {#each PROVIDER_TYPE_OPTIONS as opt (opt.value)}
+                      <button
+                        type="button"
+                        onclick={() => {
+                          attachProviderType = opt.value
+                          attachEndpointUrl = opt.placeholder
+                          providerTypeMenuOpen = false
+                        }}
+                        class="flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {attachProviderType === opt.value
+                          ? 'bg-brand-500/15 text-brand-500 font-medium'
+                          : 'text-text-main hover:bg-surface-2'}"
+                      >
+                        <span>{opt.label}</span>
+                        {#if attachProviderType === opt.value}
+                          <Check class="h-3.5 w-3.5 shrink-0" />
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            </div>
+            <div>
+              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-base-url">Base URL</label>
+              <input
+                id="cp-base-url"
+                type="url"
+                bind:value={attachBaseUrl}
+                placeholder="https://generativelanguage.googleapis.com/v1beta"
+                required
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-endpoint-url">Endpoint URL / Path</label>
+              <input
+                id="cp-endpoint-url"
+                type="text"
+                bind:value={attachEndpointUrl}
+                placeholder={PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'}
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-api-key">API Key (Optional)</label>
+              <div class="relative">
+                <input
+                  id="cp-api-key"
+                  type={showAttachApiKey ? 'text' : 'password'}
+                  bind:value={attachApiKey}
+                  placeholder="sk-..."
+                  class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+                />
+                <button
+                  type="button"
+                  onclick={() => (showAttachApiKey = !showAttachApiKey)}
+                  aria-label={showAttachApiKey ? 'Hide API key' : 'Show API key'}
+                  class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main cursor-pointer"
+                >
+                  {#if showAttachApiKey}
+                    <EyeOff class="h-3.5 w-3.5" />
+                  {:else}
+                    <Eye class="h-3.5 w-3.5" />
+                  {/if}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label class="mb-0.5 block text-[11px] font-semibold text-text-main" for="cp-custom-headers">Custom HTTP Headers (Optional)</label>
+              <p class="mb-1.5 text-[11px] text-text-muted">
+                Enter headers as a JSON object (e.g. &#123;"X-Api-Key": "your-api-key"&#125;)
+              </p>
+              <textarea
+                id="cp-custom-headers"
+                rows={4}
+                bind:value={attachCustomHeaders}
+                placeholder={'{\n  "X-Api-Key": "your-api-key",\n  "X-Custom-Header": "value"\n}'}
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle/70 outline-none focus:border-brand-500"
+              ></textarea>
+              <button
+                type="button"
+                onclick={handleAddHeaderPreset}
+                class="mt-1.5 text-xs font-semibold text-text-muted hover:text-text-main cursor-pointer"
+              >
+                Add Header
+              </button>
+            </div>
+            <button
+              type="submit"
+              disabled={attaching || !attachBaseUrl.trim()}
+              class="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] bg-brand-500 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
+            >
+              <Plus class="h-3.5 w-3.5" />
+              {attaching ? 'Attaching...' : 'Attach Key'}
+            </button>
+          </form>
+        {:else}
+          <div class="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center justify-between gap-3">
+            <span>Custom providers are disallowed for users.</span>
+            <button
+              type="button"
+              onclick={toggleGlobalCustomProviders}
+              class="rounded-[8px] bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer shrink-0"
+            >
+              Allow Now
+            </button>
+          </div>
+        {/if}
+
         <div class="space-y-2.5">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attached Keys</h3>
@@ -289,114 +449,6 @@
             </div>
           {/if}
         </div>
-
-        {#if customProvidersAllowed}
-          <form class="space-y-3 rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
-            <div>
-              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-provider-type">Provider Type</label>
-              <div class="relative" bind:this={providerTypeMenuEl}>
-                <button
-                  id="cp-provider-type"
-                  type="button"
-                  onclick={() => (providerTypeMenuOpen = !providerTypeMenuOpen)}
-                  aria-expanded={providerTypeMenuOpen}
-                  class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500 outline-none cursor-pointer transition-colors"
-                >
-                  <span>{PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.label || 'OpenAI Compatible'}</span>
-                  <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {providerTypeMenuOpen ? 'rotate-180' : ''}" />
-                </button>
-                {#if providerTypeMenuOpen}
-                  <div class="absolute left-0 right-0 top-full z-30 mt-1 rounded-[10px] border border-border bg-surface p-1 shadow-xl">
-                    {#each PROVIDER_TYPE_OPTIONS as opt (opt.value)}
-                      <button
-                        type="button"
-                        onclick={() => {
-                          attachProviderType = opt.value
-                          attachEndpointUrl = opt.placeholder
-                          providerTypeMenuOpen = false
-                        }}
-                        class="flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {attachProviderType === opt.value
-                          ? 'bg-brand-500/15 text-brand-500 font-medium'
-                          : 'text-text-main hover:bg-surface-2'}"
-                      >
-                        <span>{opt.label}</span>
-                        {#if attachProviderType === opt.value}
-                          <Check class="h-3.5 w-3.5 shrink-0" />
-                        {/if}
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            </div>
-            <div>
-              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-base-url">Base URL</label>
-              <input
-                id="cp-base-url"
-                type="url"
-                bind:value={attachBaseUrl}
-                placeholder="https://generativelanguage.googleapis.com/v1beta"
-                required
-                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
-              />
-            </div>
-            <div>
-              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-endpoint-url">Endpoint URL / Path</label>
-              <input
-                id="cp-endpoint-url"
-                type="text"
-                bind:value={attachEndpointUrl}
-                placeholder={PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'}
-                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
-              />
-            </div>
-            <div>
-              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-api-key">API Key</label>
-              <div class="relative">
-                <input
-                  id="cp-api-key"
-                  type={showAttachApiKey ? 'text' : 'password'}
-                  bind:value={attachApiKey}
-                  placeholder="sk-..."
-                  required
-                  class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
-                />
-                <button
-                  type="button"
-                  onclick={() => (showAttachApiKey = !showAttachApiKey)}
-                  aria-label={showAttachApiKey ? 'Hide API key' : 'Show API key'}
-                  class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main cursor-pointer"
-                >
-                  {#if showAttachApiKey}
-                    <EyeOff class="h-3.5 w-3.5" />
-                  {:else}
-                    <Eye class="h-3.5 w-3.5" />
-                  {/if}
-                </button>
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={attaching || !attachBaseUrl.trim() || !attachApiKey.trim()}
-              class="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] bg-brand-500 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
-            >
-              <Plus class="h-3.5 w-3.5" />
-              {attaching ? 'Attaching...' : 'Attach Key'}
-            </button>
-          </form>
-        {:else}
-          <div class="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center justify-between gap-3">
-            <span>Custom providers are disallowed for users.</span>
-            <button
-              type="button"
-              onclick={toggleGlobalCustomProviders}
-              class="rounded-[8px] bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer shrink-0"
-            >
-              Allow Now
-            </button>
-          </div>
-        {/if}
       </div>
     </aside>
   </div>

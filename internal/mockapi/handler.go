@@ -201,14 +201,32 @@ func Handler() http.Handler {
 		case strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/models"):
 			connID := extractSegment(path, "/api/providers/", "/models")
 			if baseURL, apiKey, ok := store.resolveUpstreamForConnection(connID); ok {
-				valid, _, _, models, errMsg := callUpstreamModelsProbe(r.Context(), baseURL, apiKey)
+				valid, _, _, models, errMsg := callUpstreamModelsProbeWithMeta(r.Context(), baseURL, apiKey)
 				if !valid && errMsg != "" {
 					writeJSON(w, http.StatusBadGateway, map[string]any{"error": errMsg, "models": []any{}})
 					return
 				}
 				out := make([]map[string]any, 0, len(models))
 				for _, m := range models {
-					out = append(out, map[string]any{"id": m, "name": m})
+					entry := map[string]any{"id": m.ID, "name": m.ID}
+					if m.ContextWindow > 0 {
+						entry["context_length"] = m.ContextWindow
+						entry["contextWindow"] = m.ContextWindow
+					}
+					if m.MaxOutput > 0 {
+						entry["max_completion_tokens"] = m.MaxOutput
+						entry["maxOutput"] = m.MaxOutput
+					}
+					if m.InputPrice > 0 {
+						entry["inputPrice"] = m.InputPrice
+					}
+					if m.CachePrice > 0 {
+						entry["cachePrice"] = m.CachePrice
+					}
+					if m.OutputPrice > 0 {
+						entry["outputPrice"] = m.OutputPrice
+					}
+					out = append(out, entry)
 				}
 				writeJSON(w, http.StatusOK, map[string]any{
 					"connectionId": connID,
@@ -890,12 +908,17 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 			}
 		}
 		if baseURL != "" {
-			ok, statusCode, latencyMs, models, errMsg := callUpstreamModelsProbe(r.Context(), baseURL, apiKey)
+			ok, statusCode, latencyMs, details, errMsg := callUpstreamModelsProbeWithMeta(r.Context(), baseURL, apiKey)
 			if ok {
+				models := make([]string, 0, len(details))
+				for _, d := range details {
+					models = append(models, d.ID)
+				}
 				writeJSON(w, http.StatusOK, map[string]any{
-					"models":     models,
-					"latencyMs":  latencyMs,
-					"statusCode": statusCode,
+					"models":       models,
+					"modelDetails": details,
+					"latencyMs":    latencyMs,
+					"statusCode":   statusCode,
 				})
 				return
 			}
@@ -2099,7 +2122,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "subq-savant-1.4",
 			"customName":      "subq-savant-1.4",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2113,7 +2136,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "subq-savant-latest",
 			"customName":      "subq-savant-latest",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2127,7 +2150,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "deepseek-v4.1-flash-free",
 			"customName":      "deepseek-v4.1-flash-free",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2141,7 +2164,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "grok-4.6",
 			"customName":      "grok-4.6",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2155,7 +2178,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "hinoki-offensive",
 			"customName":      "hinoki-offensive",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2169,7 +2192,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "deepseek-v4.1-flash-1017:free",
 			"customName":      "deepseek-v4.1-flash-1017:free",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2183,7 +2206,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "openai",
 			"customName":      "openai",
 			"customAlias":     "",
-			"contextWindow":   128000,
+			"contextWindow":   0,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,

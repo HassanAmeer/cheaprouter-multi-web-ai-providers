@@ -175,13 +175,204 @@
     loading = true
     error = ''
     try {
-      const [res, combosList, nodesRes, limitsRes, settingsRes] = await Promise.all([
+      const [res, combosList, nodesRes, limitsRes, settingsRes, customModelsRes, modelMetaRes, connectionsList] = await Promise.all([
         api.getModelCuration(),
         api.getCombos(scope.selectedWebsiteId).catch(() => []),
         api.getProviderNodes().catch(() => ({ nodes: [] })),
         api.getLimits(scope.selectedWebsiteId).catch(() => ({ limits: [], targets: [] })),
         api.getSettings().catch(() => null),
+        api.getCustomModels().catch(() => ({ models: [] })),
+        api.getModelMeta().catch(() => ({ meta: {} })),
+        api.getConnections().catch(() => []),
       ])
+      type ResolvedMeta = {
+        contextWindow: number
+        maxInputTokens: number
+        maxOutputTokens: number
+        inputPrice: number
+        cachePrice: number
+        outputPrice: number
+      }
+      const parsePrice = (raw: unknown, perTokenHint = false): number => {
+        const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number.parseFloat(raw.trim()) : 0
+        if (!Number.isFinite(n) || n <= 0) return 0
+        return perTokenHint || n < 0.005 ? n * 1_000_000 : n
+      }
+      const mergeMeta = (
+        map: Map<string, ResolvedMeta>,
+        providerAlias: string,
+        modelId: string,
+        incoming: Partial<ResolvedMeta>
+      ) => {
+        const mid = modelId.trim().toLowerCase()
+        if (!mid) return
+        const palias = providerAlias.trim().toLowerCase()
+        const apply = (k: string) => {
+          const prev = map.get(k) || {
+            contextWindow: 0,
+            maxInputTokens: 0,
+            maxOutputTokens: 0,
+            inputPrice: 0,
+            cachePrice: 0,
+            outputPrice: 0,
+          }
+          map.set(k, {
+            contextWindow: prev.contextWindow > 0 ? prev.contextWindow : incoming.contextWindow || 0,
+            maxInputTokens: prev.maxInputTokens > 0 ? prev.maxInputTokens : incoming.maxInputTokens || incoming.contextWindow || 0,
+            maxOutputTokens: prev.maxOutputTokens > 0 ? prev.maxOutputTokens : incoming.maxOutputTokens || 0,
+            inputPrice: prev.inputPrice > 0 ? prev.inputPrice : incoming.inputPrice || 0,
+            cachePrice: prev.cachePrice > 0 ? prev.cachePrice : incoming.cachePrice || 0,
+            outputPrice: prev.outputPrice > 0 ? prev.outputPrice : incoming.outputPrice || 0,
+          })
+        }
+        if (palias) apply(`${palias}::${mid}`)
+        apply(mid)
+      }
+      const customMetaByKey = new Map<string, ResolvedMeta>()
+      for (const cm of customModelsRes?.models || []) {
+        const ctx = Number(cm.contextWindow) || 0
+        const maxIn = Number(cm.maxInputTokens) || ctx
+        const maxOut = Number(cm.maxOutputTokens ?? cm.maxOutput) || 0
+        const inP = Number(cm.inputPrice) || 0
+        const cacheP = Number(cm.cachePrice) || 0
+        const outP = Number(cm.outputPrice) || 0
+        if (ctx <= 0 && maxIn <= 0 && maxOut <= 0 && inP <= 0 && cacheP <= 0 && outP <= 0) continue
+        mergeMeta(customMetaByKey, cm.providerAlias || '', cm.id || '', {
+          contextWindow: ctx,
+          maxInputTokens: maxIn,
+          maxOutputTokens: maxOut,
+          inputPrice: inP,
+          cachePrice: cacheP,
+          outputPrice: outP,
+        })
+      }
+      const customNodesList = Array.isArray(nodesRes) ? nodesRes : nodesRes?.nodes || []
+      const activeConns = (Array.isArray(connectionsList) ? connectionsList : []).filter((c) => c?.isActive)
+      const [connProbeResults, nodeProbeResults] = await Promise.all([
+        Promise.allSettled(
+          activeConns.map(async (conn) => ({
+            provider: conn.provider,
+            res: await api.getConnectionModels(conn.id),
+          }))
+        ),
+        Promise.allSettled(
+          customNodesList
+            .filter((n) => n?.baseUrl)
+            .map(async (n) => ({
+              provider: n.prefix || n.id || n.name,
+              res: await api.discoverProviderNodeModels({
+                baseUrl: n.baseUrl,
+                apiKey: '',
+                type: n.type,
+              }),
+            }))
+        ),
+      ])
+      for (const settled of connProbeResults) {
+        if (settled.status !== 'fulfilled') continue
+        const pName = settled.value.provider || settled.value.res?.provider || ''
+        for (const rawM of settled.value.res?.models || []) {
+          if (!rawM || typeof rawM !== 'object') continue
+          const m = rawM as Record<string, unknown>
+          const mid = String(m.id || m.model || m.name || '').trim()
+          if (!mid) continue
+          const ctx =
+            Number(m.contextWindow || m.context_window || m.context_length || m.max_input_tokens || m.input_token_limit || 0) || 0
+          const maxOut =
+            Number(m.maxOutput || m.maxOutputTokens || m.max_output_tokens || m.max_completion_tokens || m.output_token_limit || 0) || 0
+          const pricing = (m.pricing && typeof m.pricing === 'object' ? m.pricing : {}) as Record<string, unknown>
+          const inP =
+            Number(m.inputPrice || 0) ||
+            parsePrice(pricing.prompt, true) ||
+            parsePrice(pricing.input_per_1m, false) ||
+            parsePrice(pricing.input, false)
+          const cacheP =
+            Number(m.cachePrice || 0) ||
+            parsePrice(pricing.input_cache_read, true) ||
+            parsePrice(pricing.cache_read, true) ||
+            parsePrice(pricing.cache_per_1m, false) ||
+            parsePrice(pricing.cache, false)
+          const outP =
+            Number(m.outputPrice || 0) ||
+            parsePrice(pricing.completion, true) ||
+            parsePrice(pricing.output_per_1m, false) ||
+            parsePrice(pricing.output, false)
+          mergeMeta(customMetaByKey, pName, mid, {
+            contextWindow: ctx,
+            maxInputTokens: ctx,
+            maxOutputTokens: maxOut,
+            inputPrice: inP,
+            cachePrice: cacheP,
+            outputPrice: outP,
+          })
+        }
+      }
+      for (const settled of nodeProbeResults) {
+        if (settled.status !== 'fulfilled') continue
+        const pName = settled.value.provider || ''
+        for (const d of settled.value.res?.modelDetails || []) {
+          mergeMeta(customMetaByKey, pName, d.id || '', {
+            contextWindow: Number(d.contextWindow) || 0,
+            maxInputTokens: Number(d.contextWindow) || 0,
+            maxOutputTokens: Number(d.maxOutput) || 0,
+            inputPrice: Number(d.inputPrice) || 0,
+            cachePrice: Number(d.cachePrice) || 0,
+            outputPrice: Number(d.outputPrice) || 0,
+          })
+        }
+      }
+      const serverMetaRaw = (modelMetaRes?.meta && typeof modelMetaRes.meta === 'object') ? modelMetaRes.meta : {}
+      const serverMetaByKey = new Map<string, number>()
+      for (const [k, v] of Object.entries(serverMetaRaw)) {
+        const ctx = Number((v as { contextWindow?: number } | null)?.contextWindow) || 0
+        if (ctx > 0) serverMetaByKey.set(k.toLowerCase(), ctx)
+      }
+      const resolveOriginalLimits = (
+        providerId: string,
+        modelId: string,
+        existingCtx = 0,
+        existingIn = 0,
+        existingOut = 0,
+        existingInP = 0,
+        existingCacheP = 0,
+        existingOutP = 0
+      ) => {
+        const pLow = providerId.toLowerCase()
+        const mLow = modelId.toLowerCase()
+        const customHit = customMetaByKey.get(`${pLow}::${mLow}`) || customMetaByKey.get(mLow)
+        const catModels = getModelsByProviderId(providerId) || []
+        const catHit = catModels.find((cm) => cm.id.toLowerCase() === mLow)
+        const catCtx = catHit
+          ? Number(catHit.contextLength || (catHit as Record<string, unknown>).contextWindow || 0)
+          : 0
+        const catOut = catHit
+          ? Number((catHit as Record<string, unknown>).maxOutput || (catHit as Record<string, unknown>).maxOutputTokens || 0)
+          : 0
+        const serverCtx =
+          serverMetaByKey.get(`${pLow}/${mLow}`) ||
+          serverMetaByKey.get(`${pLow}::${mLow}`) ||
+          serverMetaByKey.get(mLow) ||
+          0
+        const contextWindow =
+          (existingCtx > 0 ? existingCtx : 0) ||
+          (customHit?.contextWindow || 0) ||
+          catCtx ||
+          serverCtx ||
+          0
+        const maxInputTokens =
+          (existingIn > 0 ? existingIn : 0) ||
+          (customHit?.maxInputTokens || 0) ||
+          contextWindow
+        const maxOutputTokens =
+          (existingOut > 0 ? existingOut : 0) ||
+          (customHit?.maxOutputTokens || 0) ||
+          catOut ||
+          0
+        const inputPrice = (existingInP > 0 ? existingInP : 0) || (customHit?.inputPrice || 0)
+        const cachePrice = (existingCacheP > 0 ? existingCacheP : 0) || (customHit?.cachePrice || 0)
+        const outputPrice = (existingOutP > 0 ? existingOutP : 0) || (customHit?.outputPrice || 0)
+        return { contextWindow, maxInputTokens, maxOutputTokens, inputPrice, cachePrice, outputPrice }
+      }
       const savedOffers = (settingsRes as Record<string, unknown> | null)?.modelOffers
       if (savedOffers && typeof savedOffers === 'object' && !Array.isArray(savedOffers)) {
         offerMessages = { ...(savedOffers as Record<string, string>) }
@@ -283,7 +474,27 @@
         })
         .map((m) => {
           const mapped = nodeAliasMap.get(m.providerId.toLowerCase())
-          return mapped ? { ...m, providerId: mapped } : m
+          const resolvedProvider = mapped || m.providerId
+          const resolved = resolveOriginalLimits(
+            resolvedProvider,
+            m.originalModelId || '',
+            Number(m.contextWindow) || 0,
+            Number(m.maxInputTokens) || 0,
+            Number(m.maxOutputTokens) || 0,
+            Number(m.origInputPrice ?? m.inputPrice) || 0,
+            Number(m.origCachePrice ?? m.cachePrice) || 0,
+            Number(m.origOutputPrice ?? m.outputPrice) || 0
+          )
+          return {
+            ...m,
+            providerId: resolvedProvider,
+            contextWindow: resolved.contextWindow,
+            maxInputTokens: resolved.maxInputTokens,
+            maxOutputTokens: resolved.maxOutputTokens,
+            origInputPrice: resolved.inputPrice,
+            origCachePrice: resolved.cachePrice,
+            origOutputPrice: resolved.outputPrice,
+          }
         })
       if (allowedProviders) {
         const seenModelKeys = new Set(
@@ -301,6 +512,7 @@
             const key = `${canonicalP}::${cm.id.toLowerCase()}`
             if (seenModelKeys.has(key)) continue
             seenModelKeys.add(key)
+            const resolved = resolveOriginalLimits(canonicalP, cm.id)
             rawModels.push({
               id: `${canonicalP}:${cm.id}`,
               providerId: canonicalP,
@@ -308,9 +520,12 @@
               customName: cm.name || cm.id,
               isActive: true,
               isFree: true,
-              contextWindow: 128000,
-              maxInputTokens: 128000,
-              maxOutputTokens: 16384,
+              contextWindow: resolved.contextWindow,
+              maxInputTokens: resolved.maxInputTokens,
+              maxOutputTokens: resolved.maxOutputTokens,
+              origInputPrice: resolved.inputPrice,
+              origCachePrice: resolved.cachePrice,
+              origOutputPrice: resolved.outputPrice,
             } as CuratedModelItem)
           }
           const matchedNode = customNodes.find(
@@ -330,6 +545,7 @@
               const key = `${canonicalP}::${mIdStr.toLowerCase()}`
               if (seenModelKeys.has(key)) continue
               seenModelKeys.add(key)
+              const resolved = resolveOriginalLimits(canonicalP, mIdStr)
               rawModels.push({
                 id: `${canonicalP}:${mIdStr}`,
                 providerId: canonicalP,
@@ -337,9 +553,12 @@
                 customName: mIdStr,
                 isActive: true,
                 isFree: true,
-                contextWindow: 128000,
-                maxInputTokens: 128000,
-                maxOutputTokens: 16384,
+                contextWindow: resolved.contextWindow,
+                maxInputTokens: resolved.maxInputTokens,
+                maxOutputTokens: resolved.maxOutputTokens,
+                origInputPrice: resolved.inputPrice,
+                origCachePrice: resolved.cachePrice,
+                origOutputPrice: resolved.outputPrice,
               } as CuratedModelItem)
             }
           }
@@ -358,7 +577,7 @@
           displayName: c.name,
           customName: '',
           customAlias: '',
-          contextWindow: 128000,
+          contextWindow: 0,
           inputPrice: 0,
           cachePrice: 0,
           outputPrice: 0,
@@ -392,7 +611,7 @@
       const nextLimitDrafts: Record<string, DraftLimitPolicy> = {}
       models = rawModels.map((m) => {
         const k = `${m.providerId}::${m.originalModelId}`
-        nextOrigCtx[k] = Number(m.contextWindow) || 128000
+        nextOrigCtx[k] = Number(m.contextWindow) > 0 ? Number(m.contextWindow) : 0
         nextCustomCtx[k] = ''
         const matchedLim =
           m.providerId === 'combo'
@@ -413,12 +632,12 @@
         }
         return {
           ...m,
-          origInputPrice: m.origInputPrice ?? (m.isFree ? 0 : 1.6),
-          origCachePrice: m.origCachePrice ?? (m.isFree ? 0 : 0.25),
-          origOutputPrice: m.origOutputPrice ?? (m.isFree ? 0 : 3.0),
-          inputPrice: m.inputPrice ?? (m.isFree ? 0 : 0),
-          cachePrice: m.cachePrice ?? (m.isFree ? 0 : 0),
-          outputPrice: m.outputPrice ?? (m.isFree ? 0 : 0),
+          origInputPrice: Number(m.origInputPrice ?? m.inputPrice ?? 0) || 0,
+          origCachePrice: Number(m.origCachePrice ?? m.cachePrice ?? 0) || 0,
+          origOutputPrice: Number(m.origOutputPrice ?? m.outputPrice ?? 0) || 0,
+          inputPrice: m.inputPrice ?? 0,
+          cachePrice: m.cachePrice ?? 0,
+          outputPrice: m.outputPrice ?? 0,
         }
       })
       origContextWindows = nextOrigCtx
@@ -1310,9 +1529,18 @@
                   <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
                     <span>•</span><span>ORIGINAL</span>
                   </div>
-                  <div class="text-xs font-mono text-zinc-400 truncate py-1" title={`Inherited / ${(origContextWindows[key] || item.contextWindow || 128000).toLocaleString()}`}>
-                    Inherited / {(origContextWindows[key] || item.contextWindow || 128000).toLocaleString()}
-                  </div>
+                  {#if (origContextWindows[key] || item.contextWindow || 0) > 0}
+                    <div
+                      class="text-xs font-mono text-zinc-400 truncate py-1"
+                      title={`Inherited / ${(origContextWindows[key] || item.contextWindow || 0).toLocaleString()}`}
+                    >
+                      Inherited / {(origContextWindows[key] || item.contextWindow || 0).toLocaleString()}
+                    </div>
+                  {:else}
+                    <div class="text-xs font-mono text-zinc-500 italic truncate py-1" title="not found">
+                      not found
+                    </div>
+                  {/if}
                 </div>
                 <div>
                   <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-purple-400/80 tracking-wider mb-0.5">

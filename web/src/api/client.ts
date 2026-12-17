@@ -103,6 +103,7 @@ export interface UserCustomProviderKey {
   providerType?: string
   baseUrl?: string
   endpointUrl?: string
+  customHeaders?: Record<string, string>
   name: string
   keyDisplay: string
   isActive: number
@@ -1780,13 +1781,47 @@ export const api = {
     opencode?: boolean
     apiType?: string
   }) =>
-    request<{ models: string[] }>('/api/provider-nodes/discover-models', {
+    request<{
+      models: string[]
+      modelDetails?: Array<{
+        id: string
+        contextWindow?: number
+        maxOutput?: number
+        inputPrice?: number
+        cachePrice?: number
+        outputPrice?: number
+      }>
+    }>('/api/provider-nodes/discover-models', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   /** List models from a connection's upstream (compatible nodes; upstream GET /api/providers/[id]/models). */
   getConnectionModels: (connectionId: string) =>
-    request<{ provider: string; connectionId: string; models: Array<{ id?: string; name?: string; model?: string } | string> }>(
+    request<{
+      provider: string
+      connectionId: string
+      models: Array<
+        | {
+            id?: string
+            name?: string
+            model?: string
+            context_length?: number
+            context_window?: number
+            contextWindow?: number
+            max_input_tokens?: number
+            input_token_limit?: number
+            max_completion_tokens?: number
+            max_output_tokens?: number
+            output_token_limit?: number
+            maxOutput?: number
+            inputPrice?: number
+            cachePrice?: number
+            outputPrice?: number
+            pricing?: Record<string, unknown>
+          }
+        | string
+      >
+    }>(
       `/api/providers/${encodeURIComponent(connectionId)}/models`,
     ),
 
@@ -1996,7 +2031,7 @@ export const api = {
 
   // Models — upstream parity: GET /api/models/custom -> { models: [...] },
   // GET /api/models/disabled -> { disabled: {...} } (full map) or { ids: [...] } (per-provider).
-  getCustomModels: () => request<{ models: Array<{ id: string; name?: string; providerAlias?: string; type?: string; kind?: string }> }>('/api/models/custom'),
+  getCustomModels: () => request<{ models: Array<{ id: string; name?: string; providerAlias?: string; type?: string; kind?: string; contextWindow?: number; maxInputTokens?: number; maxOutput?: number; maxOutputTokens?: number; inputPrice?: number; cachePrice?: number; outputPrice?: number }> }>('/api/models/custom'),
   /**
    * Per-model capabilities and thinking levels for one provider. The dashboard
    * bundles the model *catalog* but capabilities are server-side state (provider
@@ -3182,6 +3217,7 @@ export const api = {
       providerType?: string
       baseUrl?: string
       endpointUrl?: string
+      customHeaders?: Record<string, string>
     },
   ) =>
     request<{ ok: boolean; key: UserCustomProviderKey }>(

@@ -183,7 +183,59 @@ func callUpstreamChatTest(ctx context.Context, baseURL, chatPath, apiKey, modelI
 	}
 }
 
+type UpstreamModelInfo struct {
+	ID            string  `json:"id"`
+	ContextWindow int     `json:"contextWindow,omitempty"`
+	MaxOutput     int     `json:"maxOutput,omitempty"`
+	InputPrice    float64 `json:"inputPrice,omitempty"`
+	CachePrice    float64 `json:"cachePrice,omitempty"`
+	OutputPrice   float64 `json:"outputPrice,omitempty"`
+}
+
+func firstPositiveInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func parseFlexibleFloat(raw any) float64 {
+	switch v := raw.(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case string:
+		var f float64
+		if _, err := fmt.Sscanf(strings.TrimSpace(v), "%f", &f); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+func normalizePricePer1M(v float64, perTokenHint bool) float64 {
+	if v <= 0 {
+		return 0
+	}
+	if perTokenHint || v < 0.005 {
+		return v * 1_000_000
+	}
+	return v
+}
+
 func callUpstreamModelsProbe(ctx context.Context, baseURL, apiKey string) (bool, int, int64, []string, string) {
+	ok, statusCode, latencyMs, details, errMsg := callUpstreamModelsProbeWithMeta(ctx, baseURL, apiKey)
+	ids := make([]string, 0, len(details))
+	for _, d := range details {
+		ids = append(ids, d.ID)
+	}
+	return ok, statusCode, latencyMs, ids, errMsg
+}
+
+func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string) (bool, int, int64, []UpstreamModelInfo, string) {
 	endpoint := joinUpstreamURL(baseURL, "/models")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -207,26 +259,108 @@ func callUpstreamModelsProbe(ctx context.Context, baseURL, apiKey string) (bool,
 		return false, resp.StatusCode, latencyMs, nil, extractUpstreamError(resp.StatusCode, bodyBytes)
 	}
 
-	var parsed struct {
-		Data   []struct{ ID string `json:"id"` } `json:"data"`
-		Models []struct{ ID string `json:"id"` } `json:"models"`
+	type rawUpstreamModel struct {
+		ID                  string         `json:"id"`
+		ContextLength       int            `json:"context_length"`
+		ContextWindow       int            `json:"context_window"`
+		ContextWindowCamel  int            `json:"contextWindow"`
+		MaxModelLen         int            `json:"max_model_len"`
+		InputTokenLimit     int            `json:"input_token_limit"`
+		MaxInputTokens      int            `json:"max_input_tokens"`
+		MaxCompletionTokens int            `json:"max_completion_tokens"`
+		MaxOutputTokens     int            `json:"max_output_tokens"`
+		OutputTokenLimit    int            `json:"output_token_limit"`
+		MaxTokens           int            `json:"max_tokens"`
+		MaxOutputCamel      int            `json:"maxOutput"`
+		InputPrice          float64        `json:"inputPrice"`
+		CachePrice          float64        `json:"cachePrice"`
+		OutputPrice         float64        `json:"outputPrice"`
+		InputPriceSnake     float64        `json:"input_price"`
+		CachePriceSnake     float64        `json:"cache_price"`
+		OutputPriceSnake    float64        `json:"output_price"`
+		Pricing             map[string]any `json:"pricing"`
 	}
-	var ids []string
+	var parsed struct {
+		Data   []rawUpstreamModel `json:"data"`
+		Models []rawUpstreamModel `json:"models"`
+	}
+	var out []UpstreamModelInfo
 	if err := json.Unmarshal(bodyBytes, &parsed); err == nil {
-		for _, m := range parsed.Data {
-			if m.ID != "" {
-				ids = append(ids, m.ID)
-			}
+		list := parsed.Data
+		if len(list) == 0 {
+			list = parsed.Models
 		}
-		if len(ids) == 0 {
-			for _, m := range parsed.Models {
-				if m.ID != "" {
-					ids = append(ids, m.ID)
+		for _, m := range list {
+			if m.ID == "" {
+				continue
+			}
+			inP := m.InputPrice
+			if inP <= 0 {
+				inP = m.InputPriceSnake
+			}
+			cacheP := m.CachePrice
+			if cacheP <= 0 {
+				cacheP = m.CachePriceSnake
+			}
+			outP := m.OutputPrice
+			if outP <= 0 {
+				outP = m.OutputPriceSnake
+			}
+			if m.Pricing != nil {
+				if inP <= 0 {
+					if v := parseFlexibleFloat(m.Pricing["prompt"]); v > 0 {
+						inP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["input_per_1m"]); v > 0 {
+						inP = v
+					} else if v := parseFlexibleFloat(m.Pricing["input"]); v > 0 {
+						inP = normalizePricePer1M(v, false)
+					}
+				}
+				if cacheP <= 0 {
+					if v := parseFlexibleFloat(m.Pricing["input_cache_read"]); v > 0 {
+						cacheP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["cache_read"]); v > 0 {
+						cacheP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["cache_per_1m"]); v > 0 {
+						cacheP = v
+					} else if v := parseFlexibleFloat(m.Pricing["cache"]); v > 0 {
+						cacheP = normalizePricePer1M(v, false)
+					}
+				}
+				if outP <= 0 {
+					if v := parseFlexibleFloat(m.Pricing["completion"]); v > 0 {
+						outP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["output_per_1m"]); v > 0 {
+						outP = v
+					} else if v := parseFlexibleFloat(m.Pricing["output"]); v > 0 {
+						outP = normalizePricePer1M(v, false)
+					}
 				}
 			}
+			out = append(out, UpstreamModelInfo{
+				ID: m.ID,
+				ContextWindow: firstPositiveInt(
+					m.ContextLength,
+					m.ContextWindow,
+					m.ContextWindowCamel,
+					m.MaxModelLen,
+					m.InputTokenLimit,
+					m.MaxInputTokens,
+				),
+				MaxOutput: firstPositiveInt(
+					m.MaxCompletionTokens,
+					m.MaxOutputTokens,
+					m.OutputTokenLimit,
+					m.MaxOutputCamel,
+					m.MaxTokens,
+				),
+				InputPrice:  inP,
+				CachePrice:  cacheP,
+				OutputPrice: outP,
+			})
 		}
 	}
-	return true, resp.StatusCode, latencyMs, ids, ""
+	return true, resp.StatusCode, latencyMs, out, ""
 }
 
 func forwardUpstreamChat(ctx context.Context, baseURL, chatPath, apiKey string, rawReqBody []byte) (int, []byte, error) {

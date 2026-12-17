@@ -163,6 +163,30 @@
       }
       const merged = Array.from(new Set([...formModelIds, ...discovered]))
       modelIdsText = merged.join(', ')
+      const details = Array.isArray(res.modelDetails) ? res.modelDetails : []
+      if (details.length > 0) {
+        const alias = (isEdit ? (prefix || slugify(formName)) : slugify(formName)).trim()
+        if (alias) {
+          void Promise.allSettled(
+            details
+              .filter((d) => (d.contextWindow || 0) > 0 || (d.maxOutput || 0) > 0 || (d.inputPrice || 0) > 0 || (d.outputPrice || 0) > 0)
+              .map((d) =>
+                api.saveCustomModel({
+                  key: `${alias}:${d.id}`,
+                  value: {
+                    id: d.id,
+                    providerAlias: alias,
+                    ...(d.contextWindow && d.contextWindow > 0 ? { contextWindow: d.contextWindow } : {}),
+                    ...(d.maxOutput && d.maxOutput > 0 ? { maxOutput: d.maxOutput } : {}),
+                    ...(d.inputPrice && d.inputPrice > 0 ? { inputPrice: d.inputPrice } : {}),
+                    ...(d.cachePrice && d.cachePrice > 0 ? { cachePrice: d.cachePrice } : {}),
+                    ...(d.outputPrice && d.outputPrice > 0 ? { outputPrice: d.outputPrice } : {}),
+                  },
+                })
+              )
+          )
+        }
+      }
       loadModelsStatus = `Loaded ${discovered.length} model${discovered.length === 1 ? '' : 's'}.`
     } catch (err) {
       loadModelsError = err instanceof Error ? err.message : String(err)
