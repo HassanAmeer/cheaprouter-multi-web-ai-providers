@@ -5,6 +5,7 @@
     type Combo,
     type CurationModelItem,
     type ModelLimitPolicy,
+    type Plan,
     type ResellerUser,
     type UserCustomProviderKey,
   } from '../../api/client'
@@ -16,12 +17,10 @@
     ArrowUpRight,
     BarChart3,
     Cpu,
-    Gauge,
     KeyRound,
     Layers,
     RefreshCw,
     Server,
-    ShieldCheck,
     Sparkles,
     TrendingUp,
     Users,
@@ -66,6 +65,7 @@
   let loading = $state(false)
   let refreshNonce = $state(0)
   let combos = $state<Combo[]>([])
+  let projectPlans = $state<Plan[]>([])
   let usageStats = $state<UsageStatsSummaryInput | null>(null)
   let customProviderKeys = $state<UserCustomProviderKey[]>([])
   let apiKeys = $state<APIKey[]>([])
@@ -116,10 +116,17 @@
         .getProviderNodes()
         .then((res) => (Array.isArray(res) ? res : []))
         .catch(() => []),
+      api
+        .getPlans()
+        .then((res) => (Array.isArray(res?.plans) ? res.plans : []))
+        .catch(() => [] as Plan[]),
     ])
-      .then(async ([combosRes, usageRes, customKeysRes, apiKeysRes, customModelsRes, connectionsRes, freshCurationRes, nodesRes]) => {
+      .then(async ([combosRes, usageRes, customKeysRes, apiKeysRes, customModelsRes, connectionsRes, freshCurationRes, nodesRes, plansRes]) => {
         if (cancelled) return
         combos = Array.isArray(combosRes) ? combosRes : []
+        projectPlans = (Array.isArray(plansRes) ? plansRes : []).filter(
+          (p) => !p.websiteId || p.websiteId === projectId,
+        )
         usageStats = usageRes
         customProviderKeys = customKeysRes
         apiKeys = apiKeysRes
@@ -282,6 +289,48 @@
     }
   })
 
+  const planUsageList = $derived.by(() => {
+    const projectUserIds = new Set(users.map((u) => u.id))
+    return projectPlans.map((plan) => {
+      const pidLower = plan.id.toLowerCase()
+      const pnameLower = plan.name.toLowerCase()
+      const matchedUsers = users.filter((u) => {
+        const tier = (u.planTier || '').trim().toLowerCase()
+        return tier === pidLower || tier === pnameLower
+      })
+      const matchedUserIds = new Set(matchedUsers.map((u) => u.id))
+      const matchedKeys = apiKeys.filter((k) => {
+        if (k.planId && k.planId.toLowerCase() === pidLower) return true
+        if (k.userId && matchedUserIds.has(k.userId) && (!k.userId || projectUserIds.has(k.userId))) return true
+        return false
+      })
+      const keyTokens = matchedKeys.reduce((acc, k) => acc + (Number(k.usedTokens) || 0), 0)
+      const userTokens = matchedUsers.reduce((acc, u) => acc + (Number(u.tokensUsed) || 0), 0)
+      const tokensUsed = Math.max(keyTokens, userTokens)
+      const requestsCount = matchedKeys.reduce((acc, k) => acc + (Number(k.usedCount) || 0), 0)
+      const activeKeysCount = matchedKeys.filter((k) => k.isActive !== 0).length
+      const modelsCount = plan.modelRules?.length || plan.allowedModels?.length || 0
+      const budgetTokens =
+        (plan.limitTokens && plan.limitTokens > 0 ? plan.limitTokens * Math.max(1, matchedUsers.length) : 0) ||
+        matchedUsers.reduce((acc, u) => acc + (Number(u.tokenBudget) || 0), 0)
+      const usedPct = budgetTokens > 0 ? Math.min(100, Math.round((tokensUsed / budgetTokens) * 100)) : 0
+      return {
+        id: plan.id,
+        name: plan.name,
+        period: plan.period,
+        priceLabel: plan.limitMicros > 0 ? `$${(plan.limitMicros / 1_000_000).toFixed(2)}` : 'Free',
+        modelsCount,
+        usersCount: matchedUsers.length,
+        keysCount: matchedKeys.length,
+        activeKeysCount,
+        tokensUsed,
+        requestsCount,
+        budgetTokens,
+        usedPct,
+      }
+    })
+  })
+
   const recordedComboIds = $derived.by(() => {
     if (typeof localStorage === 'undefined') return []
     try {
@@ -344,25 +393,6 @@
     </div>
 
     <div class="flex items-center gap-1.5">
-      <div class="inline-flex rounded-lg border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-subtle,var(--app-surface-3))] p-0.5 text-[11px]">
-        {#each [
-          { value: 'all', label: 'All' },
-          { value: '30d', label: '30d' },
-          { value: '7d', label: '7d' },
-          { value: 'today', label: 'Today' },
-        ] as opt (opt.value)}
-          <button
-            type="button"
-            onclick={() => (period = opt.value as AnalyticsPeriod)}
-            class="rounded-md px-2 py-1 font-medium transition-colors cursor-pointer {period === opt.value
-              ? 'bg-purple-600/20 text-purple-700 dark:text-purple-200'
-              : 'text-text-muted hover:text-text-main'}"
-          >
-            {opt.label}
-          </button>
-        {/each}
-      </div>
-
       <button
         type="button"
         onclick={() => refreshNonce++}
@@ -388,84 +418,7 @@
     </div>
   {:else}
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-      <!-- 1. Tokens Spent -->
-      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Total Tokens Usage</span>
-          <Zap class="w-3.5 h-3.5 text-amber-400" />
-        </div>
-        <div class="flex items-baseline justify-between gap-2">
-          <span class="font-code text-lg font-bold text-text-main">
-            {fmtTokens(summary.totalTokens)}
-          </span>
-          <span class="font-code text-xs font-semibold text-emerald-400">
-            {costIn(summary.totalCost)}
-          </span>
-        </div>
-        <p class="text-[11px] text-text-subtle truncate">
-          {#if summary.promptTokens + summary.completionTokens > 0}
-            In {fmtTokens(summary.promptTokens)} · Out {fmtTokens(summary.completionTokens)} · {summary.totalRequests.toLocaleString()} reqs ({summary.successRate.toFixed(1)}%)
-          {:else if summary.totalTokens > 0}
-            Recorded project usage · {summary.totalRequests.toLocaleString()} reqs
-          {:else}
-            In 0 · Out 0 · 0 reqs ({summary.successRate.toFixed(1)}%)
-          {/if}
-        </p>
-      </div>
-
-      <!-- 2. Top Model by Tokens -->
-      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Top Model (Tokens)</span>
-          <TrendingUp class="w-3.5 h-3.5 text-purple-400" />
-        </div>
-        {#if summary.topModelByTokens}
-          <div class="font-code text-sm font-bold text-text-main truncate" title={summary.topModelByTokens.model}>
-            {summary.topModelByTokens.model}
-          </div>
-          <p class="text-[11px] text-text-subtle truncate">
-            {fmtTokens(summary.topModelByTokens.tokens)} tokens · {summary.topModelByTokens.requests.toLocaleString()} reqs · {costIn(summary.topModelByTokens.cost)}
-          </p>
-        {:else}
-          <div class="text-sm font-semibold text-text-subtle">No usage yet</div>
-          <p class="text-[11px] text-text-subtle">No model token traffic recorded</p>
-        {/if}
-      </div>
-
-      <!-- 3. Combos -->
-      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Combos</span>
-          <Layers class="w-3.5 h-3.5 text-indigo-400" />
-        </div>
-        <div class="flex items-baseline gap-2">
-          <span class="font-code text-lg font-bold text-text-main">{summary.combosTotal}</span>
-          <span class="text-[11px] text-emerald-400 font-medium">{summary.combosActive} active</span>
-        </div>
-        <p class="text-[11px] text-text-subtle">
-          {summary.combosTotal - summary.combosActive} inactive in this project
-        </p>
-      </div>
-
-      <!-- 4. Providers & Pipe Models -->
-      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Providers & Pipe Models</span>
-          <Cpu class="w-3.5 h-3.5 text-sky-400" />
-        </div>
-        <div class="flex items-baseline gap-2">
-          <span class="font-code text-lg font-bold text-text-main">{summary.selectedProvidersCount}</span>
-          <span class="text-[11px] text-text-muted">providers</span>
-          <span class="text-text-subtle">·</span>
-          <span class="font-code text-lg font-bold text-text-main">{summary.pipeModelsTotal}</span>
-          <span class="text-[11px] text-text-muted">models</span>
-        </div>
-        <p class="text-[11px] text-text-subtle">
-          {summary.pipeModelsActive} active pipe models · {summary.connectedProvidersCount} connected
-        </p>
-      </div>
-
-      <!-- 5. Free vs Paid Models -->
+      <!-- Free vs Paid Models -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
         <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
           <span>Free vs Paid Models</span>
@@ -484,7 +437,7 @@
         </div>
       </div>
 
-      <!-- 6. Max Min Price Model -->
+      <!-- Max Min Price Model -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-2">
         <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
           <span>Max Min Price Model</span>
@@ -529,7 +482,7 @@
         </div>
       </div>
 
-      <!-- 7. Max Context Model -->
+      <!-- Max Context Model -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-2">
         <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
           <span>Context Window Model</span>
@@ -574,7 +527,7 @@
         </div>
       </div>
 
-      <!-- 7. Custom Providers Attached -->
+      <!-- Custom Providers Attached -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
         <div class="flex items-center justify-between gap-2 text-[11px] font-medium text-text-muted">
           <div class="flex items-center gap-1.5 min-w-0">
@@ -612,6 +565,106 @@
         </p>
       </div>
 
+      <!-- Combos -->
+      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
+        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+          <span>Combos</span>
+          <Layers class="w-3.5 h-3.5 text-indigo-400" />
+        </div>
+        <div class="flex items-baseline gap-2">
+          <span class="font-code text-lg font-bold text-text-main">{summary.combosTotal}</span>
+          <span class="text-[11px] text-emerald-400 font-medium">{summary.combosActive} active</span>
+        </div>
+        <p class="text-[11px] text-text-subtle">
+          {summary.combosTotal - summary.combosActive} inactive in this project
+        </p>
+      </div>
+
+      <!-- Providers & Pipe Models -->
+      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
+        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+          <span>Providers & Pipe Models</span>
+          <Cpu class="w-3.5 h-3.5 text-sky-400" />
+        </div>
+        <div class="flex items-baseline gap-2">
+          <span class="font-code text-lg font-bold text-text-main">{summary.selectedProvidersCount}</span>
+          <span class="text-[11px] text-text-muted">providers</span>
+          <span class="text-text-subtle">·</span>
+          <span class="font-code text-lg font-bold text-text-main">{summary.pipeModelsTotal}</span>
+          <span class="text-[11px] text-text-muted">models</span>
+        </div>
+        <p class="text-[11px] text-text-subtle">
+          {summary.pipeModelsActive} active pipe models · {summary.connectedProvidersCount} connected
+        </p>
+      </div>
+    </div>
+
+    <div class="flex items-center justify-end">
+      <div class="inline-flex rounded-lg border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-subtle,var(--app-surface-3))] p-0.5 text-[11px]">
+        {#each [
+          { value: 'all', label: 'All' },
+          { value: '30d', label: '30d' },
+          { value: '7d', label: '7d' },
+          { value: 'today', label: 'Today' },
+        ] as opt (opt.value)}
+          <button
+            type="button"
+            onclick={() => (period = opt.value as AnalyticsPeriod)}
+            class="rounded-md px-2 py-1 font-medium transition-colors cursor-pointer {period === opt.value
+              ? 'bg-purple-600/20 text-purple-700 dark:text-purple-200'
+              : 'text-text-muted hover:text-text-main'}"
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <!-- 1. Tokens Spent -->
+      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
+        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+          <span>Total Tokens Usage</span>
+          <Zap class="w-3.5 h-3.5 text-amber-400" />
+        </div>
+        <div class="flex items-baseline justify-between gap-2">
+          <span class="font-code text-lg font-bold text-text-main">
+            {fmtTokens(summary.totalTokens)}
+          </span>
+          <span class="font-code text-xs font-semibold text-emerald-400">
+            {costIn(summary.totalCost)}
+          </span>
+        </div>
+        <p class="text-[11px] text-text-subtle truncate">
+          {#if summary.promptTokens + summary.completionTokens > 0}
+            In {fmtTokens(summary.promptTokens)} · Out {fmtTokens(summary.completionTokens)} · {summary.totalRequests.toLocaleString()} reqs ({summary.successRate.toFixed(1)}%)
+          {:else if summary.totalTokens > 0}
+            Recorded project usage · {summary.totalRequests.toLocaleString()} reqs
+          {:else}
+            In 0 · Out 0 · 0 reqs ({summary.successRate.toFixed(1)}%)
+          {/if}
+        </p>
+      </div>
+
+      <!-- 2. Top Model by Tokens -->
+      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
+        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+          <span>Top Model Usage</span>
+          <TrendingUp class="w-3.5 h-3.5 text-purple-400" />
+        </div>
+        {#if summary.topModelByTokens}
+          <div class="font-code text-sm font-bold text-text-main truncate" title={summary.topModelByTokens.model}>
+            {summary.topModelByTokens.model}
+          </div>
+          <p class="text-[11px] text-text-subtle truncate">
+            {fmtTokens(summary.topModelByTokens.tokens)} tokens · {summary.topModelByTokens.requests.toLocaleString()} reqs · {costIn(summary.topModelByTokens.cost)}
+          </p>
+        {:else}
+          <div class="text-sm font-semibold text-text-subtle">No usage yet</div>
+          <p class="text-[11px] text-text-subtle">No model token traffic recorded</p>
+        {/if}
+      </div>
+
       <!-- 8. Users & Scoped API Keys -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
         <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
@@ -629,57 +682,6 @@
           <KeyRound class="w-3 h-3 text-text-subtle shrink-0" />
           <span>{summary.apiKeysTotal} keys ({summary.apiKeysActive} active · {summary.apiKeysDisabled} disabled)</span>
         </p>
-      </div>
-
-      <!-- 9. Plan, Token Budget & Cache -->
-      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5 sm:col-span-2">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Plan, Token Budget & Cache</span>
-          <Gauge class="w-3.5 h-3.5 text-purple-500 dark:text-purple-400" />
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="flex items-center gap-2">
-            <span class="rounded-full border border-purple-500/30 bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-purple-700 dark:text-purple-200">
-              {summary.planTier}
-            </span>
-            <span class="font-code text-text-main font-semibold">
-              {summary.planMode === 'unlimited'
-                ? `${fmtTokens(summary.budgetUsedTokens)} used (Unlimited)`
-                : `${fmtTokens(summary.budgetUsedTokens)} / ${fmtTokens(summary.tokenBudget)} (${summary.budgetUsedPct}%)`}
-            </span>
-          </div>
-          <span class="text-[11px] text-text-muted">
-            RPM: <span class="font-code text-text-main">{summary.rpmLimit}</span> · Cached: <span class="font-code text-emerald-600 dark:text-emerald-400">{fmtTokens(summary.cachedTokens)} ({summary.cacheHitPct}%)</span>
-          </span>
-        </div>
-        {#if summary.planMode !== 'unlimited' && summary.tokenBudget > 0}
-          <div class="h-1.5 w-full overflow-hidden rounded-full bg-[var(--proj-bg-subtle,var(--app-surface-3))]">
-            <div
-              class="h-full transition-all duration-300 {summary.budgetUsedPct >= 90 ? 'bg-rose-400' : summary.budgetUsedPct >= 70 ? 'bg-amber-400' : 'bg-purple-400'}"
-              style="width: {summary.budgetUsedPct}%"
-            ></div>
-          </div>
-        {/if}
-      </div>
-
-      <!-- 10. Limit Policies & Request Health -->
-      <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5 sm:col-span-2">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Limit Policies & Health</span>
-          <ShieldCheck class="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-baseline gap-2">
-            <span class="font-code text-lg font-bold text-text-main">{summary.limitsTotal}</span>
-            <span class="text-[11px] text-text-muted">policies</span>
-            <span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">{summary.limitsActive} active</span>
-            <span class="text-[11px] text-sky-600 dark:text-sky-300 font-medium">{summary.limitsFallback} fallback</span>
-          </div>
-          <div class="text-[11px] text-text-muted">
-            Errors: <span class="font-code font-semibold {summary.totalErrors > 0 ? 'text-rose-400' : 'text-emerald-400'}">{summary.totalErrors}</span>
-            · Success: <span class="font-code text-text-main">{summary.successRate.toFixed(1)}%</span>
-          </div>
-        </div>
       </div>
     </div>
 
@@ -744,5 +746,49 @@
         </div>
       </div>
     {/if}
+
+    <!-- Plan Usage Breakdown (below analytics cards, above Project Plans) -->
+    <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-2.5">
+      <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
+        <div class="flex items-center gap-1.5">
+          <Layers class="w-3.5 h-3.5 text-brand-400" />
+          <span>Plan Usage ({planUsageList.length})</span>
+        </div>
+        <span class="text-[10px] text-text-subtle">Users · Keys · Tokens / Reqs</span>
+      </div>
+      {#if planUsageList.length === 0}
+        <p class="text-[11px] text-text-subtle">No plans created yet for this project.</p>
+      {:else}
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          {#each planUsageList as pu (pu.id)}
+            <div class="rounded-lg border border-[var(--proj-border,var(--app-border))] bg-black/20 p-2.5 space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="text-xs font-semibold text-text-main truncate">{pu.name}</span>
+                  <span class="rounded px-1.5 py-0.2 text-[9px] font-medium bg-surface-2 text-text-muted capitalize shrink-0">
+                    {pu.period}
+                  </span>
+                </div>
+                <span class="text-[11px] font-code font-semibold text-text-main shrink-0">{pu.priceLabel}</span>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-text-muted font-code">
+                <span>{pu.usersCount} users · {pu.activeKeysCount}/{pu.keysCount} keys · {pu.modelsCount} models</span>
+                <span class="text-text-main font-semibold">{fmtTokens(pu.tokensUsed)} · {pu.requestsCount.toLocaleString()} reqs</span>
+              </div>
+              {#if pu.budgetTokens > 0}
+                <div class="h-1 w-full overflow-hidden rounded-full bg-[var(--proj-bg-subtle,var(--app-surface-3))]">
+                  <div
+                    class="h-full transition-all duration-300 {pu.usedPct >= 90 ? 'bg-rose-400' : pu.usedPct >= 70 ? 'bg-amber-400' : 'bg-brand-400'}"
+                    style="width: {pu.usedPct}%"
+                  ></div>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <div class="-mx-8 h-[7px] bg-zinc-400/15"></div>
   {/if}
 </div>

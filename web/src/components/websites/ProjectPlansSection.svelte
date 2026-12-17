@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { api, type Combo, type CurationModelItem, type ModelLimitPolicy, type Plan, type PlanInput, type PlanModelRule, type PlanPeriod } from '../../api/client'
-  import { Bold, Check, Copy, Cpu, Eye, Italic, Layers, List, ListOrdered, Loader2, Pencil, Plus, RotateCw, Search, Trash2, Underline, X } from 'lucide-svelte'
+  import { api, type Combo, type CurationModelItem, type ModelLimitPolicy, type Plan, type PlanCoupon, type PlanInput, type PlanModelRule, type PlanPeriod } from '../../api/client'
+  import { Bold, Check, Copy, Cpu, Eye, Italic, Layers, List, ListOrdered, Loader2, Pencil, Plus, RotateCw, Search, Ticket, Trash2, Underline, X } from 'lucide-svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import { portal } from '../../lib/ui/portal'
 
@@ -30,11 +30,17 @@
   let formName = $state('')
   let formDescription = $state('')
   let formPeriod = $state<PlanPeriod>('monthly')
-  let formOldPriceUsd = $state('0')
+  let formOldPriceUsd = $state('')
+  let formShowOldPrice = $state(false)
   let formBudgetUsd = $state('0')
+  let formShowCurrentPrice = $state(true)
   let formHardCutoff = $state(true)
   let formOfferLabel = $state('')
   let formIsRecommended = $state(false)
+  let formCouponEnabled = $state(false)
+  let formCoupons = $state<PlanCoupon[]>([])
+  let newCouponCode = $state('')
+  let newCouponMaxUses = $state('')
   interface PipeModelOption {
     key: string
     modelTarget: string
@@ -531,8 +537,8 @@
         ...selectedModelsMap,
         [modelTarget]: {
           selected: true,
-          rpmLimit: existing?.rpmLimit ?? '0',
-          tokensM: existing?.tokensM ?? '0',
+          rpmLimit: existing?.rpmLimit ?? '',
+          tokensM: existing?.tokensM ?? '',
           period: existing?.period ?? formPeriod,
         },
       }
@@ -542,8 +548,8 @@
   function updateModelLimit(modelTarget: string, patch: Partial<SelectedModelLimit>) {
     const existing = selectedModelsMap[modelTarget] ?? {
       selected: true,
-      rpmLimit: '0',
-      tokensM: '0',
+      rpmLimit: '',
+      tokensM: '',
       period: formPeriod,
     }
     selectedModelsMap = {
@@ -558,8 +564,8 @@
       const existing = next[m.modelTarget]
       next[m.modelTarget] = {
         selected: true,
-        rpmLimit: existing?.rpmLimit ?? '0',
-        tokensM: existing?.tokensM ?? '0',
+        rpmLimit: existing?.rpmLimit ?? '',
+        tokensM: existing?.tokensM ?? '',
         period: existing?.period ?? formPeriod,
       }
     }
@@ -600,11 +606,17 @@
     formName = ''
     formDescription = ''
     formPeriod = 'monthly'
-    formOldPriceUsd = '0'
+    formOldPriceUsd = ''
+    formShowOldPrice = false
     formBudgetUsd = '0'
+    formShowCurrentPrice = true
     formHardCutoff = true
     formOfferLabel = ''
     formIsRecommended = false
+    formCouponEnabled = false
+    formCoupons = []
+    newCouponCode = ''
+    newCouponMaxUses = ''
     formAnnouncement = ''
     formShowAnnouncement = false
     showDescPreview = false
@@ -620,11 +632,22 @@
     formName = plan.name
     formDescription = plan.description ?? ''
     formPeriod = plan.period ?? 'monthly'
-    formOldPriceUsd = plan.oldLimitMicros && plan.oldLimitMicros > 0 ? String(plan.oldLimitMicros / 1_000_000) : '0'
+    formOldPriceUsd = plan.oldLimitMicros && plan.oldLimitMicros > 0 ? String(plan.oldLimitMicros / 1_000_000) : ''
+    formShowOldPrice = Boolean(plan.oldLimitMicros && plan.oldLimitMicros > 0)
     formBudgetUsd = String((plan.limitMicros ?? 0) / 1_000_000)
+    formShowCurrentPrice = Boolean(plan.limitMicros && plan.limitMicros > 0)
     formHardCutoff = plan.hardCutoff ?? true
     formOfferLabel = plan.offerLabel ?? ''
     formIsRecommended = Boolean(plan.isRecommended)
+    formCouponEnabled = Boolean(plan.couponEnabled)
+    formCoupons = (plan.coupons ?? []).map((c) => ({
+      code: String(c.code || '').trim().toUpperCase(),
+      maxUses: Math.max(0, Math.floor(Number(c.maxUses) || 0)),
+      usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
+      enabled: c.enabled !== false,
+    }))
+    newCouponCode = ''
+    newCouponMaxUses = ''
     formAnnouncement = plan.announcement ?? ''
     formShowAnnouncement = Boolean(plan.showAnnouncement)
     showDescPreview = false
@@ -635,8 +658,8 @@
       const target = resolvePlanModelTarget(r.model)
       nextMap[target] = {
         selected: true,
-        rpmLimit: String(r.rpmLimit ?? 0),
-        tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '0',
+        rpmLimit: r.rpmLimit && r.rpmLimit > 0 ? String(r.rpmLimit) : '',
+        tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '',
         period: r.period ?? plan.period ?? 'monthly',
       }
     }
@@ -646,8 +669,8 @@
       if (!nextMap[target]) {
         nextMap[target] = {
           selected: true,
-          rpmLimit: '0',
-          tokensM: '0',
+          rpmLimit: '',
+          tokensM: '',
           period: plan.period ?? 'monthly',
         }
       }
@@ -687,8 +710,8 @@
       name,
       description: formDescription.trim(),
       period: formPeriod,
-      oldLimitMicros: oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
-      limitMicros: usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
+      oldLimitMicros: formShowOldPrice && oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
+      limitMicros: formShowCurrentPrice && usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
       rpmLimit: 0,
       tpmLimit: 0,
       concurrencyLimit: 0,
@@ -699,6 +722,13 @@
       modelRules: rules,
       offerLabel: formOfferLabel.trim(),
       isRecommended: formIsRecommended,
+      couponEnabled: formCouponEnabled,
+      coupons: formCoupons.map((c) => ({
+        code: c.code.trim().toUpperCase(),
+        maxUses: Math.max(0, Math.floor(Number(c.maxUses) || 0)),
+        usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
+        enabled: c.enabled !== false,
+      })),
       announcement: formAnnouncement.trim(),
       showAnnouncement: formShowAnnouncement,
     }
@@ -726,6 +756,33 @@
     } catch (err) {
       error = err instanceof Error ? err.message : String(err)
     }
+  }
+
+  async function togglePlanCoupons(plan: Plan) {
+    try {
+      await api.updatePlan(plan.id, { couponEnabled: !plan.couponEnabled })
+      await loadPlans()
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  function addCoupon() {
+    const code = newCouponCode.trim().toUpperCase()
+    if (!code) return
+    if (formCoupons.some((c) => c.code.toUpperCase() === code)) {
+      newCouponCode = ''
+      return
+    }
+    const maxUses = Math.max(0, Math.floor(Number(newCouponMaxUses) || 0))
+    formCoupons = [...formCoupons, { code, maxUses, usedCount: 0, enabled: true }]
+    if (!formCouponEnabled) formCouponEnabled = true
+    newCouponCode = ''
+    newCouponMaxUses = ''
+  }
+
+  function removeCoupon(code: string) {
+    formCoupons = formCoupons.filter((c) => c.code !== code)
   }
 
   function copyApiUrl() {
@@ -924,6 +981,44 @@
                 {/each}
               </div>
             {/if}
+
+            {#if plan.coupons && plan.coupons.length > 0}
+              <div class="pt-1.5 border-t border-[var(--proj-border)] space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1 text-[10px] uppercase tracking-wider text-text-subtle">
+                    <Ticket class="w-3 h-3 text-brand-400" />
+                    <span>Coupons ({plan.coupons.length})</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(plan.couponEnabled)}
+                    aria-label="Toggle coupon redemption for {plan.name}"
+                    title={plan.couponEnabled ? 'Coupons enabled — click to disable' : 'Coupons disabled — click to enable'}
+                    onclick={() => togglePlanCoupons(plan)}
+                    class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {plan.couponEnabled ? 'bg-emerald-500' : 'bg-zinc-700'}"
+                  >
+                    <span
+                      class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {plan.couponEnabled ? 'translate-x-3' : 'translate-x-0'}"
+                    ></span>
+                  </button>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  {#each plan.coupons as c (c.code)}
+                    <span
+                      class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-mono {plan.couponEnabled && c.enabled !== false
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border-border bg-surface-2/60 text-text-subtle line-through'}"
+                    >
+                      <span>{c.code}</span>
+                      <span class="text-[9px] opacity-80">
+                        ({c.usedCount ?? 0}/{c.maxUses > 0 ? c.maxUses : '∞'})
+                      </span>
+                    </span>
+                  {/each}
+                </div>
+              </div>
+            {/if}
           </div>
         </div>
       {/each}
@@ -1067,24 +1162,56 @@
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label class="flex flex-col gap-1">
-          <span class="text-xs text-text-muted">Old Price ($ USD, optional)</span>
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={formShowOldPrice}
+              aria-label="Toggle Old Price visibility"
+              title="Toggle Old Price visibility"
+              onclick={() => (formShowOldPrice = !formShowOldPrice)}
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formShowOldPrice ? 'bg-emerald-500' : 'bg-zinc-700'}"
+            >
+              <span
+                class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {formShowOldPrice ? 'translate-x-3' : 'translate-x-0'}"
+              ></span>
+            </button>
+            <span class="text-xs text-text-muted">Old Price ($ USD, optional)</span>
+          </div>
           <input
             bind:value={formOldPriceUsd}
+            disabled={!formShowOldPrice}
             inputmode="decimal"
             placeholder="e.g. 20.00"
-            class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm font-mono text-text-main"
+            class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm font-mono text-text-main disabled:opacity-45 disabled:cursor-not-allowed"
           />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-xs text-text-muted">Current Price ($ USD, 0=Free)</span>
+        </div>
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={formShowCurrentPrice}
+              aria-label="Toggle Current Price visibility"
+              title="Toggle Current Price visibility"
+              onclick={() => (formShowCurrentPrice = !formShowCurrentPrice)}
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formShowCurrentPrice ? 'bg-emerald-500' : 'bg-zinc-700'}"
+            >
+              <span
+                class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {formShowCurrentPrice ? 'translate-x-3' : 'translate-x-0'}"
+              ></span>
+            </button>
+            <span class="text-xs text-text-muted">Current Price ($ USD, 0=Free)</span>
+          </div>
           <input
             bind:value={formBudgetUsd}
+            disabled={!formShowCurrentPrice}
             inputmode="decimal"
             placeholder="e.g. 10.00"
-            class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm font-mono text-text-main"
+            class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm font-mono text-text-main disabled:opacity-45 disabled:cursor-not-allowed"
           />
-        </label>
+        </div>
       </div>
 
       <div class="space-y-3 rounded-xl border border-border bg-surface-2/50 p-3.5">
@@ -1134,6 +1261,119 @@
             class="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-main"
           />
         </div>
+      </div>
+
+      <div class="space-y-3 rounded-xl border border-border bg-surface-2/50 p-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="flex items-center gap-1.5">
+              <Ticket class="w-3.5 h-3.5 text-brand-400" />
+              <span class="text-xs font-semibold text-text-main">Coupon Codes</span>
+            </div>
+            <p class="text-[11px] text-text-subtle">
+              Only a matching active coupon purchases this plan via API. Set Max Uses to 0 for unlimited.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={formCouponEnabled}
+            aria-label="Toggle coupon codes for this plan"
+            title={formCouponEnabled ? 'Coupons enabled' : 'Coupons disabled'}
+            onclick={() => (formCouponEnabled = !formCouponEnabled)}
+            class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formCouponEnabled ? 'bg-emerald-500' : 'bg-zinc-700'}"
+          >
+            <span
+              class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {formCouponEnabled ? 'translate-x-4' : 'translate-x-0'}"
+            ></span>
+          </button>
+        </div>
+
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input
+            bind:value={newCouponCode}
+            placeholder="Coupon code (e.g. FREE100)"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addCoupon()
+              }
+            }}
+            class="flex-1 min-w-0 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-mono uppercase text-text-main"
+          />
+          <div class="flex items-center gap-1.5">
+            <input
+              type="number"
+              min="0"
+              step="1"
+              bind:value={newCouponMaxUses}
+              placeholder="Max uses (0=∞)"
+              title="Max redemptions (0 = Unlimited)"
+              class="w-28 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
+            />
+            <button
+              type="button"
+              onclick={addCoupon}
+              class="inline-flex items-center gap-1 rounded-lg bg-brand-600 hover:bg-brand-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer shrink-0"
+            >
+              <Plus class="w-3.5 h-3.5" />
+              <span>Add</span>
+            </button>
+          </div>
+        </div>
+
+        {#if formCoupons.length > 0}
+          <div class="space-y-1.5">
+            {#each formCoupons as coupon, idx (coupon.code)}
+              <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={coupon.enabled !== false}
+                    aria-label="Toggle coupon {coupon.code}"
+                    onclick={() => {
+                      formCoupons = formCoupons.map((c, i) => (i === idx ? { ...c, enabled: !(c.enabled !== false) } : c))
+                    }}
+                    class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {coupon.enabled !== false ? 'bg-emerald-500' : 'bg-zinc-700'}"
+                  >
+                    <span
+                      class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {coupon.enabled !== false ? 'translate-x-3' : 'translate-x-0'}"
+                    ></span>
+                  </button>
+                  <span class="font-mono text-xs font-semibold text-text-main truncate">{coupon.code}</span>
+                  <span class="text-[10px] font-mono text-text-subtle shrink-0">
+                    Used: {coupon.usedCount ?? 0}
+                  </span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <label class="flex items-center gap-1 text-[10px] text-text-muted">
+                    <span>Limit:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={coupon.maxUses}
+                      oninput={(e) => {
+                        const val = Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))
+                        formCoupons = formCoupons.map((c, i) => (i === idx ? { ...c, maxUses: val } : c))
+                      }}
+                      class="w-16 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] font-mono text-text-main"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onclick={() => removeCoupon(coupon.code)}
+                    class="rounded p-1 text-text-muted hover:text-red-400 cursor-pointer"
+                    title="Remove coupon"
+                  >
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       <div class="space-y-3 rounded-xl border border-border bg-surface-2/50 p-3.5">
@@ -1326,7 +1566,7 @@
                     <label class="flex flex-col gap-0.5">
                       <span class="text-[10px] text-text-subtle">Tokens M (0 = Unlim)</span>
                       <input
-                        value={sel?.tokensM ?? '0'}
+                        value={sel?.tokensM ?? ''}
                         oninput={(e) =>
                           updateModelLimit(m.modelTarget, { tokensM: (e.currentTarget as HTMLInputElement).value })}
                         inputmode="decimal"
@@ -1337,7 +1577,7 @@
                     <label class="flex flex-col gap-0.5">
                       <span class="text-[10px] text-text-subtle">RPM Limit (0 = Unlim)</span>
                       <input
-                        value={sel?.rpmLimit ?? '0'}
+                        value={sel?.rpmLimit ?? ''}
                         oninput={(e) =>
                           updateModelLimit(m.modelTarget, { rpmLimit: (e.currentTarget as HTMLInputElement).value })}
                         inputmode="numeric"

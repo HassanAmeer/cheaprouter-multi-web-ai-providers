@@ -100,32 +100,39 @@
     },
     {
       number: '02',
-      title: 'Create Project & Distribute Providers',
+      title: 'Create Project, Plans & Distribute Providers',
       icon: 'web',
       badge: 'Required',
       summary:
-        'Create a project, assign its providers and AI models in the two Manage tabs, and scope every downstream feature to those selections.',
+        'Create a project, expand its inline details section to assign providers and models, view project analytics, and create/edit plans with per-model token and RPM limits.',
       details: [
         {
           label: 'Add or Delete Projects',
           tag: 'Required',
           text: 'Open Projects and click + Add Project to add a website link (required) and title (optional), or delete projects anytime.',
-          info: 'Projects let you distribute or resell API access across multiple websites through separate API links. Each website gets only the providers and AI models you assign to it.',
+          info: 'Projects let you distribute or resell API access across multiple websites through separate API links. Each website gets only the providers, AI models, and plans you assign to it.',
         },
         {
-          label: 'Tab 1: Select Providers (Manage Sheet)',
+          label: 'Expandable Project Details Section',
           tag: 'Required',
-          text: 'Click Manage on a project card to open the right-side sheet. In the Providers tab, select which connected providers are assigned to this project.',
+          text: 'Expand any project card inline to access its full management panel — assign or add providers and AI models, inspect live Project Analytics, and manage Project Plans.',
         },
         {
-          label: 'Tab 2: Select AI Models (Manage Sheet)',
-          tag: 'Required',
-          text: 'Switch to the AI Models tab inside the Manage sheet to choose which specific AI models from those selected providers are enabled for this project.',
-          info: 'Only the providers and AI models selected across these two tabs will flow forward: only those models can be piped in Pipe Models, combined in Combos, used by Users via the project API, and counted in Project Usage & Limits.',
+          label: 'Project Analytics',
+          text: 'View project-scoped analytics inline: total requests, tokens, costs, active providers, pipe models, combos, and top models breakdown.',
         },
         {
-          label: 'Open Project Workspace',
-          text: 'Click the project card (or its website link) to open that project — this unlocks the project-scoped tabs in the sidebar for Pipe Models, Combos, Users & API Keys, and Usage.',
+          label: 'Project Plans, Offers & Per-Model Limits',
+          tag: 'Optional',
+          text: 'Create or edit pricing plans (Starter, Pro, or custom) directly inside the expanded project section — with Old vs. Current Price ($ USD), Offer Badge (e.g. 50% OFF), Recommended toggle, Announcement Message, and HTML descriptions.',
+          paragraphs: [
+            'When creating or editing a plan, models and combos are loaded directly from Pipe Models (showing custom names and custom IDs/aliases when configured, or original ones otherwise).',
+            'Select which models belong to each plan and set per-model Token Limits (in millions) and Requests Per Minute (RPM) limits (0 = Unlimited) for each plan.',
+          ],
+        },
+        {
+          label: 'Manage Sheet & Project Workspace',
+          text: 'You can also click Manage on a project card to select Providers and AI Models, or click the project card to unlock project-scoped sidebar tabs (Pipe Models, Combos, Users & API Keys, Usage).',
         },
       ],
       tab: 'projects',
@@ -135,17 +142,17 @@
       number: '03',
       title: 'Combos & Pipe Models',
       icon: 'alt_route',
-      summary: 'Both Combos and Pipe Models are optional — use either or both to route, curate models, and configure limits.',
+      summary: 'Both Combos and Pipe Models are optional — build multi-model routing pipelines in Combos, and curate names, IDs, context windows, pricing, and offers in Pipe Models.',
       details: [],
       parallelBranches: [
         {
           title: 'Combos',
           icon: 'layers',
           badge: 'Optional',
-          summary: 'Group multiple models under one virtual combo name for automatic failover or smart routing.',
+          summary: 'Group multiple models under one virtual combo name with routing strategies, smart auto-match rules, and failover.',
           bullets: [
-            'Choose a routing strategy: Fallback, Round Robin, Smart, Fusion, Cascade, or Tokenmaxxing.',
-            'Arrange model priority order, optionally add a custom system prompt or response timeout, and test draft models live.',
+            'Choose a routing strategy: Inherit, Fallback, Round Robin, Sticky, Capacity, Smart, Fusion, Tokenmaxxing, or Cascade.',
+            'Add models manually or via Smart Auto-Match Rules (pattern-based include/exclude), drag-and-drop priority order, set response timeout/grace seconds, custom system prompt, and context/token overrides, or test live.',
           ],
           tab: 'combos',
           actionLabel: 'Open Combos',
@@ -154,10 +161,11 @@
           title: 'Pipe Models (Model Gate)',
           icon: 'alt_route',
           badge: 'Optional',
-          summary: 'Control which AI models pass through to client APIs and configure per-model token limits and exhaustion.',
+          summary: 'Control which models and combos pass through to clients, and configure their identity, context, pricing, offers, token pools, RPM, and exhaustion rules in one place.',
           bullets: [
-            'Toggle the switch ON for every AI model you want active — disabled models stay hidden from clients.',
-            'Optionally customize display name, model ID/alias, context window, and input/output/cache pricing, or run a live ping test.',
+            'Toggle Active ON/OFF per model or bulk-toggle — disabled models stay hidden from clients and plans.',
+            'Expand any model card to set Custom Model Name, Custom Model ID / Alias, Context Window, Input/Cache/Output Context, Input/Cache/Output $/1M pricing ($0 = FREE, >0 = PAID), and Offer Message.',
+            'Configure per-model Token Pool (M), Consumed tracking, Reset Window (Lifetime / Monthly / Weekly / Daily), RPM limit (0 = Unlimited), and On Exhaustion (Return Error with custom message or Silent Fallback to another model/combo), plus run live ping tests.',
           ],
           tab: 'pipe-models',
           actionLabel: 'Open Pipe Models',
@@ -168,30 +176,6 @@
     },
     {
       number: '04',
-      title: 'Configure Limits & Exhaustion',
-      icon: 'account_balance_wallet',
-      summary: 'Manage token quotas, exhaustion rules, and rate limits for AI models and combos inside Pipe Models.',
-      details: [
-        {
-          label: 'Token Pool',
-          text: 'All token pools and exhaustion rules for active AI models and combos are configured inside Pipe Models.',
-        },
-        {
-          label: 'Consumed vs. Remaining',
-          text: 'Monitor real-time consumed tokens, remaining balance, and toggle entries ON/OFF per model or combo.',
-        },
-        {
-          label: 'Requests Per Minute (RPM)',
-          tag: 'Optional',
-          text: 'Leave at 0 for unlimited requests, or enter a cap (e.g. 60) to rate-limit requests per minute per user.',
-          info: 'Pipe Models is the single place to control token pools, exhaustion, and RPM caps at the project level, protecting your upstream provider credits.',
-        },
-      ],
-      tab: 'pipe-models',
-      actionLabel: 'Open Pipe Models',
-    },
-    {
-      number: '05',
       title: 'Users & Keys',
       icon: 'group',
       badge: 'Optional',
@@ -220,7 +204,7 @@
       actionLabel: 'Open Users & Keys',
     },
     {
-      number: '06',
+      number: '05',
       title: 'API Endpoints & Usage',
       icon: 'api',
       summary: 'Copy your /v1 Base URL & API keys to connect apps, and monitor live traffic and costs.',
@@ -244,7 +228,7 @@
       actionLabel: 'Open API Endpoints',
     },
     {
-      number: '07',
+      number: '06',
       title: 'Dev Tools & Bottom Settings',
       icon: 'settings',
       badge: 'Optional',
@@ -587,8 +571,8 @@
               <span class="font-code text-[11px] font-semibold text-brand-500">STEP 02</span>
               <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-emerald-500/10 text-emerald-400">Required</span>
             </div>
-            <div class="mt-1.5 text-sm font-semibold text-text-main">Projects &amp; Manage</div>
-            <div class="mt-0.5 text-xs text-text-muted">Create app &amp; select providers</div>
+            <div class="mt-1.5 text-sm font-semibold text-text-main">Projects, Analytics &amp; Plans</div>
+            <div class="mt-0.5 text-xs text-text-muted">Expand details, providers, plans &amp; limits</div>
           </button>
 
           <div class="hidden md:flex justify-center text-text-subtle">
@@ -613,12 +597,12 @@
         <span class="material-symbols-outlined text-[20px]">arrow_downward</span>
       </div>
 
-      <!-- Phase 2: Routing, Gating & Quotas -->
+      <!-- Phase 2: Routing & Pipe Models -->
       <div class="space-y-2">
         <div class="text-[11px] font-semibold uppercase tracking-wider text-text-subtle">
-          Phase 2 — Routing, Model Gate &amp; Quotas
+          Phase 2 — Routing &amp; Pipe Models
         </div>
-        <div class="grid grid-cols-1 gap-2.5 md:grid-cols-[1fr_auto_1fr_auto_1fr] md:items-center">
+        <div class="grid grid-cols-1 gap-2.5 md:grid-cols-[1fr_auto_1fr] md:items-center">
           <button
             type="button"
             onclick={() => openTabFromDiagram('combos')}
@@ -629,7 +613,7 @@
               <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-brand-500/10 text-brand-500">Optional</span>
             </div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Combos</div>
-            <div class="mt-0.5 text-xs text-text-muted">Fallback, Round Robin, Smart</div>
+            <div class="mt-0.5 text-xs text-text-muted">Strategies, rules &amp; failover</div>
           </button>
 
           <div class="hidden md:flex justify-center text-text-subtle">
@@ -646,23 +630,7 @@
               <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-brand-500/10 text-brand-500">Optional</span>
             </div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Pipe Models</div>
-            <div class="mt-0.5 text-xs text-text-muted">Switch ON models &amp; pricing</div>
-          </button>
-
-          <div class="hidden md:flex justify-center text-text-subtle">
-            <span class="material-symbols-outlined text-[20px]">arrow_forward</span>
-          </div>
-
-          <button
-            type="button"
-            onclick={() => openTabFromDiagram('pipe-models')}
-            class="h-full rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-code text-[11px] font-semibold text-brand-500">STEP 04</span>
-            </div>
-            <div class="mt-1.5 text-sm font-semibold text-text-main">Limits &amp; Exhaustion</div>
-            <div class="mt-0.5 text-xs text-text-muted">Configured in Pipe Models</div>
+            <div class="mt-0.5 text-xs text-text-muted">Name, ID, pricing, offers, pools &amp; fallback</div>
           </button>
         </div>
       </div>
@@ -683,7 +651,7 @@
             class="rounded-[10px] border border-brand-500/30 bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="font-code text-[11px] font-semibold text-brand-500">STEP 05</span>
+              <span class="font-code text-[11px] font-semibold text-brand-500">STEP 04</span>
               <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-brand-500/10 text-brand-500">Optional</span>
             </div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Users &amp; Keys</div>
@@ -695,7 +663,7 @@
             onclick={() => openTabFromDiagram('endpoint')}
             class="rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
-            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 06 · CLIENTS</div>
+            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 05 · CLIENTS</div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">/v1 Endpoints &amp; Usage</div>
             <div class="mt-0.5 text-xs text-text-muted">Copy Base URL, keys &amp; view Usage</div>
           </button>
@@ -705,7 +673,7 @@
             onclick={() => openTabFromDiagram('playground')}
             class="rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
-            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 07 · DEV TOOLS</div>
+            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 06 · DEV TOOLS</div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Playground, Token Saver &amp; CLI</div>
             <div class="mt-0.5 text-xs text-text-muted">Live test, RTK/Caveman, CLI setup</div>
           </button>

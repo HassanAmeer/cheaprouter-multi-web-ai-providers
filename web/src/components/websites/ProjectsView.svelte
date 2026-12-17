@@ -111,6 +111,82 @@
   let customProvidersAllowed = $state(true)
   let togglingCustomProviders = $state(false)
 
+  interface ProjectSystemMessageConfig {
+    enabled: boolean
+    message: string
+  }
+  let projectSystemMessages = $state<Record<string, ProjectSystemMessageConfig>>({})
+  let savingSystemMessage = $state(false)
+  let systemMessageStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
+
+  function showSystemMessageStatus(text: string, kind: 'ok' | 'err' = 'ok') {
+    systemMessageStatus = { text, kind }
+    setTimeout(() => {
+      if (systemMessageStatus?.text === text) {
+        systemMessageStatus = null
+      }
+    }, 3000)
+  }
+
+  function getProjectSystemMessage(projectId: string): ProjectSystemMessageConfig {
+    if (projectSystemMessages[projectId]) return projectSystemMessages[projectId]
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`cheaprouter_project_system_message_${projectId}`)
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<ProjectSystemMessageConfig>
+          return {
+            enabled: Boolean(parsed.enabled),
+            message: typeof parsed.message === 'string' ? parsed.message : '',
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return { enabled: false, message: '' }
+  }
+
+  async function persistProjectSystemMessage(projectId: string, next: ProjectSystemMessageConfig) {
+    projectSystemMessages = { ...projectSystemMessages, [projectId]: next }
+    try {
+      localStorage.setItem(`cheaprouter_project_system_message_${projectId}`, JSON.stringify(next))
+    } catch {
+      // ignore
+    }
+    savingSystemMessage = true
+    try {
+      await api.updateSettings({ [`projectSystemMessage_${projectId}`]: next })
+      showSystemMessageStatus(
+        next.enabled
+          ? 'System message saved and active for API calls.'
+          : 'System message disabled — will not be sent with API calls.',
+      )
+    } catch (err) {
+      showSystemMessageStatus(err instanceof Error ? err.message : 'Failed to save system message', 'err')
+    } finally {
+      savingSystemMessage = false
+    }
+  }
+
+  function updateProjectSystemMessageDraft(projectId: string, message: string) {
+    const cur = getProjectSystemMessage(projectId)
+    projectSystemMessages = {
+      ...projectSystemMessages,
+      [projectId]: { ...cur, message },
+    }
+  }
+
+  function toggleProjectSystemMessage(projectId: string) {
+    const cur = getProjectSystemMessage(projectId)
+    void persistProjectSystemMessage(projectId, { ...cur, enabled: !cur.enabled })
+  }
+
+  function saveProjectSystemMessage(projectId: string) {
+    const cur = getProjectSystemMessage(projectId)
+    void persistProjectSystemMessage(projectId, { enabled: cur.enabled, message: cur.message.trim() })
+  }
+
   function showGlobalStatus(text: string, kind: 'ok' | 'err' = 'ok') {
     globalExhaustionStatus = { text, kind }
     setTimeout(() => {
@@ -659,8 +735,10 @@
       }
       const nextProv: Record<string, string[]> = { ...projectProviders }
       const nextMod: Record<string, Record<string, string[]>> = { ...projectModelsMap }
+      const nextSysMsg: Record<string, ProjectSystemMessageConfig> = { ...projectSystemMessages }
       let changedProv = false
       let changedMod = false
+      let changedSysMsg = false
       for (const [k, v] of Object.entries(sObj)) {
         if (k.startsWith('projectProviders_') && Array.isArray(v)) {
           const pid = k.slice('projectProviders_'.length)
@@ -676,10 +754,22 @@
           try {
             localStorage.setItem(`cheaprouter_project_models_${pid}`, JSON.stringify(nextMod[pid]))
           } catch {}
+        } else if (k.startsWith('projectSystemMessage_') && v && typeof v === 'object' && !Array.isArray(v)) {
+          const pid = k.slice('projectSystemMessage_'.length)
+          const rawCfg = v as Record<string, unknown>
+          nextSysMsg[pid] = {
+            enabled: Boolean(rawCfg.enabled),
+            message: typeof rawCfg.message === 'string' ? rawCfg.message : '',
+          }
+          changedSysMsg = true
+          try {
+            localStorage.setItem(`cheaprouter_project_system_message_${pid}`, JSON.stringify(nextSysMsg[pid]))
+          } catch {}
         }
       }
       if (changedProv) projectProviders = nextProv
       if (changedMod) projectModelsMap = nextMod
+      if (changedSysMsg) projectSystemMessages = nextSysMsg
     }).catch(() => {})
     loadProviderCatalog().then(() => {
       catalogProviders = PROVIDER_CATALOG.map((p) => ({
@@ -1325,6 +1415,79 @@
           </div>
         {/if}
       </div>
+
+      <!-- Project System Message -->
+      {#if selectedProject}
+      {@const sysMsgCfg = getProjectSystemMessage(selectedProject.id)}
+      <div class="rounded-xl border border-border bg-surface-2/50 p-4 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={sysMsgCfg.enabled}
+              aria-label="Toggle Project System Message"
+              title="Enable or disable sending this system message with API calls"
+              disabled={savingSystemMessage}
+              onclick={() => toggleProjectSystemMessage(selectedProject.id)}
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {sysMsgCfg.enabled ? 'bg-emerald-500' : 'bg-zinc-700'}"
+            >
+              <span
+                class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {sysMsgCfg.enabled ? 'translate-x-3' : 'translate-x-0'}"
+              ></span>
+            </button>
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold text-text-main uppercase tracking-wider">System Message</span>
+              <span
+                class="rounded-full px-2 py-0.5 text-[10px] font-semibold border {sysMsgCfg.enabled
+                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                  : 'border-border bg-surface-2 text-text-subtle'}"
+              >
+                {sysMsgCfg.enabled ? 'ON' : 'OFF'}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onclick={() => saveProjectSystemMessage(selectedProject.id)}
+            disabled={savingSystemMessage || !sysMsgCfg.enabled}
+            class="h-8 px-3 rounded-lg text-xs font-semibold bg-brand-500 text-white hover:bg-brand-600 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+          >
+            <Save class="w-3.5 h-3.5" />
+            <span>{savingSystemMessage ? 'Saving...' : 'Save'}</span>
+          </button>
+        </div>
+
+        <p class="text-[11px] text-text-subtle">
+          When enabled, this system message is automatically attached to API calls targeting this project's selected providers and AI models. Turn it off to stop sending it.
+        </p>
+
+        <textarea
+          value={sysMsgCfg.message}
+          disabled={!sysMsgCfg.enabled}
+          oninput={(e) => updateProjectSystemMessageDraft(selectedProject.id, (e.currentTarget as HTMLTextAreaElement).value)}
+          rows={3}
+          placeholder="Enter system message (e.g. You are a helpful assistant for this project...)"
+          class="w-full rounded-lg border border-border bg-surface-1 px-3 py-2 text-xs text-text-main placeholder:text-text-subtle resize-y min-h-[76px] focus:outline-none focus:ring-0 focus:border-brand-500/40 disabled:opacity-45 disabled:cursor-not-allowed"
+        ></textarea>
+
+        {#if systemMessageStatus}
+          <div
+            class="rounded-lg border px-3 py-1.5 text-xs font-medium flex items-center gap-2 {systemMessageStatus.kind === 'err'
+              ? 'border-red-500/40 bg-red-950/60 text-red-200'
+              : 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'}"
+          >
+            {#if systemMessageStatus.kind === 'err'}
+              <AlertCircle class="w-3.5 h-3.5 text-red-400 shrink-0" />
+            {:else}
+              <Check class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            {/if}
+            <span>{systemMessageStatus.text}</span>
+          </div>
+        {/if}
+      </div>
+      {/if}
 
       <!-- Project Analytics Summary -->
       <ProjectAnalyticsPanel

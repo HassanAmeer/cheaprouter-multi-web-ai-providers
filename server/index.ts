@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const PORT = Number(process.env.SQLITE_PORT || 20131)
@@ -641,7 +641,7 @@ Bun.serve({
         db.prepare(`
           UPDATE users SET
             email = ?, name = ?, planTier = ?, planActivatedAt = ?, planExpiresAt = ?,
-            tokenBudget = ?, rpmLimit = ?, isBanned = ?, subdomain = ?,
+            tokenBudget = ?, tokensUsed = ?, rpmLimit = ?, isBanned = ?, subdomain = ?,
             allowedModels = ?, modelLimits = ?, updatedAt = ?
           WHERE id = ?
         `).run(
@@ -651,6 +651,7 @@ Bun.serve({
           body.planActivatedAt !== undefined ? (body.planActivatedAt ? String(body.planActivatedAt) : null) : existing.planActivatedAt,
           body.planExpiresAt !== undefined ? (body.planExpiresAt ? String(body.planExpiresAt) : null) : existing.planExpiresAt,
           body.tokenBudget !== undefined ? Number(body.tokenBudget) : Number(existing.tokenBudget),
+          body.tokensUsed !== undefined ? Number(body.tokensUsed) : Number(existing.tokensUsed || 0),
           body.rpmLimit !== undefined ? Number(body.rpmLimit) : Number(existing.rpmLimit),
           body.isBanned !== undefined ? (body.isBanned ? 1 : 0) : Number(existing.isBanned),
           body.subdomain !== undefined ? String(body.subdomain) : String(existing.subdomain || ''),
@@ -802,6 +803,148 @@ Bun.serve({
         ? plans.filter((p) => !p.websiteId || String(p.websiteId) === websiteId)
         : plans
       return json({ ok: true, websiteId: websiteId || null, plans: filtered })
+    }
+
+    if (
+      (pathname === '/api/external/plans/redeem-coupon' || pathname === '/api/external/coupons/redeem') &&
+      method === 'POST'
+    ) {
+      const body = await readBody(req)
+      const normalizedCode = String(body.couponCode || body.code || '').trim().toUpperCase()
+      if (!normalizedCode) {
+        return json({ error: 'couponCode is required' }, 400)
+      }
+      const websiteId = typeof body.websiteId === 'string' ? body.websiteId.trim() : ''
+      const plans = await ensureSeeded('plans')
+      const candidates = websiteId
+        ? plans.filter((p) => !p.websiteId || String(p.websiteId) === websiteId)
+        : plans
+
+      let matchedPlan: Record<string, unknown> | null = null
+      let matchedCouponIdx = -1
+      let limitReached = false
+
+      for (const p of candidates) {
+        if (!p.couponEnabled) continue
+        const coupons = Array.isArray(p.coupons) ? (p.coupons as Array<Record<string, unknown>>) : []
+        const idx = coupons.findIndex(
+          (c) => String(c?.code || '').trim().toUpperCase() === normalizedCode && c?.enabled !== false,
+        )
+        if (idx === -1) continue
+        const coupon = coupons[idx]
+        const maxUses = Math.max(0, Math.floor(Number(coupon.maxUses) || 0))
+        const usedCount = Math.max(0, Math.floor(Number(coupon.usedCount) || 0))
+        if (maxUses > 0 && usedCount >= maxUses) {
+          limitReached = true
+          continue
+        }
+        matchedPlan = p
+        matchedCouponIdx = idx
+        break
+      }
+
+      if (!matchedPlan || matchedCouponIdx === -1) {
+        return json(
+          { error: limitReached ? 'Coupon usage limit reached' : 'Invalid or inactive coupon code' },
+          limitReached ? 400 : 404,
+        )
+      }
+
+      const now = new Date()
+      const nowIso = now.toISOString()
+      const coupons = Array.isArray(matchedPlan.coupons)
+        ? (matchedPlan.coupons as Array<Record<string, unknown>>).map((c) => ({ ...c }))
+        : []
+      const targetCoupon = coupons[matchedCouponIdx]
+      const nextUsedCount = Math.max(0, Math.floor(Number(targetCoupon.usedCount) || 0)) + 1
+      const maxUses = Math.max(0, Math.floor(Number(targetCoupon.maxUses) || 0))
+      targetCoupon.usedCount = nextUsedCount
+      coupons[matchedCouponIdx] = targetCoupon
+
+      const updatedPlan = {
+        ...matchedPlan,
+        coupons,
+        updatedAt: nowIso,
+      }
+      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        'plans',
+        String(matchedPlan.id),
+        JSON.stringify(updatedPlan),
+        0,
+        nowIso,
+      )
+
+      let user: Record<string, unknown> | null = null
+      let apiKeys: unknown[] = []
+      const rawUserId = typeof body.userId === 'string' && body.userId.trim() ? body.userId.trim() : ''
+      const rawEmail = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : ''
+
+      if (rawUserId || rawEmail) {
+        let existing = rawUserId
+          ? (db.query('SELECT * FROM users WHERE id = ?').get(rawUserId) as Record<string, unknown> | null)
+          : (db.query('SELECT * FROM users WHERE email = ?').get(rawEmail) as Record<string, unknown> | null)
+        const resolvedUserId = existing ? String(existing.id) : rawUserId || `usr-${Date.now()}`
+        const expiresAt =
+          matchedPlan.period === 'daily'
+            ? new Date(now.getTime() + 86_400_000).toISOString()
+            : matchedPlan.period === 'weekly'
+              ? new Date(now.getTime() + 7 * 86_400_000).toISOString()
+              : matchedPlan.period === 'monthly'
+                ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
+                : null
+
+        if (!existing) {
+          db.prepare(`
+            INSERT INTO users (id, email, name, planTier, planActivatedAt, planExpiresAt, tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain, customProviderKeysCount, createdAt, updatedAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?)
+          `).run(
+            resolvedUserId,
+            rawEmail || `${resolvedUserId}@external.local`,
+            String(body.name || rawEmail || 'User').trim(),
+            String(matchedPlan.name || matchedPlan.id),
+            nowIso,
+            expiresAt,
+            Number(matchedPlan.limitTokens || 0),
+            Number(matchedPlan.rpmLimit || 0),
+            websiteId || null,
+            nowIso,
+            nowIso,
+          )
+        } else {
+          db.prepare(
+            'UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, tokenBudget = ?, rpmLimit = ?, updatedAt = ? WHERE id = ?',
+          ).run(
+            String(matchedPlan.name || matchedPlan.id),
+            nowIso,
+            expiresAt,
+            Number(matchedPlan.limitTokens || 0),
+            Number(matchedPlan.rpmLimit || 0),
+            nowIso,
+            resolvedUserId,
+          )
+        }
+
+        db.prepare('UPDATE api_keys SET planId = ?, rateLimitRpm = ?, tokenQuota = ? WHERE userId = ?').run(
+          String(matchedPlan.id),
+          Number(matchedPlan.rpmLimit || 0),
+          Number(matchedPlan.limitTokens || 0),
+          resolvedUserId,
+        )
+        user = db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null
+        apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(resolvedUserId)
+      }
+
+      return json({
+        ok: true,
+        purchased: true,
+        couponCode: normalizedCode,
+        usedCount: nextUsedCount,
+        maxUses,
+        remainingUses: maxUses > 0 ? Math.max(0, maxUses - nextUsedCount) : null,
+        plan: updatedPlan,
+        user,
+        apiKeys,
+      })
     }
 
     if (pathname === '/api/external/users/sync' && method === 'POST') {
@@ -1813,6 +1956,178 @@ Bun.serve({
       }
     }
 
+    if (pathname === '/api/proxy-ip/config') {
+      const all = getAllSettings()
+      const current = (all.proxyIpConfig && typeof all.proxyIpConfig === 'object' ? all.proxyIpConfig : {}) as Record<string, unknown>
+      const defaultConfig = {
+        proxyEnabled: Boolean(current.proxyEnabled),
+        proxyPoolId: typeof current.proxyPoolId === 'string' ? current.proxyPoolId : '',
+        proxyUrl: typeof current.proxyUrl === 'string' ? current.proxyUrl : '',
+        proxyList: Array.isArray(current.proxyList)
+          ? current.proxyList
+              .filter((x) => x && typeof x === 'object' && typeof (x as Record<string, unknown>).url === 'string')
+              .map((x) => {
+                const item = x as Record<string, unknown>
+                return {
+                  url: String(item.url).trim(),
+                  label: typeof item.label === 'string' ? item.label.trim() : '',
+                  enabled: item.enabled !== false,
+                }
+              })
+          : [],
+        rotationStrategy:
+          current.rotationStrategy === 'random' || current.rotationStrategy === 'failover'
+            ? current.rotationStrategy
+            : 'round-robin',
+        proxyProviders: Array.isArray(current.proxyProviders) ? current.proxyProviders.map(String) : [],
+        autoFallbackOnLimit: current.autoFallbackOnLimit !== false,
+        autoRotateKeylessOn429: current.autoRotateKeylessOn429 !== false,
+        keylessRouteTarget:
+          current.keylessRouteTarget === 'proxy' || current.keylessRouteTarget === 'warp'
+            ? current.keylessRouteTarget
+            : 'both',
+        warpEnabled: Boolean(current.warpEnabled),
+        warpMode: typeof current.warpMode === 'string' ? current.warpMode : 'proxy',
+        warpSocksUrl: typeof current.warpSocksUrl === 'string' ? current.warpSocksUrl : 'socks5://127.0.0.1:40000',
+        warpLicenseKey: typeof current.warpLicenseKey === 'string' ? current.warpLicenseKey : '',
+        warpProviders: Array.isArray(current.warpProviders) ? current.warpProviders.map(String) : [],
+      }
+      if (method === 'GET') {
+        return json(defaultConfig)
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const nextConfig = {
+          proxyEnabled: body.proxyEnabled !== undefined ? Boolean(body.proxyEnabled) : defaultConfig.proxyEnabled,
+          proxyPoolId: typeof body.proxyPoolId === 'string' ? body.proxyPoolId : defaultConfig.proxyPoolId,
+          proxyUrl: typeof body.proxyUrl === 'string' ? body.proxyUrl.trim() : defaultConfig.proxyUrl,
+          proxyList: Array.isArray(body.proxyList)
+            ? body.proxyList
+                .filter((x) => x && typeof x === 'object' && typeof (x as Record<string, unknown>).url === 'string')
+                .map((x) => {
+                  const item = x as Record<string, unknown>
+                  return {
+                    url: String(item.url).trim(),
+                    label: typeof item.label === 'string' ? item.label.trim() : '',
+                    enabled: item.enabled !== false,
+                  }
+                })
+                .filter((x) => x.url.length > 0)
+            : defaultConfig.proxyList,
+          rotationStrategy:
+            body.rotationStrategy === 'random' || body.rotationStrategy === 'failover' || body.rotationStrategy === 'round-robin'
+              ? body.rotationStrategy
+              : defaultConfig.rotationStrategy,
+          proxyProviders: Array.isArray(body.proxyProviders) ? body.proxyProviders.map(String) : defaultConfig.proxyProviders,
+          autoFallbackOnLimit:
+            body.autoFallbackOnLimit !== undefined ? Boolean(body.autoFallbackOnLimit) : defaultConfig.autoFallbackOnLimit,
+          autoRotateKeylessOn429:
+            body.autoRotateKeylessOn429 !== undefined
+              ? Boolean(body.autoRotateKeylessOn429)
+              : defaultConfig.autoRotateKeylessOn429,
+          keylessRouteTarget:
+            body.keylessRouteTarget === 'proxy' || body.keylessRouteTarget === 'warp' || body.keylessRouteTarget === 'both'
+              ? body.keylessRouteTarget
+              : defaultConfig.keylessRouteTarget,
+          warpEnabled: body.warpEnabled !== undefined ? Boolean(body.warpEnabled) : defaultConfig.warpEnabled,
+          warpMode: typeof body.warpMode === 'string' ? body.warpMode : defaultConfig.warpMode,
+          warpSocksUrl: typeof body.warpSocksUrl === 'string' ? body.warpSocksUrl.trim() : defaultConfig.warpSocksUrl,
+          warpLicenseKey: typeof body.warpLicenseKey === 'string' ? body.warpLicenseKey.trim() : defaultConfig.warpLicenseKey,
+          warpProviders: Array.isArray(body.warpProviders) ? body.warpProviders.map(String) : defaultConfig.warpProviders,
+        }
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          'proxyIpConfig',
+          JSON.stringify(nextConfig),
+        )
+        return json({ ok: true, ...nextConfig })
+      }
+    }
+
+    if (pathname === '/api/proxy-ip/warp/status' && method === 'GET') {
+      return json(getWarpCliStatus())
+    }
+
+    if (pathname === '/api/proxy-ip/warp/install' && method === 'POST') {
+      const current = getWarpCliStatus()
+      if (current.installed) {
+        return json({ ok: true, alreadyInstalled: true, ...current })
+      }
+      const installCmd =
+        'curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg && echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list && sudo apt-get update && sudo apt-get install -y cloudflare-warp'
+      try {
+        const sudoCheck = Bun.spawnSync(['sudo', '-n', 'true'], { stdout: 'pipe', stderr: 'pipe' })
+        if (sudoCheck.exitCode !== 0) {
+          return json(
+            {
+              ok: false,
+              installed: false,
+              needsSudo: true,
+              command: installCmd,
+              error: 'Root/sudo permission required to install cloudflare-warp. Run the command below in terminal.',
+            },
+            200,
+          )
+        }
+        const res = Bun.spawnSync(['bash', '-lc', installCmd], { stdout: 'pipe', stderr: 'pipe' })
+        const updated = getWarpCliStatus()
+        if (res.exitCode !== 0 && !updated.installed) {
+          return json({
+            ok: false,
+            installed: false,
+            needsSudo: false,
+            command: installCmd,
+            error: new TextDecoder().decode(res.stderr).trim() || 'WARP CLI install failed',
+          })
+        }
+        return json({ ok: true, ...updated })
+      } catch (err) {
+        return json({
+          ok: false,
+          installed: false,
+          command: installCmd,
+          error: err instanceof Error ? err.message : 'Install failed',
+        })
+      }
+    }
+
+    if (pathname === '/api/proxy-ip/warp/connect' && method === 'POST') {
+      const status = getWarpCliStatus()
+      if (!status.installed || !status.path) {
+        return json({ ok: false, error: 'warp-cli is not installed' }, 400)
+      }
+      const all = getAllSettings()
+      const cfg = (all.proxyIpConfig && typeof all.proxyIpConfig === 'object' ? all.proxyIpConfig : {}) as Record<string, unknown>
+      const mode = typeof cfg.warpMode === 'string' && cfg.warpMode ? cfg.warpMode : 'proxy'
+      Bun.spawnSync([status.path, 'registration', 'new'], { stdout: 'pipe', stderr: 'pipe' })
+      Bun.spawnSync([status.path, 'mode', mode], { stdout: 'pipe', stderr: 'pipe' })
+      const conn = Bun.spawnSync([status.path, 'connect'], { stdout: 'pipe', stderr: 'pipe' })
+      const next = getWarpCliStatus()
+      return json({
+        ok: conn.exitCode === 0,
+        error: conn.exitCode !== 0 ? new TextDecoder().decode(conn.stderr).trim() : undefined,
+        ...next,
+      })
+    }
+
+    if (pathname === '/api/proxy-ip/warp/disconnect' && method === 'POST') {
+      const status = getWarpCliStatus()
+      if (!status.installed || !status.path) {
+        return json({ ok: false, error: 'warp-cli is not installed' }, 400)
+      }
+      const disconn = Bun.spawnSync([status.path, 'disconnect'], { stdout: 'pipe', stderr: 'pipe' })
+      const next = getWarpCliStatus()
+      return json({
+        ok: disconn.exitCode === 0,
+        error: disconn.exitCode !== 0 ? new TextDecoder().decode(disconn.stderr).trim() : undefined,
+        ...next,
+      })
+    }
+
+    if (pathname.startsWith('/api/proxy-ip/resolve/') && method === 'GET') {
+      const providerId = decodeURIComponent(pathname.slice('/api/proxy-ip/resolve/'.length))
+      return json({ providerId, ...resolveProviderProxyUrls(providerId) })
+    }
+
     if (pathname.startsWith('/api/plans/') && pathname.endsWith('/keys') && method === 'GET') {
       const planId = decodeURIComponent(pathname.slice('/api/plans/'.length, -'/keys'.length))
       const keys = db.query('SELECT * FROM api_keys WHERE planId = ? ORDER BY createdAt DESC').all(planId)
@@ -1890,7 +2205,12 @@ Bun.serve({
       if (!baseUrl) {
         return json({ valid: true, id, latencyMs: 45, note: 'No custom baseUrl configured; saved in SQLite' })
       }
-      const probe = await probeUpstreamModelsLive(baseUrl, apiKey, (node?.customHeaders as Record<string, string>) || undefined)
+      const probe = await probeUpstreamModelsLive(
+        baseUrl,
+        apiKey,
+        (node?.customHeaders as Record<string, string>) || undefined,
+        String(conn?.provider || node?.id || id),
+      )
       return json({
         valid: !probe.error,
         id,
@@ -1981,7 +2301,12 @@ Bun.serve({
       const baseUrl = String(conn?.baseUrl || node?.baseUrl || '').trim()
       const apiKey = String(conn?.apiKey || node?.apiKey || '').trim()
       if (baseUrl) {
-        const probe = await probeUpstreamModelsLive(baseUrl, apiKey, (node?.customHeaders as Record<string, string>) || undefined)
+        const probe = await probeUpstreamModelsLive(
+          baseUrl,
+          apiKey,
+          (node?.customHeaders as Record<string, string>) || undefined,
+          String(conn?.provider || node?.id || id),
+        )
         return json({ provider: id, models: probe.modelDetails })
       }
       const modelIds = Array.isArray(node?.modelIds) ? node.modelIds : []
@@ -2011,7 +2336,12 @@ Bun.serve({
       for (const n of nodes) {
         const baseUrl = String(n.baseUrl || '').trim()
         if (!baseUrl) continue
-        const probe = await probeUpstreamModelsLive(baseUrl, String(n.apiKey || ''), (n.customHeaders as Record<string, string>) || undefined)
+        const probe = await probeUpstreamModelsLive(
+          baseUrl,
+          String(n.apiKey || ''),
+          (n.customHeaders as Record<string, string>) || undefined,
+          String(n.id || ''),
+        )
         if (probe.error) failed++
         else synced++
       }
@@ -2180,12 +2510,13 @@ async function probeModelChatLive(
     'Content-Type': 'application/json',
     ...((node?.customHeaders as Record<string, string>) || {}),
   }
-  if (apiKey && !apiKey.startsWith('sk-demo')) {
+  const isKeyless = !apiKey || apiKey.startsWith('sk-demo')
+  if (!isKeyless) {
     headers.Authorization = `Bearer ${apiKey}`
   }
   const start = Date.now()
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetchWithProviderProxy(providerId, endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -2194,7 +2525,7 @@ async function probeModelChatLive(
         messages: [{ role: 'user', content: prompt || 'ping' }],
       }),
       signal: AbortSignal.timeout(12000),
-    })
+    }, isKeyless)
     const latencyMs = Date.now() - start
     if (!res.ok) {
       const errText = await res.text().catch(() => '')
@@ -2217,6 +2548,154 @@ async function probeModelChatLive(
 
 console.log(`SQLite+WAL backend listening on http://localhost:${PORT} (db: ${DB_PATH}, mode: ${journalMode})`)
 
+function getWarpCliStatus(): {
+  installed: boolean
+  path: string | null
+  version: string | null
+  connected: boolean
+  statusText: string
+} {
+  let binPath: string | null = null
+  const which = Bun.spawnSync(['which', 'warp-cli'], { stdout: 'pipe', stderr: 'pipe' })
+  if (which.exitCode === 0) {
+    const p = new TextDecoder().decode(which.stdout).trim()
+    if (p) binPath = p
+  }
+  if (!binPath) {
+    for (const candidate of ['/usr/bin/warp-cli', '/usr/local/bin/warp-cli', `${process.env.HOME || ''}/.local/bin/warp-cli`]) {
+      if (candidate && existsSync(candidate)) {
+        binPath = candidate
+        break
+      }
+    }
+  }
+  if (!binPath) {
+    return { installed: false, path: null, version: null, connected: false, statusText: 'Not installed' }
+  }
+  const ver = Bun.spawnSync([binPath, '--version'], { stdout: 'pipe', stderr: 'pipe' })
+  const version = ver.exitCode === 0 ? new TextDecoder().decode(ver.stdout).trim() : null
+  const st = Bun.spawnSync([binPath, 'status'], { stdout: 'pipe', stderr: 'pipe' })
+  const statusText = (new TextDecoder().decode(st.stdout) || new TextDecoder().decode(st.stderr)).trim() || 'Unknown'
+  const connected = /\bconnected\b/i.test(statusText) && !/\bdisconnected\b/i.test(statusText)
+  return { installed: true, path: binPath, version, connected, statusText }
+}
+
+const providerRotationIdx = new Map<string, number>()
+
+function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
+  primaryProxyUrl: string | null
+  fallbackProxyUrls: string[]
+  autoFallbackOnLimit: boolean
+  rotationStrategy: string
+  source: 'proxy' | 'warp' | 'none'
+} {
+  const all = getAllSettings()
+  const cfg = (all.proxyIpConfig && typeof all.proxyIpConfig === 'object' ? all.proxyIpConfig : {}) as Record<string, unknown>
+  const proxyEnabled = Boolean(cfg.proxyEnabled)
+  const warpEnabled = Boolean(cfg.warpEnabled)
+  const autoFallbackOnLimit = cfg.autoFallbackOnLimit !== false
+  const autoRotateKeylessOn429 = cfg.autoRotateKeylessOn429 !== false
+  const keylessRouteTarget =
+    cfg.keylessRouteTarget === 'proxy' || cfg.keylessRouteTarget === 'warp' ? cfg.keylessRouteTarget : 'both'
+  const rotationStrategy =
+    cfg.rotationStrategy === 'random' || cfg.rotationStrategy === 'failover' ? cfg.rotationStrategy : 'round-robin'
+  const proxyProviders = Array.isArray(cfg.proxyProviders) ? cfg.proxyProviders.map(String) : []
+  const warpProviders = Array.isArray(cfg.warpProviders) ? cfg.warpProviders.map(String) : []
+
+  const proxyCandidates: string[] = []
+  const rawList = Array.isArray(cfg.proxyList) ? (cfg.proxyList as Array<Record<string, unknown>>) : []
+  for (const item of rawList) {
+    if (item && item.enabled !== false && typeof item.url === 'string' && item.url.trim()) {
+      const u = item.url.trim()
+      if (!proxyCandidates.includes(u)) proxyCandidates.push(u)
+    }
+  }
+  const singleProxyUrl = typeof cfg.proxyUrl === 'string' ? cfg.proxyUrl.trim() : ''
+  if (singleProxyUrl && !proxyCandidates.includes(singleProxyUrl)) proxyCandidates.push(singleProxyUrl)
+
+  const poolId = typeof cfg.proxyPoolId === 'string' ? cfg.proxyPoolId.trim() : ''
+  if (poolId) {
+    const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('proxy-pools', poolId) as { data: string } | null
+    if (row?.data) {
+      try {
+        const pool = JSON.parse(row.data) as { proxyUrl?: string }
+        if (pool.proxyUrl) {
+          const u = String(pool.proxyUrl).trim()
+          if (u && !proxyCandidates.includes(u)) proxyCandidates.push(u)
+        }
+      } catch {}
+    }
+  }
+  const warpUrl = typeof cfg.warpSocksUrl === 'string' && cfg.warpSocksUrl.trim() ? cfg.warpSocksUrl.trim() : 'socks5://127.0.0.1:40000'
+
+  const pid = String(providerId || '').trim()
+  const allowKeylessProxy = isKeyless && autoRotateKeylessOn429 && (keylessRouteTarget === 'proxy' || keylessRouteTarget === 'both')
+  const allowKeylessWarp = isKeyless && autoRotateKeylessOn429 && (keylessRouteTarget === 'warp' || keylessRouteTarget === 'both')
+
+  const hasProxy = Boolean(proxyEnabled && proxyCandidates.length > 0 && (!pid || proxyProviders.includes(pid) || allowKeylessProxy))
+  const hasWarp = Boolean(warpEnabled && warpUrl && (!pid || warpProviders.includes(pid) || allowKeylessWarp))
+
+  let rotatedProxies: string[] = []
+  if (hasProxy) {
+    if (rotationStrategy === 'random' && proxyCandidates.length > 1) {
+      const startIdx = Math.floor(Math.random() * proxyCandidates.length)
+      rotatedProxies = [...proxyCandidates.slice(startIdx), ...proxyCandidates.slice(0, startIdx)]
+    } else if (rotationStrategy === 'round-robin' && proxyCandidates.length > 1) {
+      const key = pid || '__global__'
+      const idx = (providerRotationIdx.get(key) ?? 0) % proxyCandidates.length
+      providerRotationIdx.set(key, (idx + 1) % proxyCandidates.length)
+      rotatedProxies = [...proxyCandidates.slice(idx), ...proxyCandidates.slice(0, idx)]
+    } else {
+      rotatedProxies = [...proxyCandidates]
+    }
+  }
+
+  const fallbackProxyUrls: string[] = [...rotatedProxies]
+  if (hasWarp && warpUrl && !fallbackProxyUrls.includes(warpUrl)) {
+    fallbackProxyUrls.push(warpUrl)
+  }
+
+  if (rotatedProxies.length > 0) {
+    return { primaryProxyUrl: rotatedProxies[0], fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, source: 'proxy' }
+  }
+  if (hasWarp && warpUrl) {
+    return { primaryProxyUrl: warpUrl, fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, source: 'warp' }
+  }
+  return { primaryProxyUrl: null, fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, source: 'none' }
+}
+
+async function fetchWithProviderProxy(
+  providerId: string | undefined,
+  targetUrl: string,
+  init: RequestInit,
+  isKeyless = false,
+): Promise<Response> {
+  const { primaryProxyUrl, fallbackProxyUrls, autoFallbackOnLimit } = resolveProviderProxyUrls(providerId, isKeyless)
+  const shouldRotate = autoFallbackOnLimit || isKeyless
+  let res: Response | null = null
+  try {
+    const firstOpts = primaryProxyUrl ? ({ ...init, proxy: primaryProxyUrl } as RequestInit) : init
+    res = await fetch(targetUrl, firstOpts)
+    if (!shouldRotate || (res.status !== 429 && res.status !== 403 && res.status !== 401)) {
+      return res
+    }
+  } catch (err) {
+    if (!shouldRotate || fallbackProxyUrls.length === 0) throw err
+  }
+  for (const altProxy of fallbackProxyUrls) {
+    if (!altProxy || altProxy === primaryProxyUrl) continue
+    try {
+      const retryRes = await fetch(targetUrl, { ...init, proxy: altProxy } as RequestInit)
+      if (retryRes.ok || (retryRes.status !== 429 && retryRes.status !== 403)) {
+        return retryRes
+      }
+      res = retryRes
+    } catch {}
+  }
+  if (res) return res
+  return fetch(targetUrl, init)
+}
+
 function parseFlexFloat(raw: unknown): number {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
   if (typeof raw === 'string') {
@@ -2235,6 +2714,7 @@ async function probeUpstreamModelsLive(
   baseUrl: string,
   apiKey: string,
   customHeaders?: Record<string, string>,
+  providerId?: string,
 ): Promise<{
   models: string[]
   modelDetails: Array<{
@@ -2255,12 +2735,13 @@ async function probeUpstreamModelsLive(
   const cleanBase = baseUrl.replace(/\/+$/, '')
   const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`
   const headers: Record<string, string> = { Accept: 'application/json', ...(customHeaders || {}) }
-  if (apiKey && !apiKey.startsWith('sk-demo')) {
+  const isKeyless = !apiKey || apiKey.startsWith('sk-demo')
+  if (!isKeyless) {
     headers.Authorization = `Bearer ${apiKey}`
   }
   const start = Date.now()
   try {
-    const res = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) })
+    const res = await fetchWithProviderProxy(providerId, endpoint, { headers, signal: AbortSignal.timeout(12000) }, isKeyless)
     const latencyMs = Date.now() - start
     if (!res.ok) {
       const errText = await res.text().catch(() => '')

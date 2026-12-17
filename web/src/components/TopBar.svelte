@@ -194,6 +194,11 @@
       description: 'Manage your proxy pool configurations',
       icon: 'lan',
     },
+    'proxy-ip': {
+      title: 'Proxy IP',
+      description: 'Route providers through Proxy or Cloudflare WARP',
+      icon: 'vpn_lock',
+    },
     skills: {
       title: 'Agent Skills',
       description: 'Copy a link and paste to your AI to use cheaprouter-go — no install needed',
@@ -225,8 +230,8 @@
       icon: 'tune',
     },
     plans: {
-      title: 'Limits Bank',
-      description: 'Model & combo token limits bank — per-key quota plans',
+      title: 'Plans',
+      description: 'Reusable per-key quota and model limit plans',
       icon: 'speed',
     },
     login: {

@@ -1398,6 +1398,13 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 					}
 				}
 				if baseURL, chatPath, apiKey, ok := store.resolveUpstream(providerKey); ok {
+					if sysMsg := resolveProjectSystemMessage(store, providerKey, modelID); sysMsg != "" {
+						var msgs []any
+						if rawMsgs, ok := reqMap["messages"].([]any); ok {
+							msgs = rawMsgs
+						}
+						reqMap["messages"] = append([]any{map[string]any{"role": "system", "content": sysMsg}}, msgs...)
+					}
 					reqMap["model"] = modelID
 					fwdBody, _ := json.Marshal(reqMap)
 					started := time.Now()
@@ -1956,6 +1963,65 @@ func splitProviderModel(full string) (string, string) {
 		return trimmed[:idx], trimmed[idx+1:]
 	}
 	return "", trimmed
+}
+
+func resolveProjectSystemMessage(store *mockStore, providerKey, modelID string) string {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	provLower := strings.ToLower(strings.TrimSpace(providerKey))
+	modelLower := strings.ToLower(strings.TrimSpace(modelID))
+	for k, v := range store.settings {
+		if !strings.HasPrefix(k, "projectSystemMessage_") {
+			continue
+		}
+		cfg, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		enabled, _ := cfg["enabled"].(bool)
+		msg, _ := cfg["message"].(string)
+		msg = strings.TrimSpace(msg)
+		if !enabled || msg == "" {
+			continue
+		}
+		pid := strings.TrimPrefix(k, "projectSystemMessage_")
+		if rawProvs, ok := store.settings["projectProviders_"+pid]; ok && provLower != "" {
+			provs := extractStringSlice(rawProvs)
+			if len(provs) > 0 {
+				matchedProv := false
+				for _, p := range provs {
+					if strings.ToLower(strings.TrimSpace(p)) == provLower {
+						matchedProv = true
+						break
+					}
+				}
+				if !matchedProv {
+					continue
+				}
+			}
+		}
+		if rawMods, ok := store.settings["projectModels_"+pid].(map[string]any); ok && provLower != "" && modelLower != "" {
+			for mpKey, mpVal := range rawMods {
+				if strings.ToLower(strings.TrimSpace(mpKey)) == provLower {
+					mods := extractStringSlice(mpVal)
+					if len(mods) > 0 {
+						matchedMod := false
+						for _, m := range mods {
+							if strings.ToLower(strings.TrimSpace(m)) == modelLower {
+								matchedMod = true
+								break
+							}
+						}
+						if !matchedMod {
+							return ""
+						}
+					}
+				}
+			}
+		}
+		return msg
+	}
+	return ""
 }
 
 func mockCustomModels() []map[string]any {

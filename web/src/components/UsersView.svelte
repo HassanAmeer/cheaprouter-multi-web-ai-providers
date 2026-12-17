@@ -24,6 +24,8 @@
     Copy,
     Users,
     Server,
+    Play,
+    Pause,
     X,
   } from 'lucide-svelte'
   import {

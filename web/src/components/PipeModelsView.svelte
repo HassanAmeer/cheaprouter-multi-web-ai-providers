@@ -552,7 +552,7 @@
               origOutputPrice: resolved.outputPrice,
               priceLabel: resolved.priceLabel,
               quotaMultiplier: resolved.quotaMultiplier,
-            } as CuratedModelItem)
+            } as CurationModelItem)
           }
           const matchedNode = customNodes.find(
             (n) =>
@@ -587,7 +587,7 @@
                 origOutputPrice: resolved.outputPrice,
                 priceLabel: resolved.priceLabel,
                 quotaMultiplier: resolved.quotaMultiplier,
-              } as CuratedModelItem)
+              } as CurationModelItem)
             }
           }
         }
@@ -618,7 +618,7 @@
           (a.providerId || '').localeCompare(b.providerId || '') ||
           (a.originalModelId || '').localeCompare(b.originalModelId || '')
       )
-      const dedupedMap = new Map<string, CuratedModelItem>()
+      const dedupedMap = new Map<string, CurationModelItem>()
       for (const m of rawModels) {
         const dk = `${(m.providerId || '').toLowerCase()}::${(m.originalModelId || '').toLowerCase()}`
         const existing = dedupedMap.get(dk)

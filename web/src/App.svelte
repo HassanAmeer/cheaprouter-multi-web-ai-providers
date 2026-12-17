@@ -30,6 +30,7 @@
   import MediaKindView from './components/media/MediaKindView.svelte'
   import MediaProviderDetail from './components/media/MediaProviderDetail.svelte'
   import ProxyPoolsView from './components/ProxyPoolsView.svelte'
+  import ProxyIpView from './components/ProxyIpView.svelte'
   import DatabaseView from './components/DatabaseView.svelte'
   import ProfileSettingsView from './components/ProfileSettingsView.svelte'
   import GlobalSettingsView from './components/GlobalSettingsView.svelte'
@@ -303,6 +304,7 @@
       'connections',
       'combos',
       'proxy-pools',
+      'proxy-ip',
     'database',
       'media-embedding',
       'media-image',
@@ -346,6 +348,7 @@
     'flow',
     'connections',
     'proxy-pools',
+    'proxy-ip',
     'database',
     'media-providers',
     'media-embedding',
@@ -474,12 +477,13 @@
     'media-systemone': { title: 'System One', description: 'Structured state evaluation models' },
     'media-web': { title: 'Web Fetch & Search', description: 'Configure web search and scrape tools' },
     'proxy-pools': { title: 'Proxy Pools', description: 'Manage your proxy pool configurations' },
+    'proxy-ip': { title: 'Proxy IP', description: 'Route providers through Proxy or Cloudflare WARP' },
     database: { title: 'Database', description: 'SQLite + WAL backup, import, seed, and format' },
     'console-log': { title: 'Console Log', description: 'Live server console output' },
     terminal: { title: 'Console Log', description: 'Live server console output' },
     settings: { title: 'Settings', description: 'Manage your preferences and configuration' },
     'global-settings': { title: 'Settings', description: 'Configure global defaults and test message' },
-    plans: { title: 'Limits Bank', description: 'Model & combo token limits bank — per-key quota plans' },
+    plans: { title: 'Plans', description: 'Reusable per-key quota and model limit plans' },
     jailbreak: { title: 'Persona', description: 'Per-model system-prompt injection and Gemini safety bypass' },
   }
 
@@ -865,6 +869,8 @@
               {/if}
             {:else if activeTab === 'proxy-pools'}
               <ProxyPoolsView />
+            {:else if activeTab === 'proxy-ip'}
+              <ProxyIpView {connections} />
             {:else if activeTab === 'database'}
               <DatabaseView />
             {:else if activeTab === 'console-log' || activeTab === 'terminal'}

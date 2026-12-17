@@ -27,6 +27,7 @@
     type Combo,
     type UserModelLimit,
     type APIKey,
+    type Plan,
     type UserCustomProviderKey,
   } from '../api/client'
   import { notifications } from '../lib/notifications'
@@ -53,6 +54,7 @@
     targetId: string
     targetName: string
     providerId?: string
+    customAlias?: string
     totalTokenPool?: number
   }
 
@@ -66,6 +68,9 @@
   let showKeySheet = $state(false)
   let showCustomProviderSheet = $state(false)
   let bankLimits = $state<BankModelOption[]>([])
+  let availablePlans = $state<Plan[]>([])
+  let selectedPlanId = $state('')
+  let resettingLimit = $state(false)
   let userApiKeys = $state<APIKey[]>([])
   let userCustomProviders = $state<UserCustomProviderKey[]>([])
   let togglingKeyId = $state<string | null>(null)
@@ -89,8 +94,6 @@
 
   // Selected models from Limited Bank keyed by targetId
   let selectedModelMap = $state<Record<string, UserModelLimit>>({})
-
-  const PRESET_MILLIONS = [50, 100, 200] as const
 
   function toDateInput(iso?: string): string {
     if (!iso) return ''
@@ -118,6 +121,11 @@
     formPlanExpiresAt = toDateInput(u.planExpiresAt)
     formRpmLimit = String(u.rpmLimit ?? 60)
     formIsBanned = !!u.isBanned
+    const tierLower = (u.planTier || '').trim().toLowerCase()
+    const matchedPlan = availablePlans.find(
+      (p) => p.id.toLowerCase() === tierLower || p.name.toLowerCase() === tierLower,
+    )
+    selectedPlanId = matchedPlan ? matchedPlan.id : ''
 
     const hasModelLimits = Array.isArray(u.modelLimits) && u.modelLimits.length > 0
     const inferredMode: 'unlimited' | 'limited' =
@@ -137,6 +145,7 @@
           providerId: ml.providerId,
           limitMode: ml.limitMode === 'limited' && ml.tokenLimit > 0 ? 'limited' : 'unlimited',
           tokenLimit: ml.limitMode === 'limited' ? ml.tokenLimit : 0,
+          rpmLimit: ml.rpmLimit ?? 0,
         }
       }
     } else if (u.allowedModels && u.allowedModels.trim() && u.allowedModels.trim() !== '*') {
@@ -165,7 +174,7 @@
       const websiteId = pid && pid !== 'all' ? pid : undefined
       lastLoadedUserId = userId
       lastLoadedWebsiteId = pid
-      const [usersRes, limitsRes, curationRes, combosRes, nodesRes, allKeysRes, customProvRes] = await Promise.all([
+      const [usersRes, limitsRes, curationRes, combosRes, nodesRes, allKeysRes, customProvRes, plansRes] = await Promise.all([
         api.getResellerUsers(),
         api.getLimits(websiteId).catch(() => ({ limits: [] as ModelLimitPolicy[], targets: [] as LimitsTargetOption[] })),
         api.getModelCuration().catch(() => ({ models: [] as CurationModelItem[], providers: [] as string[] })),
@@ -173,7 +182,11 @@
         api.getProviderNodes().catch(() => ({ nodes: [] })),
         api.getApiKeys().catch(() => [] as APIKey[]),
         api.getUserCustomProviders(userId).catch(() => ({ keys: [] as UserCustomProviderKey[], count: 0 })),
+        api.getPlans().catch(() => ({ plans: [] as Plan[] })),
       ])
+      availablePlans = (plansRes?.plans || []).filter(
+        (p) => !websiteId || !p.websiteId || p.websiteId === websiteId,
+      )
       userApiKeys = (allKeysRes || []).filter((k) => k.userId === userId)
       userCustomProviders = customProvRes?.keys || []
       const found = (usersRes.users || []).find((u) => u.id === userId) || null
@@ -404,14 +417,18 @@
         if (m.providerId === 'combo') continue
         const fullId = m.providerId ? `${m.providerId}/${m.originalModelId}` : m.originalModelId
         const key = fullId.toLowerCase()
-        if (!merged.has(key)) {
+        const existing = merged.get(key)
+        if (!existing) {
           merged.set(key, {
             id: `pipe-${fullId}`,
             targetType: 'model',
-            targetId: fullId,
-            targetName: m.customName || m.displayName || m.originalModelId || fullId,
+            targetId: (m.customAlias || '').trim() || fullId,
+            targetName: (m.customName || '').trim() || m.displayName || m.originalModelId || fullId,
             providerId: m.providerId,
+            customAlias: (m.customAlias || '').trim() || undefined,
           })
+        } else if (m.customAlias && !existing.customAlias) {
+          existing.customAlias = m.customAlias.trim()
         }
       }
 
@@ -452,10 +469,75 @@
     }
   })
 
+  let purchasedPlanId = $derived.by(() => {
+    const tierLower = (user?.planTier || '').trim().toLowerCase()
+    if (!tierLower) return ''
+    return (
+      availablePlans.find(
+        (p) => p.id.toLowerCase() === tierLower || p.name.toLowerCase() === tierLower,
+      )?.id || ''
+    )
+  })
+
+  let selectedPlan = $derived(availablePlans.find((p) => p.id === selectedPlanId) ?? null)
+
+  function findBankOptionForModel(rawModel: string): BankModelOption | undefined {
+    const needle = rawModel.trim().toLowerCase()
+    if (!needle) return undefined
+    return bankLimits.find(
+      (b) =>
+        b.targetId.toLowerCase() === needle ||
+        (b.customAlias && b.customAlias.toLowerCase() === needle) ||
+        b.targetName.toLowerCase() === needle ||
+        (b.providerId && `${b.providerId}/${b.targetId}`.toLowerCase() === needle),
+    )
+  }
+
+  let planScopedBankLimits = $derived.by(() => {
+    if (!selectedPlan) return bankLimits
+    const seen = new Set<string>()
+    const items: BankModelOption[] = []
+    for (const r of selectedPlan.modelRules ?? []) {
+      const raw = (r.model || '').trim()
+      if (!raw) continue
+      const key = raw.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      const meta = findBankOptionForModel(raw)
+      items.push({
+        id: `plan-${selectedPlan.id}-${raw}`,
+        targetType: meta?.targetType ?? 'model',
+        targetId: raw,
+        targetName: meta?.targetName || raw,
+        providerId: meta?.providerId || (raw.includes('/') ? raw.split('/')[0] : undefined),
+        customAlias: meta?.customAlias,
+        totalTokenPool: meta?.totalTokenPool,
+      })
+    }
+    for (const am of selectedPlan.allowedModels ?? []) {
+      const raw = (am || '').trim()
+      if (!raw) continue
+      const key = raw.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      const meta = findBankOptionForModel(raw)
+      items.push({
+        id: `plan-${selectedPlan.id}-${raw}`,
+        targetType: meta?.targetType ?? 'model',
+        targetId: raw,
+        targetName: meta?.targetName || raw,
+        providerId: meta?.providerId || (raw.includes('/') ? raw.split('/')[0] : undefined),
+        customAlias: meta?.customAlias,
+        totalTokenPool: meta?.totalTokenPool,
+      })
+    }
+    return items
+  })
+
   let filteredBankLimits = $derived.by(() => {
     const q = bankSearch.trim().toLowerCase()
-    if (!q) return bankLimits
-    return bankLimits.filter(
+    if (!q) return planScopedBankLimits
+    return planScopedBankLimits.filter(
       (item) =>
         item.targetId.toLowerCase().includes(q) ||
         (item.targetName || '').toLowerCase().includes(q) ||
@@ -466,23 +548,99 @@
   let selectedModelsList = $derived(Object.values(selectedModelMap))
 
   let limitedModelsCount = $derived(
-    bankLimits.filter((p) => {
+    planScopedBankLimits.filter((p) => {
       const m = selectedModelMap[p.targetId]
       return m?.limitMode === 'limited' && m.tokenLimit > 0
     }).length,
   )
 
   let computedTokenBudget = $derived.by(() => {
-    if (formPlanMode === 'unlimited') return 0
-    return selectedModelsList.reduce((sum, m) => {
-      if (m.limitMode === 'limited' && m.tokenLimit > 0) {
+    return planScopedBankLimits.reduce((sum, p) => {
+      const m = selectedModelMap[p.targetId]
+      if (m?.limitMode === 'limited' && m.tokenLimit > 0) {
         return sum + m.tokenLimit
       }
       return sum
     }, 0)
   })
 
+  let effectivePlanMode = $derived<'unlimited' | 'limited'>(
+    computedTokenBudget > 0 || limitedModelsCount > 0 ? 'limited' : 'unlimited',
+  )
+
+  function applyPlanPreset(planId: string) {
+    selectedPlanId = planId
+    const plan = availablePlans.find((p) => p.id === planId)
+    if (!plan) return
+    formPlanTier = plan.name
+    const now = new Date()
+    if (!formPlanActivatedAt) {
+      formPlanActivatedAt = now.toISOString().slice(0, 10)
+    }
+    if (plan.period === 'daily') {
+      formPlanExpiresAt = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10)
+    } else if (plan.period === 'weekly') {
+      formPlanExpiresAt = new Date(now.getTime() + 7 * 86_400_000).toISOString().slice(0, 10)
+    } else if (plan.period === 'monthly') {
+      formPlanExpiresAt = new Date(now.getTime() + 30 * 86_400_000).toISOString().slice(0, 10)
+    } else {
+      formPlanExpiresAt = ''
+    }
+    const rules = plan.modelRules ?? []
+    const allowed = plan.allowedModels ?? []
+    const nextMap: Record<string, UserModelLimit> = {}
+    for (const r of rules) {
+      const raw = (r.model || '').trim()
+      if (!raw) continue
+      const match = findBankOptionForModel(raw)
+      nextMap[raw] = {
+        targetId: raw,
+        targetName: match?.targetName || raw,
+        providerId: match?.providerId || (raw.includes('/') ? raw.split('/')[0] : undefined),
+        limitMode: r.tokenLimit && r.tokenLimit > 0 ? 'limited' : 'unlimited',
+        tokenLimit: r.tokenLimit && r.tokenLimit > 0 ? r.tokenLimit : 0,
+        rpmLimit: r.rpmLimit ?? 0,
+      }
+    }
+    for (const am of allowed) {
+      const raw = (am || '').trim()
+      if (!raw || nextMap[raw]) continue
+      const match = findBankOptionForModel(raw)
+      nextMap[raw] = {
+        targetId: raw,
+        targetName: match?.targetName || raw,
+        providerId: match?.providerId || (raw.includes('/') ? raw.split('/')[0] : undefined),
+        limitMode: 'unlimited',
+        tokenLimit: 0,
+        rpmLimit: 0,
+      }
+    }
+    selectedModelMap = nextMap
+    formPlanMode = Object.values(nextMap).some((m) => m.limitMode === 'limited' && m.tokenLimit > 0)
+      ? 'limited'
+      : 'unlimited'
+  }
+
+  async function resetUserLimits() {
+    if (!user || resettingLimit) return
+    resettingLimit = true
+    try {
+      await api.updateResellerUser({
+        id: user.id,
+        tokensUsed: 0,
+      })
+      notifications.success('User token usage & limits reset')
+      await loadDetail()
+      await scope.loadWebsites()
+    } catch (err) {
+      notifications.error(err instanceof Error ? err.message : 'Failed to reset limits')
+    } finally {
+      resettingLimit = false
+    }
+  }
+
   function setModelPresetUnlimited(policy: BankModelOption) {
+    const existingRpm = selectedModelMap[policy.targetId]?.rpmLimit ?? 0
     selectedModelMap = {
       ...selectedModelMap,
       [policy.targetId]: {
@@ -491,12 +649,14 @@
         providerId: policy.providerId,
         limitMode: 'unlimited',
         tokenLimit: 0,
+        rpmLimit: existingRpm,
       },
     }
   }
 
   function setModelPresetMillions(policy: BankModelOption, millions: number) {
     const cleanM = Math.max(0, Math.round(millions))
+    const existingRpm = selectedModelMap[policy.targetId]?.rpmLimit ?? 0
     selectedModelMap = {
       ...selectedModelMap,
       [policy.targetId]: {
@@ -505,6 +665,23 @@
         providerId: policy.providerId,
         limitMode: cleanM > 0 ? 'limited' : 'unlimited',
         tokenLimit: cleanM > 0 ? cleanM * 1_000_000 : 0,
+        rpmLimit: existingRpm,
+      },
+    }
+  }
+
+  function setModelRpmLimit(policy: BankModelOption, rpm: number) {
+    const cleanRpm = Math.max(0, Math.floor(rpm))
+    const existing = selectedModelMap[policy.targetId]
+    selectedModelMap = {
+      ...selectedModelMap,
+      [policy.targetId]: {
+        targetId: policy.targetId,
+        targetName: policy.targetName || policy.targetId,
+        providerId: policy.providerId,
+        limitMode: existing?.limitMode ?? 'unlimited',
+        tokenLimit: existing?.tokenLimit ?? 0,
+        rpmLimit: cleanRpm,
       },
     }
   }
@@ -562,11 +739,19 @@
     error = null
     try {
       const modelLimits: UserModelLimit[] =
-        formPlanMode === 'limited'
-          ? bankLimits.map((p) => {
+        effectivePlanMode === 'limited' || Object.keys(selectedModelMap).length > 0
+          ? planScopedBankLimits.map((p) => {
               const existing = selectedModelMap[p.targetId]
+              const rpm = existing?.rpmLimit ?? 0
               if (existing && existing.limitMode === 'limited' && existing.tokenLimit > 0) {
-                return existing
+                return {
+                  targetId: p.targetId,
+                  targetName: p.targetName || p.targetId,
+                  providerId: p.providerId,
+                  limitMode: 'limited',
+                  tokenLimit: existing.tokenLimit,
+                  rpmLimit: rpm,
+                }
               }
               return {
                 targetId: p.targetId,
@@ -574,11 +759,12 @@
                 providerId: p.providerId,
                 limitMode: 'unlimited',
                 tokenLimit: 0,
+                rpmLimit: rpm,
               }
             })
           : []
       const allowedModels =
-        formPlanMode === 'unlimited'
+        effectivePlanMode === 'unlimited' && Object.keys(selectedModelMap).length === 0
           ? '*'
           : modelLimits.map((m) => m.targetId).join(', ')
 
@@ -588,7 +774,7 @@
         email: formEmail.trim(),
         subdomain: formSubdomain.trim() || undefined,
         planTier: formPlanTier,
-        planMode: formPlanMode,
+        planMode: effectivePlanMode,
         planActivatedAt: formPlanActivatedAt
           ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString()
           : undefined,
@@ -775,7 +961,7 @@
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
         <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Plan Mode</div>
         <div class="mt-1.5 flex items-center gap-2">
-          {#if formPlanMode === 'unlimited'}
+          {#if effectivePlanMode === 'unlimited'}
             <InfinityIcon class="h-4 w-4 text-emerald-400" />
             <span class="text-base font-bold text-emerald-400">Unlimited</span>
           {:else}
@@ -789,21 +975,33 @@
       </div>
 
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-        <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Tokens Used / Budget</div>
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Tokens Used / Budget</div>
+          <button
+            type="button"
+            onclick={resetUserLimits}
+            disabled={resettingLimit}
+            title="Reset user consumed tokens to 0"
+            class="inline-flex items-center gap-1 rounded-md border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold text-text-muted hover:text-text-main hover:border-brand-500/40 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCw class="h-2.5 w-2.5 {resettingLimit ? 'animate-spin' : ''}" />
+            Reset
+          </button>
+        </div>
         <div class="mt-1.5 font-code text-base font-bold text-text-main">
           {formatNumber(user.tokensUsed)}
           <span class="text-xs font-normal text-text-muted">
-            / {formPlanMode === 'unlimited' || computedTokenBudget === 0 ? 'Unlimited' : formatTokensCompact(computedTokenBudget)}
+            / {computedTokenBudget === 0 ? 'Unlimited' : formatTokensCompact(computedTokenBudget)}
           </span>
         </div>
       </div>
 
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-        <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Limited Bank Models</div>
+        <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Pipe Models</div>
         <div class="mt-1.5 flex items-center gap-2">
           <Cpu class="h-4 w-4 text-brand-400" />
           <span class="text-base font-bold text-text-main">
-            {formPlanMode === 'unlimited'
+            {effectivePlanMode === 'unlimited'
               ? 'All Models (*)'
               : limitedModelsCount > 0
                 ? `${limitedModelsCount} Limited · ${Math.max(0, bankLimits.length - limitedModelsCount)} Unlimited`
@@ -1011,69 +1209,80 @@
 
     <!-- Plan Mode & AI Model Limits -->
     <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-5">
-      <div class="border-b border-border-subtle pb-3">
-        <h2 class="text-sm font-semibold text-text-main">Plan Access & AI Model Limits</h2>
-        <p class="text-xs text-text-muted">
-          Choose whether this user has Unlimited access by default or a Limited plan scoped to specific Limited Bank models.
-        </p>
-      </div>
-
-      <!-- Limited vs Unlimited Toggle Cards -->
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
+        <div>
+          <h2 class="text-sm font-semibold text-text-main">Plan Access & AI Model Limits</h2>
+          <p class="text-xs text-text-muted">
+            Assign a saved Plan, edit plan dates, manage per-model token limits, or reset user limits.
+          </p>
+        </div>
         <button
           type="button"
-          onclick={() => (formPlanMode = 'unlimited')}
-          class="flex items-start gap-3 rounded-[11px] border p-4 text-left transition-all cursor-pointer {formPlanMode === 'unlimited'
-            ? 'border-emerald-500/60 bg-emerald-500/10 ring-1 ring-emerald-500/30'
-            : 'border-border bg-surface-2/60 hover:border-border-subtle'}"
+          onclick={resetUserLimits}
+          disabled={resettingLimit}
+          class="inline-flex items-center gap-1.5 rounded-[9px] border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-text-main hover:border-brand-500/40 cursor-pointer disabled:opacity-50"
         >
-          <div class="mt-0.5 rounded-lg bg-emerald-500/15 p-2 text-emerald-400">
-            <InfinityIcon class="h-4 w-4" />
-          </div>
-          <div class="flex-1">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-text-main">Unlimited (Default)</span>
-              {#if formPlanMode === 'unlimited'}
-                <span class="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">Active</span>
-              {/if}
-            </div>
-            <p class="mt-1 text-[11px] text-text-muted">
-              No token cap. User can access all available AI models without per-model limits.
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onclick={() => (formPlanMode = 'limited')}
-          class="flex items-start gap-3 rounded-[11px] border p-4 text-left transition-all cursor-pointer {formPlanMode === 'limited'
-            ? 'border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/30'
-            : 'border-border bg-surface-2/60 hover:border-border-subtle'}"
-        >
-          <div class="mt-0.5 rounded-lg bg-amber-500/15 p-2 text-amber-400">
-            <ShieldAlert class="h-4 w-4" />
-          </div>
-          <div class="flex-1">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-text-main">Limited</span>
-              {#if formPlanMode === 'limited'}
-                <span class="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-400">Active</span>
-              {/if}
-            </div>
-            <p class="mt-1 text-[11px] text-text-muted">
-              Restrict user to chosen AI models from the Limited Bank and assign token limits (e.g. 50M, 100M, 200M, or Unlimited).
-            </p>
-          </div>
+          <RotateCw class="h-3.5 w-3.5 {resettingLimit ? 'animate-spin' : ''}" />
+          {resettingLimit ? 'Resetting...' : 'Reset Limit & Usage'}
         </button>
       </div>
 
-      {#if formPlanMode === 'limited'}
-        <!-- Choose from Limited Bank -->
+      <!-- Plan Selector & Plan Dates -->
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-[11px] border border-border bg-surface-2/40 p-3.5">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <label class="text-[11px] font-medium text-text-muted">Assign Plan</label>
+            {#if user?.planTier}
+              <span class="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                Purchased: {user.planTier}
+              </span>
+            {/if}
+          </div>
+          <CustomSelect
+            bind:value={selectedPlanId}
+            onChange={(v) => applyPlanPreset(v)}
+            ariaLabel="Assign Plan"
+            options={
+              availablePlans.length > 0
+                ? availablePlans.map((p) => ({
+                    value: p.id,
+                    label:
+                      p.id === purchasedPlanId
+                        ? `${p.name} (${p.period}) ★ Purchased`
+                        : `${p.name} (${p.period})`,
+                  }))
+                : [{ value: '', label: 'No plans created yet' }]
+            }
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="user-plan-activated-date" class="text-[11px] font-medium text-text-muted">Plan Start Date</label>
+          <input
+            id="user-plan-activated-date"
+            type="date"
+            bind:value={formPlanActivatedAt}
+            class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main focus:border-brand-500/40 focus:outline-none"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="user-plan-expiry-date" class="text-[11px] font-medium text-text-muted">Plan Expiry Date</label>
+          <input
+            id="user-plan-expiry-date"
+            type="date"
+            bind:value={formPlanExpiresAt}
+            class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main focus:border-brand-500/40 focus:outline-none"
+          />
+        </div>
+      </div>
+
+        <!-- Choose from Pipe Models -->
         <div class="space-y-4 rounded-[11px] border border-border bg-surface-2/40 p-4">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="flex items-center gap-2">
               <h3 class="text-xs font-semibold uppercase tracking-wide text-text-main">
-                Choose from Limited Bank
+                Choose from Pipe Models
               </h3>
               <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold text-brand-400">
                 AI Models for Limited
@@ -1083,8 +1292,8 @@
               <div class="relative inline-flex items-center">
                 <button
                   type="button"
-                  aria-label="Limited Bank info"
-                  title="Only AI models configured and passed through the Limited Bank can be chosen here."
+                  aria-label="Pipe Models info"
+                  title="Only AI models configured and active in Pipe Models can be chosen here."
                   onmouseenter={() => (showBankTooltip = true)}
                   onmouseleave={() => (showBankTooltip = false)}
                   onfocus={() => (showBankTooltip = true)}
@@ -1114,7 +1323,7 @@
                 <input
                   type="text"
                   bind:value={bankSearch}
-                  placeholder="Filter Limited Bank models..."
+                  placeholder="Filter Pipe Models..."
                   class="w-52 rounded-[8px] border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
                 />
               </div>
@@ -1134,11 +1343,15 @@
 
           {#if bankLimits.length === 0}
             <div class="rounded-[10px] border border-dashed border-border bg-surface p-6 text-center text-xs text-text-muted">
-              No AI models are currently configured in the Limited Bank. Add models in Limits Bank first to assign them here.
+              No AI models are currently configured in Pipe Models. Add or enable models in Pipe Models first to assign them here.
+            </div>
+          {:else if planScopedBankLimits.length === 0}
+            <div class="rounded-[10px] border border-dashed border-border bg-surface p-6 text-center text-xs text-text-muted">
+              No AI models are assigned to this plan.
             </div>
           {:else if filteredBankLimits.length === 0}
             <div class="rounded-[10px] border border-dashed border-border bg-surface p-6 text-center text-xs text-text-muted">
-              No Limited Bank models match "{bankSearch}".
+              No models match "{bankSearch}".
             </div>
           {:else}
             <div class="space-y-2.5">
@@ -1146,8 +1359,9 @@
                 {@const chosen = selectedModelMap[policy.targetId]}
                 {@const isLimited = !!chosen && chosen.limitMode === 'limited' && chosen.tokenLimit > 0}
                 {@const currentMillions = getModelMillions(chosen)}
+                {@const currentRpm = chosen?.rpmLimit ?? 0}
                 <div
-                  class="rounded-[10px] border p-3.5 transition-colors {isLimited
+                  class="rounded-[10px] border p-3.5 transition-colors {isLimited || currentRpm > 0
                     ? 'border-amber-500/50 bg-surface'
                     : 'border-border-subtle bg-surface/70 hover:border-border'}"
                 >
@@ -1166,41 +1380,20 @@
                       {/if}
                       {#if policy.totalTokenPool && policy.totalTokenPool > 0}
                         <span class="text-[10px] text-text-subtle">
-                          Bank Pool: {formatTokensCompact(policy.totalTokenPool)}
+                          Pool: {formatTokensCompact(policy.totalTokenPool)}
                         </span>
                       {/if}
                     </div>
 
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      {#each PRESET_MILLIONS as preset}
-                        <button
-                          type="button"
-                          onclick={() => setModelPresetMillions(policy, preset)}
-                          class="rounded-[7px] border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer {isLimited && currentMillions === preset
-                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                            : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
-                        >
-                          {preset}M
-                        </button>
-                      {/each}
-
-                      <button
-                        type="button"
-                        onclick={() => setModelPresetUnlimited(policy)}
-                        class="rounded-[7px] border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer {!isLimited
-                          ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                          : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
-                      >
-                        Unlimited
-                      </button>
-
-                      <div class="flex items-center gap-1 ml-1">
+                    <div class="flex flex-wrap items-center gap-3">
+                      <label class="flex items-center gap-1.5">
+                        <span class="text-[10px] text-text-subtle">Tokens (M)</span>
                         <input
                           type="number"
                           min="0"
-                          step="10"
-                          value={isLimited ? currentMillions : ''}
-                          placeholder="Unlimited"
+                          step="1"
+                          value={isLimited ? currentMillions : 0}
+                          placeholder="0 = Unlimited"
                           oninput={(e) => {
                             const raw = (e.currentTarget as HTMLInputElement).value
                             if (raw === '' || Number(raw) <= 0) {
@@ -1213,8 +1406,25 @@
                             ? 'border-amber-500/60 bg-surface-2'
                             : 'border-border bg-surface-2'}"
                         />
-                        <span class="text-[11px] text-text-subtle">M</span>
-                      </div>
+                      </label>
+
+                      <label class="flex items-center gap-1.5">
+                        <span class="text-[10px] text-text-subtle">RPM</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={currentRpm}
+                          placeholder="0 = Unlimited"
+                          oninput={(e) => {
+                            const raw = (e.currentTarget as HTMLInputElement).value
+                            setModelRpmLimit(policy, Number(raw) || 0)
+                          }}
+                          class="w-20 rounded-[7px] border px-2 py-1 font-code text-[11px] text-text-main focus:border-brand-500/40 focus:outline-none {currentRpm > 0
+                            ? 'border-brand-500/60 bg-surface-2'
+                            : 'border-border bg-surface-2'}"
+                        />
+                      </label>
                     </div>
                   </div>
                 </div>
@@ -1222,7 +1432,6 @@
             </div>
           {/if}
         </div>
-      {/if}
     </div>
   {/if}
 </div>

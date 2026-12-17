@@ -80,6 +80,7 @@ export interface UserModelLimit {
   providerId?: string
   limitMode: 'limited' | 'unlimited'
   tokenLimit: number
+  rpmLimit?: number
 }
 
 export interface ResellerUser {
@@ -369,6 +370,13 @@ export interface PlanModelRule {
   period?: PlanPeriod
 }
 
+export interface PlanCoupon {
+  code: string
+  maxUses: number
+  usedCount: number
+  enabled: boolean
+}
+
 export interface Plan {
   id: string
   websiteId?: string
@@ -385,6 +393,8 @@ export interface Plan {
   hardCutoff: boolean
   allowedModels: string[]
   modelRules?: PlanModelRule[]
+  couponEnabled?: boolean
+  coupons?: PlanCoupon[]
   offerLabel?: string
   isRecommended?: boolean
   announcement?: string
@@ -2912,6 +2922,86 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Proxy IP (Proxy + Cloudflare WARP per-provider routing)
+  getProxyIpConfig: () =>
+    request<{
+      proxyEnabled: boolean
+      proxyPoolId: string
+      proxyUrl: string
+      proxyList: Array<{ url: string; label?: string; enabled: boolean }>
+      rotationStrategy: 'round-robin' | 'random' | 'failover'
+      proxyProviders: string[]
+      autoFallbackOnLimit: boolean
+      autoRotateKeylessOn429: boolean
+      keylessRouteTarget: 'proxy' | 'warp' | 'both'
+      warpEnabled: boolean
+      warpMode: string
+      warpSocksUrl: string
+      warpLicenseKey: string
+      warpProviders: string[]
+    }>('/api/proxy-ip/config'),
+  updateProxyIpConfig: (payload: {
+    proxyEnabled?: boolean
+    proxyPoolId?: string
+    proxyUrl?: string
+    proxyList?: Array<{ url: string; label?: string; enabled: boolean }>
+    rotationStrategy?: 'round-robin' | 'random' | 'failover'
+    proxyProviders?: string[]
+    autoFallbackOnLimit?: boolean
+    autoRotateKeylessOn429?: boolean
+    keylessRouteTarget?: 'proxy' | 'warp' | 'both'
+    warpEnabled?: boolean
+    warpMode?: string
+    warpSocksUrl?: string
+    warpLicenseKey?: string
+    warpProviders?: string[]
+  }) =>
+    request<{ ok: boolean }>('/api/proxy-ip/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getWarpCliStatus: () =>
+    request<{
+      installed: boolean
+      path: string | null
+      version: string | null
+      connected: boolean
+      statusText: string
+    }>('/api/proxy-ip/warp/status'),
+  installWarpCli: () =>
+    request<{
+      ok: boolean
+      installed?: boolean
+      alreadyInstalled?: boolean
+      needsSudo?: boolean
+      command?: string
+      path?: string | null
+      version?: string | null
+      connected?: boolean
+      statusText?: string
+      error?: string
+    }>('/api/proxy-ip/warp/install', { method: 'POST' }),
+  connectWarpCli: () =>
+    request<{
+      ok: boolean
+      installed: boolean
+      path: string | null
+      version: string | null
+      connected: boolean
+      statusText: string
+      error?: string
+    }>('/api/proxy-ip/warp/connect', { method: 'POST' }),
+  disconnectWarpCli: () =>
+    request<{
+      ok: boolean
+      installed: boolean
+      path: string | null
+      version: string | null
+      connected: boolean
+      statusText: string
+      error?: string
+    }>('/api/proxy-ip/warp/disconnect', { method: 'POST' }),
 
   // CLI Tools status
   getCliToolsStatuses: () =>
