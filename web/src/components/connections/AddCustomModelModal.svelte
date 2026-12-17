@@ -329,7 +329,7 @@
           type="text"
           bind:value={modelName}
           placeholder={cleanId || 'e.g. Claude Opus 4.5'}
-          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40"
         />
       </div>
     {/if}
@@ -350,7 +350,7 @@
           }}
           onkeydown={handleKeyDown}
           placeholder="e.g. claude-opus-4-5 — paste a list to add several"
-          class="flex-1 px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+          class="flex-1 px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40"
         />
       </div>
       {#if isPaste}
@@ -395,7 +395,7 @@
             type="text"
             bind:value={endpointPath}
             placeholder="e.g. /v1/systemone or /chat/completions"
-            class="w-full px-3 py-2 text-sm font-mono border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+            class="w-full px-3 py-2 text-sm font-mono border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40"
           />
           <p class="text-[11px] text-text-muted mt-1">
             Override the provider default endpoint for this model only.
@@ -514,7 +514,7 @@
                 bind:value={customPayload}
                 rows={5}
                 placeholder={DEMO_PAYLOADS[stateFormat]}
-                class="w-full px-3 py-2 text-xs font-mono border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+                class="w-full px-3 py-2 text-xs font-mono border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40"
               ></textarea>
 
               <div>

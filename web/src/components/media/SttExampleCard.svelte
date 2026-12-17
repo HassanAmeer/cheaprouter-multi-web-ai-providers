@@ -204,7 +204,7 @@
           <input
             bind:value={selectedModel}
             placeholder="Enter model id"
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
           />
         </div>
       </div>
@@ -276,7 +276,7 @@
           <input
             bind:value={language}
             placeholder="e.g. en, vi, id, ja (auto-detect if empty)"
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
           />
         </div>
       </div>
@@ -290,7 +290,7 @@
           <input
             bind:value={prompt}
             placeholder="optional context to improve accuracy"
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main"
           />
         </div>
       </div>
@@ -308,7 +308,7 @@
             max="1"
             bind:value={temperature}
             placeholder="0 - 1 (default 0)"
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main"
           />
         </div>
       </div>
@@ -391,7 +391,7 @@
             bind:value={numSpeakers}
             disabled={diarize}
             placeholder="auto-detect"
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main disabled:opacity-50"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main disabled:opacity-50"
           />
         </div>
       </div>

@@ -1648,45 +1648,13 @@
                     </div>
                   </div>
 
-                  <!-- Limit Policy (POOL / RPM / TPM inside Right Panel) -->
+                  <!-- Consumed Tokens inside Right Panel -->
                   {#if limitDraft}
-                    {@const poolTokens = Math.floor((Number(limitDraft.totalTokenPoolM) || 0) * 1_000_000)}
-                    {@const usagePct = poolTokens > 0 ? Math.min(100, Math.round((limitDraft.consumedTokens / poolTokens) * 100)) : 0}
                     <div class="pt-3 border-t border-[#2b2240]">
-                      <div class="grid grid-cols-[1fr_1fr_auto] gap-3 items-start">
-                        <div class="min-w-0">
-                          <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">POOL BALANCE (M)</div>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.1"
-                            bind:value={limitDraft.totalTokenPoolM}
-                            placeholder="0 (unlimited)"
-                            title="0 for unlimited"
-                            class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2 py-1 text-xs font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
-                          />
-                        </div>
-                        <div class="min-w-0">
-                          <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">RPM</div>
-                          <input
-                            type="number"
-                            min="0"
-                            bind:value={limitDraft.rpmLimit}
-                            placeholder="0 (unlimited)"
-                            title="0 for unlimited"
-                            class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2 py-1 text-xs font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
-                          />
-                        </div>
-                        <div class="shrink-0 pl-1 text-right">
-                          <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">CONSUMED</div>
-                          <div class="border border-transparent py-1 text-xs font-mono text-[#ece9f2] flex items-center justify-end gap-1.5">
-                            <span>{formatTokens(limitDraft.consumedTokens)}</span>
-                            {#if poolTokens > 0}
-                              <span class="text-[10px] font-semibold {usagePct >= 90 ? 'text-red-400' : usagePct >= 75 ? 'text-amber-400' : 'text-[#10b981]'}">
-                                ({usagePct}%)
-                              </span>
-                            {/if}
-                          </div>
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="text-[9px] font-mono text-[#7d7296] tracking-wider">CONSUMED</div>
+                        <div class="text-xs font-mono text-[#ece9f2]">
+                          {formatTokens(limitDraft.consumedTokens)}
                         </div>
                       </div>
                     </div>

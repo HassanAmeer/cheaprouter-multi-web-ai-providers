@@ -108,6 +108,22 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+@layer base {
+  input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset']),
+  textarea,
+  select {
+    outline: none;
+  }
+
+  input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset']):not(.border-0):not(.border-none):not(.bg-transparent):focus,
+  textarea:not(.border-0):not(.border-none):not(.bg-transparent):focus,
+  select:not(.border-0):not(.border-none):not(.bg-transparent):focus {
+    outline: none;
+    border-color: color-mix(in srgb, var(--color-brand-500) 40%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-brand-500) 14%, transparent);
+  }
+}
+
 /* Tap target: brings a control's hit area to the 44x44px thumb minimum
  * without changing its drawn size (R-03, antislop-layoutmobile). An icon
  * button at 16px is pixel-accurate for a cursor, not for a thumb. */
@@ -1113,9 +1129,9 @@ body {
 }
 
 .ios-page .ios-card input:not([type='checkbox']):not([type='radio']):focus {
-  border-color: var(--ios-tint);
+  border-color: color-mix(in srgb, var(--ios-tint) 45%, transparent);
   background: var(--color-surface);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ios-tint) 18%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ios-tint) 16%, transparent);
 }
 
 .ios-page .ios-card input[type='checkbox'] {

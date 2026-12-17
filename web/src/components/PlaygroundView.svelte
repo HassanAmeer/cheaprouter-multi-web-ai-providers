@@ -258,7 +258,7 @@
           onkeydown={onKeydown}
           rows="2"
           placeholder="Type a prompt… (Enter to send, Shift+Enter for a new line)"
-          class="max-h-48 min-h-[2.75rem] flex-1 resize-y rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500"
+          class="max-h-48 min-h-[2.75rem] flex-1 resize-y rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
         ></textarea>
         <button
           type="button"
@@ -280,7 +280,7 @@
       <button
         type="button"
         onclick={() => (openMenu = openMenu === 'provider' ? null : 'provider')}
-        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 focus:outline-none focus:ring-1 focus:ring-brand-500"
+        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 focus:outline-none focus:ring-1 focus:ring-brand-500/20"
       >
         <span class="truncate font-medium">{selectedProviderLabel}</span>
         <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'provider' ? 'rotate-180' : ''}">expand_more</span>
@@ -317,7 +317,7 @@
         onchange={saveKey}
         placeholder="sk-..."
         autocomplete="off"
-        class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 font-code text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500"
+        class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 font-code text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
       />
     </label>
 
@@ -340,7 +340,7 @@
       <button
         type="button"
         onclick={() => (openMenu = openMenu === 'model' ? null : 'model')}
-        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left font-code text-xs text-text-main transition-colors hover:border-brand-500/50 focus:outline-none focus:ring-1 focus:ring-brand-500"
+        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left font-code text-xs text-text-main transition-colors hover:border-brand-500/50 focus:outline-none focus:ring-1 focus:ring-brand-500/20"
       >
         <span class="truncate">{model || 'Select model…'}</span>
         <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'model' ? 'rotate-180' : ''}">expand_more</span>
@@ -354,7 +354,7 @@
                 type="text"
                 bind:value={model}
                 placeholder={provider ? `${provider}/model-id` : 'provider/model'}
-                class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 font-code text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500"
+                class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 font-code text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
               />
             </div>
           {:else}

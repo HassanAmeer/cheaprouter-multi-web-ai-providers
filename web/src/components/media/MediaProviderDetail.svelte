@@ -742,7 +742,7 @@
                 min="1"
                 bind:value={stickyLimit}
                 onchange={handleStickyLimitChange}
-                class="w-16 px-2 py-1 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-brand-500"
+                class="w-16 px-2 py-1 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-brand-500/40"
               />
             </div>
           {/if}
@@ -1017,7 +1017,7 @@
           <div class="w-full min-w-0 flex-1 relative">
             <input
               bind:value={exampleInput}
-              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
             {#if exampleInput}
               <button
@@ -1046,7 +1046,7 @@
           <div class="w-full min-w-0 flex-1 relative">
             <input
               bind:value={exampleInput}
-              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
             {#if exampleInput}
               <button
@@ -1083,7 +1083,7 @@
           <div class="w-full min-w-0 flex-1 relative">
             <input
               bind:value={exampleInput}
-              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
             {#if exampleInput}
               <button
@@ -1103,7 +1103,7 @@
             <input
               type="text"
               bind:value={exampleInput}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1124,7 +1124,7 @@
             <input
               bind:value={exampleInput}
               placeholder="Situation, support ticket, or text to evaluate"
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1134,7 +1134,7 @@
             <input
               bind:value={exampleQuestion}
               placeholder="Enter evaluation question or criteria"
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1144,7 +1144,7 @@
           <div class="w-full min-w-0 flex-1 relative">
             <input
               bind:value={exampleInput}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1169,7 +1169,7 @@
               min="1"
               max="100"
               bind:value={maxResults}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1179,7 +1179,7 @@
             <input
               type="text"
               bind:value={country}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1189,7 +1189,7 @@
             <input
               type="text"
               bind:value={language}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1199,7 +1199,7 @@
           <div class="w-full min-w-0 flex-1">
             <input
               bind:value={exampleInput}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1224,7 +1224,7 @@
               type="number"
               min="0"
               bind:value={fetchMaxChars}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
             />
           </div>
         </div>
@@ -1301,7 +1301,7 @@
           type="password"
           bind:value={newConnKey}
           placeholder="Enter API key"
-          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500 font-mono"
+          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500/40 font-mono"
         />
       </div>
       <div class="flex flex-col gap-1.5">
@@ -1310,7 +1310,7 @@
           type="text"
           bind:value={newConnName}
           placeholder="e.g. Primary Account"
-          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500"
+          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500/40"
         />
       </div>
       <div class="flex items-center justify-end gap-2 pt-2 border-t border-border">
@@ -1358,12 +1358,12 @@
         <input
           type="text"
           bind:value={editConnName}
-          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500"
+          class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500/40"
         />
       </div>
       <div class="flex items-center justify-between py-1">
         <span class="text-xs font-medium text-text-muted">Active</span>
-        <input type="checkbox" bind:checked={isEditingActive} class="size-4 rounded text-brand-500 focus:ring-brand-500" />
+        <input type="checkbox" bind:checked={isEditingActive} class="size-4 rounded text-brand-500 focus:ring-brand-500/20" />
       </div>
       <div class="flex items-center justify-end gap-2 pt-2 border-t border-border">
         <button

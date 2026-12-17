@@ -82,7 +82,7 @@
       onkeydown={(e) => {
         if (e.key === 'Enter') add()
       }}
-      class="flex-1 px-3 py-2 rounded-[10px] bg-surface-2 border border-border text-text-main text-sm outline-none focus:border-brand-500"
+      class="flex-1 px-3 py-2 rounded-[10px] bg-surface-2 border border-border text-text-main text-sm outline-none focus:border-brand-500/40"
     />
     <CustomSelect
       bind:value={mode}

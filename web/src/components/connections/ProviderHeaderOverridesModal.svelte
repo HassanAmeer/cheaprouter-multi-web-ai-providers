@@ -180,7 +180,7 @@
                     const value = (e.target as HTMLInputElement).value
                     rows = rows.map((r, i) => (i === index ? { ...r, key: value } : r))
                   }}
-                  class="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-text-main outline-none focus:border-primary"
+                  class="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-text-main outline-none focus:border-primary/40"
                 />
                 <input
                   type="text"
@@ -191,7 +191,7 @@
                     const value = (e.target as HTMLInputElement).value
                     rows = rows.map((r, i) => (i === index ? { ...r, value } : r))
                   }}
-                  class="min-w-0 flex-[2] rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-text-main outline-none focus:border-primary"
+                  class="min-w-0 flex-[2] rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-text-main outline-none focus:border-primary/40"
                 />
                 <button
                   type="button"

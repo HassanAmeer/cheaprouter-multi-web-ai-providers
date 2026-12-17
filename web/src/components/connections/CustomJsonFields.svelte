@@ -26,7 +26,7 @@
   let nextFieldId = 0
 
   const textareaCls =
-    'w-full rounded-[10px] border border-transparent bg-surface-2 p-3 font-mono text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500/40'
+    'w-full rounded-[10px] border border-transparent bg-surface-2 p-3 font-mono text-sm text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/20 focus:border-brand-500/40'
   const defaultTemplateText = JSON.stringify(CUSTOM_JSON_DEFAULT_TEMPLATE, null, 2)
 
   function changeMode(mode: CustomJsonForm['templateMode']) {

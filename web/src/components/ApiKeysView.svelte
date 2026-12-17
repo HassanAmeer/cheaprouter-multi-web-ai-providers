@@ -280,7 +280,7 @@ curl -X POST ${baseUrl}/api/keys \\
         type="text"
         bind:value={name}
         placeholder="Name (e.g. ci-runner, laptop)"
-        class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500"
+        class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
       />
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <input
@@ -288,14 +288,14 @@ curl -X POST ${baseUrl}/api/keys \\
           inputmode="numeric"
           bind:value={tokenQuota}
           placeholder="Token budget (0 = unlimited)"
-          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500"
+          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
         />
         <input
           type="text"
           inputmode="numeric"
           bind:value={contextLimit}
           placeholder="Context limit (0 = model default)"
-          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500"
+          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
         />
       </div>
       <div class="flex items-center gap-3">

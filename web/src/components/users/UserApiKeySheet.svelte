@@ -396,7 +396,7 @@
               type="text"
               bind:value={newKeyName}
               placeholder="Code Work"
-              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500"
+              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500/40"
             />
           </div>
           <div class="flex-1 min-w-0 space-y-1">
@@ -408,7 +408,7 @@
               id="user-new-key-expiry"
               type="date"
               bind:value={newKeyExpiry}
-              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500"
+              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500/40"
             />
           </div>
           <button

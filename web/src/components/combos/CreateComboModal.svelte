@@ -512,7 +512,7 @@
         bind:value={customPrompt}
         placeholder="Leave empty to use the global system prompt"
         rows={3}
-        class="w-full min-h-[80px] rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500"
+        class="w-full min-h-[80px] rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500/40"
       />
       <p class="text-[10px] text-text-muted mt-0.5">
         Optional system prompt used only by this combo. When set, it replaces the
@@ -535,7 +535,7 @@
             step="any"
             placeholder="Off"
             bind:value={timeoutInput}
-            class="w-24 rounded-lg border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500 {timeoutError ? 'border-red-500' : 'border-border'}"
+            class="w-24 rounded-lg border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500/40 {timeoutError ? 'border-red-500' : 'border-border'}"
           />
           <span class="text-sm text-text-muted">seconds</span>
         </div>
@@ -557,7 +557,7 @@
             placeholder={String(DEFAULT_FIRST_TOKEN_GRACE_SECONDS)}
             disabled={!timeoutMs}
             bind:value={graceInput}
-            class="w-24 rounded-lg border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500 disabled:cursor-not-allowed {graceError ? 'border-red-500' : 'border-border'}"
+            class="w-24 rounded-lg border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500/40 disabled:cursor-not-allowed {graceError ? 'border-red-500' : 'border-border'}"
           />
           <span class="text-sm text-text-muted">seconds</span>
         </div>
@@ -614,7 +614,7 @@
                   value={rule.pattern}
                   oninput={(e) => (rule.pattern = e.currentTarget.value)}
                   placeholder="kenari/deepseek*"
-                  class="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 font-mono text-xs text-text-main focus:outline-none focus:border-brand-500"
+                  class="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 font-mono text-xs text-text-main focus:outline-none focus:border-brand-500/40"
                 />
                 <button
                   type="button"
@@ -658,7 +658,7 @@
                     min="0"
                     value={rule.maxMembers}
                     oninput={(e) => (rule.maxMembers = Math.max(0, Number(e.currentTarget.value) || 0))}
-                    class="w-14 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-main focus:outline-none focus:border-brand-500"
+                    class="w-14 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-main focus:outline-none focus:border-brand-500/40"
                   />
                 </label>
                 <label class="flex items-center gap-1 text-[10px] text-text-muted" title="Also match embedding, image, tts and stt models">

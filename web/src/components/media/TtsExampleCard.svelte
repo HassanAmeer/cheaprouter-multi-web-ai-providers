@@ -275,7 +275,7 @@
           <input
             bind:value={selectedModel}
             placeholder="e.g. kokoro or Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16"
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
           />
         </div>
       </div>
@@ -352,7 +352,7 @@
           <input
             bind:value={voiceId}
             placeholder={providerId === 'selfhosted-tts' ? 'e.g. af_heart or vivian (optional)' : 'Custom voice ID or name...'}
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
           />
         </div>
       </div>
@@ -364,7 +364,7 @@
       <div class="w-full min-w-0 flex-1 relative">
         <input
           bind:value={input}
-          class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main font-mono"
+          class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
         />
         {#if input}
           <button
@@ -497,7 +497,7 @@
         <input
           bind:value={modalSearch}
           placeholder="Search language..."
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main"
         />
       </div>
 

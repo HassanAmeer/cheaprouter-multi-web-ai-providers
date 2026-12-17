@@ -1481,7 +1481,7 @@
             type="text"
             bind:value={newKeyName}
             placeholder="Production Key"
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-sm text-text-main focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-sm text-text-main focus:outline-none focus:border-brand-500/40"
           />
         </div>
 
@@ -1494,7 +1494,7 @@
             type="text"
             bind:value={newKeyQuota}
             placeholder="10M"
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-sm text-text-main focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-sm text-text-main focus:outline-none focus:border-brand-500/40"
           />
           <p class="text-[10px] text-text-subtle">
             Lifetime tokens this key may spend. Once spent, requests are refused with 429.
@@ -1510,7 +1510,7 @@
             type="text"
             bind:value={newKeyContextLimit}
             placeholder="200K"
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-sm text-text-main focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-sm text-text-main focus:outline-none focus:border-brand-500/40"
           />
           <p class="text-[10px] text-text-subtle">
             Context window one request may use. A longer conversation is trimmed instead of refused.
@@ -1557,7 +1557,7 @@
             bind:value={bulkKeyText}
             rows={7}
             placeholder={'office | m-abc-123\nlaptop\n| m-def-456'}
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500 resize-y"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/40 resize-y"
           />
           <p class="text-[11px] text-text-subtle">
             Both halves are optional. A blank name becomes <span class="font-code">Key N</span>.

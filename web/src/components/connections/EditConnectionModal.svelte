@@ -233,7 +233,7 @@
         <input
           id="edit-conn-name"
           bind:value={name}
-          class="w-full px-2.5 py-1.5 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-primary"
+          class="w-full px-2.5 py-1.5 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-primary/40"
         />
       </div>
 
@@ -258,7 +258,7 @@
               placeholder={credentialPlaceholder(connection)}
               bind:value={apiKey}
               oninput={resetKeyCheck}
-              class="min-w-0 flex-1 px-2.5 py-1.5 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-primary"
+              class="min-w-0 flex-1 px-2.5 py-1.5 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-primary/40"
             />
             <button
               type="button"
@@ -288,7 +288,7 @@
           type="number"
           min="1"
           bind:value={priority}
-          class="w-full px-2.5 py-1.5 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-primary"
+          class="w-full px-2.5 py-1.5 text-xs border border-border rounded-md bg-background text-text-main focus:outline-none focus:border-primary/40"
         />
       </div>
 

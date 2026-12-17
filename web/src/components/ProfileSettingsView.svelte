@@ -950,7 +950,7 @@
                   type="password"
                   bind:value={currentPassword}
                   placeholder="pppp"
-                  class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+                  class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
                   required
                 />
               </div>
@@ -962,7 +962,7 @@
                   type="password"
                   bind:value={newPassword}
                   placeholder="At least 6 characters"
-                  class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+                  class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
                   required
                 />
               </div>
@@ -974,7 +974,7 @@
                   type="password"
                   bind:value={confirmNewPassword}
                   placeholder="Re-enter new password"
-                  class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+                  class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
                   required
                 />
               </div>
@@ -1123,7 +1123,7 @@
               bind:value={stickyRoundRobinLimit}
               min="1"
               max="100"
-              class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+              class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
             />
             <p class="text-[11px] text-text-subtle">
               Number of consecutive requests routed to the same credential before rotating.
@@ -1224,7 +1224,7 @@
               bind:value={maxRequestRecords}
               min="500"
               step="500"
-              class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
+              class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
             />
           </div>
 
@@ -1373,7 +1373,7 @@
             rows="4"
             spellcheck="false"
             placeholder="Identity and invariants read before anything else."
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
           ></textarea>
         </div>
 
@@ -1385,7 +1385,7 @@
             rows="4"
             spellcheck="false"
             placeholder="Constraints the model must hold after reading user content."
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
           ></textarea>
         </div>
       </div>

@@ -1513,7 +1513,7 @@
                 id="bulk-proxies"
                 bind:value={batchImportText}
                 placeholder={'http://user:pass@127.0.0.1:7897\n127.0.0.1:7897:user:pass'}
-                class="w-full min-h-[180px] py-2 px-3 text-sm text-text-main bg-surface-2 border border-transparent rounded-[10px] focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all font-mono"
+                class="w-full min-h-[180px] py-2 px-3 text-sm text-text-main bg-surface-2 border border-transparent rounded-[10px] focus:ring-1 focus:ring-primary/20 focus:border-primary/50 focus:outline-none transition-all font-mono"
               ></textarea>
               <p class="text-xs text-text-muted mt-1">
                 Supported formats: protocol://user:pass@host:port, host:port:user:pass

@@ -140,7 +140,7 @@
       type="text"
       placeholder="Search models, providers… (Ctrl K)"
       aria-label="Search models, providers, pages and settings"
-      class="h-8 w-44 sm:w-64 lg:w-72 rounded-lg border border-border bg-surface-2 pl-3 pr-14 text-xs text-text-main placeholder:text-text-subtle focus:border-brand-500/60 focus:bg-bg focus:outline-none transition-colors"
+      class="h-8 w-44 sm:w-64 lg:w-72 rounded-lg border border-border bg-surface-2 pl-3 pr-14 text-xs text-text-main placeholder:text-text-subtle focus:border-brand-500/35 focus:ring-1 focus:ring-brand-500/15 focus:bg-bg focus:outline-none transition-colors"
     />
     <div class="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
       {#if draft}

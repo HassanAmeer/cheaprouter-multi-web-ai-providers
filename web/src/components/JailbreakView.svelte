@@ -1630,7 +1630,7 @@
           bind:value={presetForm.id}
           disabled={!!editingId}
           placeholder="expert-coder"
-          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500 disabled:opacity-50"
+          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500/40 disabled:opacity-50"
         />
         {#if editingId}
           <span class="text-[11px] text-text-subtle">
@@ -1644,7 +1644,7 @@
           type="text"
           bind:value={presetForm.name}
           placeholder="Expert Coder"
-          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500"
+          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500/40"
         />
       </label>
       <label class="block space-y-1.5">
@@ -1652,7 +1652,7 @@
         <textarea
           bind:value={presetForm.prompt}
           rows="6"
-          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm font-code outline-none focus:border-brand-500 resize-y"
+          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm font-code outline-none focus:border-brand-500/40 resize-y"
         ></textarea>
         <button
           type="button"
@@ -1676,7 +1676,7 @@
             type="text"
             bind:value={presetForm.source}
             placeholder="expert.md"
-            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500/40"
           />
         </label>
         <label class="block space-y-1.5">
@@ -1686,7 +1686,7 @@
             bind:value={presetForm.kind}
             list="jailbreak-kinds"
             placeholder="SOUL, PERSONA, AGENTS, LOAD…"
-            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500/40"
           />
         </label>
       </div>
@@ -1819,7 +1819,7 @@
           rows="6"
           placeholder={'owner/repo, owner/repo@branch\nhttps://github.com/owner/repo\nhttps://gitlab.com/owner/repo/-/raw/main/SOUL.md\nhttps://paste.example.com/abc123'}
           aria-label="Repositories or URLs to import, one per line"
-          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm font-code placeholder:text-text-subtle outline-none focus:border-brand-500 resize-y"
+          class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm font-code placeholder:text-text-subtle outline-none focus:border-brand-500/40 resize-y"
         ></textarea>
         <div class="flex flex-wrap items-center justify-center gap-2">
           <input
@@ -1915,7 +1915,7 @@
             bind:value={bindModelId}
             disabled={!!bindingEditId}
             placeholder="deepseek-v4-flash"
-            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm font-code outline-none focus:border-brand-500 disabled:opacity-50"
+            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm font-code outline-none focus:border-brand-500/40 disabled:opacity-50"
           />
         </label>
         <label class="block space-y-1.5">
@@ -1934,7 +1934,7 @@
               }}
               placeholder="Search presets…"
               aria-label="Search presets"
-              class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm placeholder:text-text-subtle outline-none focus:border-brand-500"
+              class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm placeholder:text-text-subtle outline-none focus:border-brand-500/40"
             />
             {#if bindPresetDropdownOpen}
               <ul
@@ -2081,7 +2081,7 @@
             placeholder="Search presets…"
             aria-label="Search presets"
             onfocus={() => (bulkArmPresetDropdownOpen = true)}
-            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-sm text-text-main placeholder:text-text-subtle outline-none focus:border-brand-500"
+            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-sm text-text-main placeholder:text-text-subtle outline-none focus:border-brand-500/40"
           />
           {#if bulkArmPresetDropdownOpen}
             <ul class="absolute z-10 mt-1 w-full max-h-48 overflow-y-auto rounded-[10px] border border-border-subtle bg-surface shadow-lg divide-y divide-border">

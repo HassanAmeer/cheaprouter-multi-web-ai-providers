@@ -220,7 +220,7 @@
                 bind:value={newPassword}
                 required
                 data-login-focus
-                class="w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-colors"
+                class="w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-1 focus:ring-brand-500/20 focus:border-brand-500/40 transition-colors"
               />
               {#if errorMessage}
                 <p class="text-xs text-red-500">{errorMessage}</p>
@@ -289,7 +289,7 @@
                       bind:value={password}
                       required
                       data-login-focus
-                      class="w-full py-2.5 px-3 pr-10 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-colors"
+                      class="w-full py-2.5 px-3 pr-10 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-1 focus:ring-brand-500/20 focus:border-brand-500/40 transition-colors"
                     />
                     <button
                       type="button"

@@ -412,7 +412,7 @@
             type="text"
             bind:value={baseUrl}
             placeholder={localOrigin}
-            class="w-full px-3 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
           />
         </div>
 
@@ -441,7 +441,7 @@
                 type="password"
                 bind:value={customApiKey}
                 placeholder="sk-cheaprouter-..."
-                class="w-full mt-1.5 px-3 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+                class="w-full mt-1.5 px-3 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
               />
             {/if}
           {:else}
@@ -452,7 +452,7 @@
               type="password"
               bind:value={customApiKey}
               placeholder={hasStoredApiKey ? "Leave empty to keep saved token..." : "sk-cheaprouter-..."}
-              class="w-full px-3 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+              class="w-full px-3 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           {/if}
         </div>
@@ -480,7 +480,7 @@
               list="cli-tool-models-datalist"
               bind:value={model}
               placeholder="e.g. sonnet, opus, or custom combo/model ID"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -498,7 +498,7 @@
               list="cli-tool-models-datalist"
               bind:value={tierSonnet}
               placeholder="e.g. claude-sonnet-5-5[1m], sonnet, or oc/deepseek-v4.1-flash-free"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -516,7 +516,7 @@
               list="cli-tool-models-datalist"
               bind:value={tierOpus}
               placeholder="e.g. claude-opus-5-5[1m], opus, or combo-opus"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -534,7 +534,7 @@
               list="cli-tool-models-datalist"
               bind:value={tierHaiku}
               placeholder="e.g. claude-haiku-5-5, haiku, or oc/deepseek-v4.1-flash-free"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -576,7 +576,7 @@
                   type="number"
                   bind:value={customCompactWindow}
                   placeholder="330000"
-                  class="w-48 px-3 py-1 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+                  class="w-48 px-3 py-1 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
                 />
                 <span class="text-xs text-text-muted">tokens</span>
               </div>
@@ -600,7 +600,7 @@
             list="cli-tool-models-datalist"
             bind:value={model}
             placeholder="e.g. codex-combo, gemini-2.5-pro, or gpt-4.5"
-            class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
+            class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
           />
           <p class="text-[11px] text-text-muted">
             Select a combo or model ID configured in CheapRouter. Writes to the client's official config file.

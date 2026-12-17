@@ -1296,7 +1296,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
                 bind:value={rtkTestInput}
                 rows={4}
                 placeholder="Paste sample tool output here (e.g. git diff, npm test, docker logs)..."
-                class="w-full px-3 py-2 text-xs font-mono rounded bg-surface-1 border border-border focus:outline-none focus:ring-1 focus:ring-primary text-text-main"
+                class="w-full px-3 py-2 text-xs font-mono rounded bg-surface-1 border border-border focus:outline-none focus:ring-1 focus:ring-primary/20 text-text-main"
               ></textarea>
 
               <div class="flex justify-end gap-2">
@@ -1712,7 +1712,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
                 bind:value={cavemanPreserveKeywords}
                 onblur={handleCavemanPreserveKeywordsBlur}
                 placeholder="e.g. please, thank you, exact"
-                class="w-full px-3 py-1.5 rounded-lg bg-surface-1 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary text-text-main font-mono"
+                class="w-full px-3 py-1.5 rounded-lg bg-surface-1 border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/20 text-text-main font-mono"
               />
               <p class="text-[10px] text-text-muted">
                 Comma-separated words that will be preserved intact if found in user prompts.
@@ -1756,7 +1756,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
                 bind:value={cavemanTestInput}
                 rows={3}
                 placeholder="Type user message here to test input pre-compression (e.g. 'Hello, please help me to...')"
-                class="w-full px-3 py-2 text-xs font-mono rounded bg-surface-1 border border-border focus:outline-none focus:ring-1 focus:ring-primary text-text-main"
+                class="w-full px-3 py-2 text-xs font-mono rounded bg-surface-1 border border-border focus:outline-none focus:ring-1 focus:ring-primary/20 text-text-main"
               ></textarea>
 
               <div class="flex justify-end gap-2">
@@ -1992,7 +1992,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
             bind:value={systemPromptPrefix}
             rows="2"
             placeholder="House style, language, conventions — read before anything else"
-            class="w-full px-3 py-2 rounded-lg bg-surface-1 border border-border text-sm font-mono resize-y focus:outline-none focus:ring-2 focus:ring-primary/40"
+            class="w-full px-3 py-2 rounded-lg bg-surface-1 border border-border text-sm font-mono resize-y focus:outline-none focus:ring-1 focus:ring-primary/20"
           ></textarea>
         </div>
         <div class="space-y-1">
@@ -2002,7 +2002,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
             bind:value={systemPromptSuffix}
             rows="2"
             placeholder="Last word the model reads — e.g. always answer in Vietnamese"
-            class="w-full px-3 py-2 rounded-lg bg-surface-1 border border-border text-sm font-mono resize-y focus:outline-none focus:ring-2 focus:ring-primary/40"
+            class="w-full px-3 py-2 rounded-lg bg-surface-1 border border-border text-sm font-mono resize-y focus:outline-none focus:ring-1 focus:ring-primary/20"
           ></textarea>
         </div>
         <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -2056,7 +2056,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
               bind:value={semanticCacheTTL}
               onchange={() => patchSetting({ semanticCacheTTL: parseInt(semanticCacheTTL, 10) || 1440 })}
               placeholder="1440"
-              class="w-full bg-surface-2 border border-border rounded px-3 py-1.5 text-xs text-text-main focus:outline-none focus:border-primary"
+              class="w-full bg-surface-2 border border-border rounded px-3 py-1.5 text-xs text-text-main focus:outline-none focus:border-primary/40"
             />
           </div>
           <div>
@@ -2067,7 +2067,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
               bind:value={semanticCacheMaxEntries}
               onchange={() => patchSetting({ semanticCacheMaxEntries: parseInt(semanticCacheMaxEntries, 10) || 1000 })}
               placeholder="1000"
-              class="w-full bg-surface-2 border border-border rounded px-3 py-1.5 text-xs text-text-main focus:outline-none focus:border-primary"
+              class="w-full bg-surface-2 border border-border rounded px-3 py-1.5 text-xs text-text-main focus:outline-none focus:border-primary/40"
             />
           </div>
         </div>
@@ -2139,7 +2139,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
         bind:value={headroomUrl}
         onblur={handleHeadroomUrlBlur}
         placeholder="http://localhost:8787"
-        class="w-full px-3 py-2 rounded-lg bg-surface-2 border border-border font-mono text-sm focus:outline-none focus:ring-1 focus:ring-primary text-text-main"
+        class="w-full px-3 py-2 rounded-lg bg-surface-2 border border-border font-mono text-sm focus:outline-none focus:ring-1 focus:ring-primary/20 text-text-main"
       />
       <p class="text-xs text-text-muted">
         Use a local proxy for Start/Stop, or an external Docker sidecar like http://headroom:8787.
@@ -2153,7 +2153,7 @@ f6e5d4c3b2a1   redis:7-alpine "docker-entrypoint.s…"   2 hours ago     Up 2 ho
         bind:value={headroomTimeoutMs}
         onblur={handleHeadroomTimeoutBlur}
         placeholder="3000"
-        class="w-full px-3 py-2 rounded-lg bg-surface-2 border border-border font-mono text-sm focus:outline-none focus:ring-1 focus:ring-primary text-text-main"
+        class="w-full px-3 py-2 rounded-lg bg-surface-2 border border-border font-mono text-sm focus:outline-none focus:ring-1 focus:ring-primary/20 text-text-main"
       />
       <p class="text-xs text-text-muted">
         Request timeout in milliseconds. Defaults to 3000 ms.

@@ -838,7 +838,7 @@
         type="text"
         bind:value={searchQuery}
         placeholder="Search by UID, name, email or plan..."
-        class="w-full rounded-[10px] border border-border bg-surface-2 py-2 pl-9 pr-3 text-xs text-text-main outline-none placeholder:text-text-subtle focus:border-brand-500"
+        class="w-full rounded-[10px] border border-border bg-surface-2 py-2 pl-9 pr-3 text-xs text-text-main outline-none placeholder:text-text-subtle focus:border-brand-500/40"
       />
     </div>
     <CustomSelect
@@ -1177,11 +1177,11 @@
     <div class="grid gap-4 sm:grid-cols-2">
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-name">Name</label>
-        <input id="user-name" bind:value={formName} placeholder="e.g. Hasan Ali" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-name" bind:value={formName} placeholder="e.g. Hasan Ali" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-email">Email / Phone <span class="text-brand-400">*</span></label>
-        <input id="user-email" bind:value={formEmail} placeholder="hasan@example.com" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-email" bind:value={formEmail} placeholder="hasan@example.com" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan">Plan Tier</label>
@@ -1200,23 +1200,23 @@
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-budget">Token Budget (M) <span class="font-normal text-text-muted">(0 = Unlimited)</span></label>
-        <input id="user-budget" type="number" min="0" bind:value={formTokenBudget} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-budget" type="number" min="0" bind:value={formTokenBudget} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-active">Active Plan Date</label>
-        <input id="user-plan-active" type="date" bind:value={formPlanActivatedAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-plan-active" type="date" bind:value={formPlanActivatedAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-expiry">Plan Expiry Date <span class="font-normal text-text-muted">(Optional)</span></label>
-        <input id="user-plan-expiry" type="date" bind:value={formPlanExpiresAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-plan-expiry" type="date" bind:value={formPlanExpiresAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-rpm">RPM Limit</label>
-        <input id="user-rpm" type="number" bind:value={formRpmLimit} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-rpm" type="number" bind:value={formRpmLimit} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-models">Allowed Models</label>
-        <input id="user-models" bind:value={formAllowedModels} placeholder="Comma-separated IDs or * for all" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500" />
+        <input id="user-models" bind:value={formAllowedModels} placeholder="Comma-separated IDs or * for all" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
       </div>
     </div>
     <div>
@@ -1431,7 +1431,7 @@
               type="text"
               bind:value={newKeyName}
               placeholder="Code Work"
-              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500"
+              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500/40"
             />
           </div>
           <div class="flex-1 min-w-0 space-y-1">
@@ -1443,7 +1443,7 @@
               id="user-new-key-expiry"
               type="date"
               bind:value={newKeyExpiry}
-              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500"
+              class="w-full h-9 rounded-[8px] border border-border bg-surface-1 px-2.5 text-xs text-text-main outline-none focus:border-brand-500/40"
             />
           </div>
           <button
@@ -1525,7 +1525,7 @@
                 type="button"
                 onclick={() => (customProviderTypeMenuOpen = !customProviderTypeMenuOpen)}
                 aria-expanded={customProviderTypeMenuOpen}
-                class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500 outline-none cursor-pointer transition-colors"
+                class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500/40 outline-none cursor-pointer transition-colors"
               >
                 <span>{CUSTOM_PROVIDER_TYPES.find((o) => o.value === attachProviderType)?.label || 'OpenAI Compatible'}</span>
                 <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {customProviderTypeMenuOpen ? 'rotate-180' : ''}" />
@@ -1562,7 +1562,7 @@
               bind:value={attachBaseUrl}
               placeholder="https://generativelanguage.googleapis.com/v1beta"
               required
-              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500/40"
             />
           </div>
           <div>
@@ -1572,7 +1572,7 @@
               type="text"
               bind:value={attachEndpointUrl}
               placeholder={CUSTOM_PROVIDER_TYPES.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'}
-              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500/40"
             />
           </div>
           <div>
@@ -1583,7 +1583,7 @@
                 type={showCustomProviderApiKey ? 'text' : 'password'}
                 bind:value={attachApiKey}
                 placeholder="sk-..."
-                class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+                class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500/40"
               />
               <button
                 type="button"
@@ -1609,7 +1609,7 @@
               rows={4}
               bind:value={attachCustomHeaders}
               placeholder={'{\n  "X-Api-Key": "your-api-key",\n  "X-Custom-Header": "value"\n}'}
-              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle/70 outline-none focus:border-brand-500"
+              class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle/70 outline-none focus:border-brand-500/40"
             ></textarea>
             <button
               type="button"

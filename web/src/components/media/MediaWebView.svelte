@@ -231,7 +231,7 @@
       </div>
       <div>
         <label for="new-combo-name" class="block text-xs font-medium text-text-muted mb-1">Combo Name</label>
-        <input id="new-combo-name" type="text" bind:value={newComboName} class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-bg text-text-main focus:outline-none focus:border-brand-500" placeholder="e.g. search-combo-1" />
+        <input id="new-combo-name" type="text" bind:value={newComboName} class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-bg text-text-main focus:outline-none focus:border-brand-500/40" placeholder="e.g. search-combo-1" />
       </div>
       <div class="flex justify-end gap-2 pt-2">
         <Button variant="secondary" size="sm" onclick={() => (creatingKind = null)}>Cancel</Button>
@@ -250,7 +250,7 @@
       </div>
       <div>
         <label for="edit-combo-name" class="block text-xs font-medium text-text-muted mb-1">Combo Name</label>
-        <input id="edit-combo-name" type="text" bind:value={manageName} class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-bg text-text-main focus:outline-none focus:border-brand-500" />
+        <input id="edit-combo-name" type="text" bind:value={manageName} class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-bg text-text-main focus:outline-none focus:border-brand-500/40" />
       </div>
       <div>
         <span class="block text-xs font-medium text-text-muted mb-2">Provider Models in Combo</span>

@@ -166,7 +166,7 @@
         type="text"
         bind:value={searchQuery}
         placeholder="Search providers..."
-        class="h-8 w-full pl-8.5 pr-8 text-xs rounded-lg bg-surface border border-border text-text-main placeholder:text-text-muted hover:border-brand-500/40 focus:outline-none focus:border-brand-500 transition-colors"
+        class="h-8 w-full pl-8.5 pr-8 text-xs rounded-lg bg-surface border border-border text-text-main placeholder:text-text-muted hover:border-brand-500/40 focus:outline-none focus:border-brand-500/40 transition-colors"
       />
       {#if searchQuery}
         <button

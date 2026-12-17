@@ -163,7 +163,7 @@
           min="5"
           max="1440"
           bind:value={config.intervalMin}
-          class="w-24 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-text-main focus:border-primary focus:outline-none"
+          class="w-24 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-text-main focus:border-primary/40 focus:outline-none"
         />
         <span class="text-xs text-text-muted">minutes</span>
       </div>
@@ -177,7 +177,7 @@
           min="2"
           max="100"
           bind:value={config.threshold}
-          class="w-24 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-text-main focus:border-primary focus:outline-none"
+          class="w-24 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-text-main focus:border-primary/40 focus:outline-none"
         />
         <span class="text-xs text-text-muted">failures in a row</span>
       </div>

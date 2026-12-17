@@ -143,7 +143,7 @@
           type="text"
           placeholder="Filter model, account, provider..."
           bind:value={searchFilter}
-          class="w-44 sm:w-56 rounded-xl border border-border bg-surface pl-8 pr-3 py-1 text-xs text-text-main focus:outline-none focus:border-brand-500"
+          class="w-44 sm:w-56 rounded-xl border border-border bg-surface pl-8 pr-3 py-1 text-xs text-text-main focus:outline-none focus:border-brand-500/40"
         />
       </div>
 

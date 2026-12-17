@@ -406,7 +406,7 @@
           maxlength="200"
           placeholder="Client Token"
           aria-label="Key name"
-          class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-xs text-text-main focus:outline-none focus:border-brand-500"
+          class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-xs text-text-main focus:outline-none focus:border-brand-500/40"
         />
       </section>
 
@@ -462,7 +462,7 @@
               min="0"
               step="1"
               bind:value={rpm}
-              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
             />
           </div>
           <div>
@@ -475,7 +475,7 @@
               min="0"
               step="1"
               bind:value={tpm}
-              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
             />
           </div>
           <div>
@@ -488,7 +488,7 @@
               min="0"
               step="1"
               bind:value={concurrency}
-              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
             />
           </div>
         </div>
@@ -504,7 +504,7 @@
               inputmode="text"
               placeholder="1M"
               bind:value={tokenQuota}
-              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
             />
             <p class="text-text-subtle mt-1">
               Total prompt + completion tokens for the key's lifetime. Accepts a number or a scale
@@ -521,7 +521,7 @@
               min="0"
               step="1"
               bind:value={queueTimeoutMs}
-              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+              class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
             />
             <p class="text-text-subtle mt-1">
               How long a request waits for a free concurrency slot before it is refused with 429.
@@ -545,7 +545,7 @@
                 inputmode="decimal"
                 placeholder="25.00"
                 bind:value={budgetLimitUsd}
-                class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+                class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
               />
               <p class="text-text-subtle mt-1">
                 USD the key may spend each {budgetPeriod}. Blank = no cost limit.
@@ -560,7 +560,7 @@
                 type="text"
                 placeholder="1M"
                 bind:value={budgetLimitTokens}
-                class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+                class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
               />
               <p class="text-text-subtle mt-1">
                 Prompt + completion tokens per period. Blank = no token limit.
@@ -596,7 +596,7 @@
                 min="0"
                 max="100"
                 bind:value={alertPct}
-                class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+                class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
               />
               <p class="text-text-subtle mt-1">
                 Warn at this share of the budget. 0 = no warning.
@@ -658,7 +658,7 @@
             inputmode="text"
             placeholder="200K"
             bind:value={contextLimit}
-            class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+            class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
           />
           <p class="text-text-subtle mt-1">
             The largest context one request may use. Accepts a number or a scale (200K, 1M). A
@@ -680,7 +680,7 @@
           type="datetime-local"
           bind:value={expiresLocal}
           aria-label="Expiry date and time"
-          class="w-full sm:w-64 bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+          class="w-full sm:w-64 bg-surface border border-border rounded-lg px-3 py-2 font-code text-xs text-text-main focus:outline-none focus:border-brand-500/40"
         />
       </section>
 
@@ -704,7 +704,7 @@
           rows="3"
           spellcheck="false"
           placeholder={'{\n  "customerId": "acme",\n  "priceCents": 5000,\n  "billingCycle": "monthly"\n}'}
-          class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-[11px] text-text-main focus:outline-none focus:border-brand-500 resize-y"
+          class="w-full bg-surface border border-border rounded-lg px-3 py-2 font-code text-[11px] text-text-main focus:outline-none focus:border-brand-500/40 resize-y"
         ></textarea>
       </section>
 
@@ -782,7 +782,7 @@
               bind:value={modelDraft}
               onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), addModel())}
               placeholder="e2e/allowed-*"
-              class="flex-1 bg-surface border border-border rounded-lg px-3 py-2 font-code text-[11px] text-text-main focus:outline-none focus:border-brand-500"
+              class="flex-1 bg-surface border border-border rounded-lg px-3 py-2 font-code text-[11px] text-text-main focus:outline-none focus:border-brand-500/40"
             />
             <button
               type="button"

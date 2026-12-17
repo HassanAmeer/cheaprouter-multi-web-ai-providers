@@ -115,7 +115,7 @@
       type="search"
       bind:value={search}
       placeholder="Filter providers or models…"
-      class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500 lg:w-80"
+      class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20 lg:w-80"
       aria-label="Filter providers or models"
     />
   </div>

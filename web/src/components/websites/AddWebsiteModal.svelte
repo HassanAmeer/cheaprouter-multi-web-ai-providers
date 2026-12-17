@@ -92,7 +92,7 @@
         type="text"
         bind:value={websiteTitle}
         placeholder="My Brand Store"
-        class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-primary"
+        class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-primary/20"
       />
     </div>
     <div>
@@ -104,7 +104,7 @@
         type="text"
         bind:value={websiteLink}
         placeholder="https://store.mybrand.com"
-        class="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-purple-600"
+        class="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-brand-500/40"
       />
     </div>
 

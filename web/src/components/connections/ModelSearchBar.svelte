@@ -26,7 +26,7 @@
     {placeholder}
     bind:value
     oninput={() => onSearch(value)}
-    class="w-full h-8.5 bg-surface border border-border/80 rounded-lg pl-8.5 pr-20 text-xs text-text-main placeholder:text-text-muted/60 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500/30 transition-all"
+    class="w-full h-8.5 bg-surface border border-border/80 rounded-lg pl-8.5 pr-20 text-xs text-text-main placeholder:text-text-muted/60 focus:border-brand-500/40 focus:outline-none focus:ring-1 focus:ring-brand-500/20 transition-all"
   />
   <div class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
     {#if parsed.isRegex}

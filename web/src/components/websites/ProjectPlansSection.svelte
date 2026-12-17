@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { api, type Plan, type PlanInput, type PlanModelRule, type PlanPeriod } from '../../api/client'
-  import { Check, Copy, Layers, Loader2, Pencil, Plus, Trash2, X } from 'lucide-svelte'
+  import { api, type Combo, type CurationModelItem, type ModelLimitPolicy, type Plan, type PlanInput, type PlanModelRule, type PlanPeriod } from '../../api/client'
+  import { Bold, Check, Copy, Cpu, Eye, Italic, Layers, List, ListOrdered, Loader2, Pencil, Plus, RotateCw, Search, Trash2, Underline, X } from 'lucide-svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
+  import { portal } from '../../lib/ui/portal'
 
   interface Props {
     projectId: string
@@ -34,12 +35,72 @@
   let formHardCutoff = $state(true)
   let formOfferLabel = $state('')
   let formIsRecommended = $state(false)
+  interface PipeModelOption {
+    key: string
+    modelTarget: string
+    isCombo: boolean
+    providerId: string
+    providerLabel: string
+    displayName: string
+    originalModelId: string
+    customAlias: string
+    contextWindow: number
+    maxInputTokens: number
+    maxCacheTokens: number
+    maxOutputTokens: number
+    isActive: boolean
+    isFree: boolean
+    priceLabel?: string
+    inputPrice?: number
+    cachePrice?: number
+    outputPrice?: number
+    quotaMultiplier?: number
+    offerMessage?: string
+    comboStrategy?: string
+    comboModelsCount?: number
+    pipeRpmLimit?: number
+    pipeTokenPool?: number
+    pipeConsumedTokens?: number
+    pipeResetWindow?: string
+    pipeOnExhaustion?: string
+    pipeFallbackTarget?: string
+  }
+
+  interface SelectedModelLimit {
+    selected: boolean
+    rpmLimit: string
+    tokensM: string
+    period: PlanPeriod
+  }
+
   let formAnnouncement = $state('')
   let formShowAnnouncement = $state(false)
-  let formModelRules = $state<Array<{ model: string; rpmLimit: string; tokensM: string; period: PlanPeriod }>>([])
+  let descriptionTextarea = $state<HTMLTextAreaElement | null>(null)
+  let showDescPreview = $state(false)
+  let pipeModels = $state<PipeModelOption[]>([])
+  let loadingPipeModels = $state(false)
+  let modelSearch = $state('')
+  let selectedModelsMap = $state<Record<string, SelectedModelLimit>>({})
 
   let projectPlans = $derived(
     allPlans.filter((p) => !p.websiteId || p.websiteId === projectId),
+  )
+
+  let filteredPipeModels = $derived.by(() => {
+    const q = modelSearch.trim().toLowerCase()
+    if (!q) return pipeModels
+    return pipeModels.filter(
+      (m) =>
+        m.displayName.toLowerCase().includes(q) ||
+        m.modelTarget.toLowerCase().includes(q) ||
+        m.originalModelId.toLowerCase().includes(q) ||
+        m.providerLabel.toLowerCase().includes(q) ||
+        m.customAlias.toLowerCase().includes(q),
+    )
+  })
+
+  let selectedCount = $derived(
+    Object.values(selectedModelsMap).filter((v) => v.selected).length,
   )
 
   let apiUrl = $derived(`/api/external/plans?websiteId=${encodeURIComponent(projectId)}`)
@@ -57,10 +118,482 @@
     }
   }
 
+  function readProjectStringList(storageKey: string): Set<string> | null {
+    if (typeof localStorage === 'undefined') return null
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (raw === null) return null
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.map((s) => String(s)))
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  function readProjectModelsMap(storageKey: string): Map<string, Set<string>> | null {
+    if (typeof localStorage === 'undefined') return null
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (!raw) return null
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const map = new Map<string, Set<string>>()
+        for (const [k, v] of Object.entries(parsed)) {
+          if (Array.isArray(v)) {
+            map.set(k.toLowerCase(), new Set(v.map((s) => String(s).toLowerCase())))
+          }
+        }
+        return map
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  function parseComboModelsCount(c: Combo): number {
+    try {
+      const parsed: unknown = JSON.parse(c.models || '[]')
+      if (Array.isArray(parsed)) return parsed.length
+    } catch {
+      // ignore
+    }
+    return c.autoMembers?.length ?? 0
+  }
+
+  async function loadPipeModels(manual = false) {
+    loadingPipeModels = true
+    const startedAt = Date.now()
+    try {
+      const [curationRes, combosList, limitsRes, nodesRes, settingsRes, customModelsRes, modelMetaRes] = await Promise.all([
+        api.getModelCuration().catch(() => ({ models: [] as CurationModelItem[], providers: [] })),
+        api.getCombos(projectId).catch(() => [] as Combo[]),
+        api.getLimits(projectId).catch(() => ({ limits: [] as ModelLimitPolicy[] })),
+        api.getProviderNodes().catch(() => []),
+        api.getSettings().catch(() => null),
+        api.getCustomModels().catch(() => ({ models: [] })),
+        api.getModelMeta().catch(() => ({ meta: {} })),
+      ])
+
+      const sObj = (settingsRes as Record<string, unknown> | null) || {}
+      const rawOffers = sObj.modelOffers
+      const offerMap: Record<string, string> =
+        rawOffers && typeof rawOffers === 'object' && !Array.isArray(rawOffers)
+          ? Object.fromEntries(
+              Object.entries(rawOffers as Record<string, unknown>).map(([k, v]) => [k.toLowerCase(), String(v ?? '')]),
+            )
+          : {}
+
+      const customModelMetaByKey = new Map<string, { contextWindow?: number; maxInputTokens?: number; maxOutputTokens?: number; inputPrice?: number; cachePrice?: number; outputPrice?: number; priceLabel?: string; quotaMultiplier?: number }>()
+      for (const cm of (customModelsRes as { models?: Array<Record<string, unknown>> })?.models ?? []) {
+        const pid = String(cm.providerId || '').toLowerCase()
+        const mid = String(cm.modelId || cm.id || '').toLowerCase()
+        if (!mid) continue
+        const meta = {
+          contextWindow: Number(cm.contextWindow) || 0,
+          maxInputTokens: Number(cm.maxInputTokens) || 0,
+          maxOutputTokens: Number(cm.maxOutputTokens) || 0,
+          inputPrice: Number(cm.inputPrice) || 0,
+          cachePrice: Number(cm.cachePrice) || 0,
+          outputPrice: Number(cm.outputPrice) || 0,
+          priceLabel: typeof cm.priceLabel === 'string' ? cm.priceLabel : undefined,
+          quotaMultiplier: Number(cm.quotaMultiplier) || 0,
+        }
+        if (pid) customModelMetaByKey.set(`${pid}::${mid}`, meta)
+        customModelMetaByKey.set(mid, meta)
+      }
+      const rawMetaMap = ((modelMetaRes as { meta?: Record<string, Record<string, unknown>> })?.meta) || {}
+      for (const [k, v] of Object.entries(rawMetaMap)) {
+        const kl = k.toLowerCase()
+        if (!customModelMetaByKey.has(kl) && v && typeof v === 'object') {
+          customModelMetaByKey.set(kl, {
+            contextWindow: Number(v.contextWindow) || 0,
+            maxInputTokens: Number(v.maxInputTokens) || 0,
+            maxOutputTokens: Number(v.maxOutputTokens) || 0,
+            inputPrice: Number(v.inputPrice) || 0,
+            cachePrice: Number(v.cachePrice) || 0,
+            outputPrice: Number(v.outputPrice) || 0,
+          })
+        }
+      }
+
+      const allowedCombos = readProjectStringList(`cheaprouter_project_combos_${projectId}`)
+      let rawAllowedProviders = readProjectStringList(`cheaprouter_project_providers_${projectId}`)
+      if (!rawAllowedProviders && Array.isArray(sObj[`projectProviders_${projectId}`])) {
+        rawAllowedProviders = new Set((sObj[`projectProviders_${projectId}`] as unknown[]).map((s) => String(s)))
+      }
+      const allowedProviders = rawAllowedProviders
+        ? new Set(Array.from(rawAllowedProviders).map((s) => s.toLowerCase()))
+        : null
+      const customNodes = Array.isArray(nodesRes)
+        ? nodesRes
+        : ((nodesRes as unknown as { nodes?: Array<{ id?: string; prefix?: string; name?: string }> })?.nodes ?? [])
+      const nodeAliasMap = new Map<string, string>()
+      if (allowedProviders && Array.isArray(customNodes)) {
+        for (const n of customNodes) {
+          const nid = n.id?.toLowerCase()
+          const nprefix = n.prefix?.toLowerCase()
+          const nname = n.name?.toLowerCase()
+          const matched =
+            (nid && allowedProviders.has(nid) && nid) ||
+            (nprefix && allowedProviders.has(nprefix) && nprefix) ||
+            (nname && allowedProviders.has(nname) && nname)
+          if (matched) {
+            if (nid) {
+              allowedProviders.add(nid)
+              nodeAliasMap.set(nid, matched)
+            }
+            if (nprefix) {
+              allowedProviders.add(nprefix)
+              nodeAliasMap.set(nprefix, matched)
+            }
+            if (nname) {
+              allowedProviders.add(nname)
+              nodeAliasMap.set(nname, matched)
+            }
+          }
+        }
+      }
+      let projectModelsMap = readProjectModelsMap(`cheaprouter_project_models_${projectId}`)
+      if (!projectModelsMap && sObj[`projectModels_${projectId}`] && typeof sObj[`projectModels_${projectId}`] === 'object') {
+        const rawMap = sObj[`projectModels_${projectId}`] as Record<string, unknown>
+        projectModelsMap = new Map()
+        for (const [k, v] of Object.entries(rawMap)) {
+          if (Array.isArray(v)) {
+            projectModelsMap.set(k.toLowerCase(), new Set(v.map((s) => String(s).toLowerCase())))
+          }
+        }
+      }
+
+      const limitByKey = new Map<string, ModelLimitPolicy>()
+      for (const lim of limitsRes?.limits ?? []) {
+        const tid = (lim.targetId || '').toLowerCase()
+        const pid = (lim.providerId || '').toLowerCase()
+        if (lim.targetType === 'combo') {
+          limitByKey.set(`combo::${tid}`, lim)
+        } else {
+          if (tid.includes('/')) {
+            limitByKey.set(`model::${tid}`, lim)
+          } else if (pid) {
+            limitByKey.set(`model::${pid}/${tid}`, lim)
+          }
+          limitByKey.set(`model-raw::${tid}`, lim)
+        }
+      }
+
+      const comboByName = new Map<string, Combo>()
+      for (const c of combosList ?? []) {
+        if (c?.name) comboByName.set(c.name.toLowerCase(), c)
+      }
+
+      const dedupedCuration = new Map<string, CurationModelItem>()
+      for (const m of curationRes?.models ?? []) {
+        const rawPidLower = (m.providerId || '').toLowerCase()
+        const isCombo = rawPidLower === 'combo'
+        const canonicalP = nodeAliasMap.get(rawPidLower) ?? rawPidLower
+
+        if (isCombo) {
+          const comboMeta = comboByName.get((m.originalModelId || '').toLowerCase())
+          if (
+            allowedCombos &&
+            !allowedCombos.has(m.originalModelId) &&
+            !(comboMeta && allowedCombos.has(comboMeta.id))
+          ) {
+            continue
+          }
+        } else {
+          if (
+            allowedProviders &&
+            !allowedProviders.has(canonicalP) &&
+            !allowedProviders.has(rawPidLower)
+          ) {
+            continue
+          }
+          if (projectModelsMap) {
+            const allowedSet =
+              projectModelsMap.get(canonicalP) ?? projectModelsMap.get(rawPidLower)
+            if (allowedSet && allowedSet.size > 0 && !allowedSet.has((m.originalModelId || '').toLowerCase())) {
+              continue
+            }
+          }
+        }
+
+        const key = `${rawPidLower}::${(m.originalModelId || '').toLowerCase()}`
+        const existing = dedupedCuration.get(key)
+        if (!existing) {
+          dedupedCuration.set(key, m)
+        } else {
+          const existingScore =
+            (Number(existing.inputPrice) > 0 ? 1 : 0) +
+            (Number(existing.outputPrice) > 0 ? 1 : 0) +
+            (Number(existing.customContextWindow) > 0 ? 1 : 0) +
+            (existing.customName ? 1 : 0) +
+            (existing.customAlias ? 1 : 0)
+          const nextScore =
+            (Number(m.inputPrice) > 0 ? 1 : 0) +
+            (Number(m.outputPrice) > 0 ? 1 : 0) +
+            (Number(m.customContextWindow) > 0 ? 1 : 0) +
+            (m.customName ? 1 : 0) +
+            (m.customAlias ? 1 : 0)
+          if (nextScore >= existingScore) {
+            dedupedCuration.set(key, m)
+          }
+        }
+      }
+
+      const deduped = new Map<string, PipeModelOption>()
+      for (const [key, m] of dedupedCuration.entries()) {
+        const rawPidLower = (m.providerId || '').toLowerCase()
+        const isCombo = rawPidLower === 'combo'
+        const originalTarget = isCombo ? m.originalModelId : `${m.providerId}/${m.originalModelId}`
+        const customAlias = (m.customAlias || '').trim()
+        const customName = (m.customName || '').trim()
+        const modelTarget = !isCombo && customAlias ? customAlias : originalTarget
+        const comboMeta = isCombo ? comboByName.get((m.originalModelId || '').toLowerCase()) : undefined
+        const lim = isCombo
+          ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
+          : limitByKey.get(`model::${rawPidLower}/${m.originalModelId.toLowerCase()}`) ||
+            limitByKey.get(`model-raw::${m.originalModelId.toLowerCase()}`)
+
+        const fallbackMeta =
+          customModelMetaByKey.get(key) ||
+          customModelMetaByKey.get((m.originalModelId || '').toLowerCase())
+
+        const ctx =
+          Number(m.customContextWindow) > 0
+            ? Number(m.customContextWindow)
+            : Number(m.contextWindow || m.origContextWindow || fallbackMeta?.contextWindow || 0)
+        const maxIn =
+          Number(m.customMaxInputTokens) > 0
+            ? Number(m.customMaxInputTokens)
+            : Number(m.maxInputTokens || fallbackMeta?.maxInputTokens || 0)
+        const maxCache =
+          Number(m.customCacheContext) > 0
+            ? Number(m.customCacheContext)
+            : Number(m.maxCacheTokens || 0)
+        const maxOut =
+          Number(m.customMaxOutputTokens) > 0
+            ? Number(m.customMaxOutputTokens)
+            : Number(m.maxOutputTokens || fallbackMeta?.maxOutputTokens || 0)
+        const inPrice = m.inputPrice ?? m.origInputPrice ?? fallbackMeta?.inputPrice ?? 0
+        const cPrice = m.cachePrice ?? m.origCachePrice ?? fallbackMeta?.cachePrice ?? 0
+        const outPrice = m.outputPrice ?? m.origOutputPrice ?? fallbackMeta?.outputPrice ?? 0
+        const isFree = (Number(inPrice) || 0) === 0 && (Number(outPrice) || 0) === 0
+        const offerMsg = offerMap[key]?.trim() || ''
+
+        deduped.set(key, {
+          key,
+          modelTarget,
+          isCombo,
+          providerId: m.providerId,
+          providerLabel: isCombo ? 'Combo' : m.providerName || m.providerId,
+          displayName: customName || m.displayName?.trim() || m.originalModelId,
+          originalModelId: m.originalModelId,
+          customAlias,
+          contextWindow: ctx,
+          maxInputTokens: maxIn,
+          maxCacheTokens: maxCache,
+          maxOutputTokens: maxOut,
+          isActive: m.isActive !== false,
+          isFree,
+          priceLabel: m.priceLabel,
+          inputPrice: inPrice,
+          cachePrice: cPrice,
+          outputPrice: outPrice,
+          quotaMultiplier: m.quotaMultiplier,
+          offerMessage: offerMsg || undefined,
+          comboStrategy: comboMeta?.strategy,
+          comboModelsCount: comboMeta ? parseComboModelsCount(comboMeta) : undefined,
+          pipeRpmLimit: lim?.rpmLimit,
+          pipeTokenPool: lim?.totalTokenPool,
+          pipeConsumedTokens: lim?.consumedTokens,
+          pipeResetWindow: lim?.resetWindow,
+          pipeOnExhaustion: lim?.onExhaustion,
+          pipeFallbackTarget: lim?.fallbackTarget,
+        })
+      }
+
+      for (const c of combosList ?? []) {
+        if (!c?.name) continue
+        const key = `combo::${c.name.toLowerCase()}`
+        if (deduped.has(key)) continue
+        if (allowedCombos && !allowedCombos.has(c.id) && !allowedCombos.has(c.name)) continue
+        const lim = limitByKey.get(`combo::${c.name.toLowerCase()}`)
+        deduped.set(key, {
+          key,
+          modelTarget: c.name,
+          isCombo: true,
+          providerId: 'combo',
+          providerLabel: 'Combo',
+          displayName: c.name,
+          originalModelId: c.name,
+          customAlias: '',
+          contextWindow: 0,
+          maxInputTokens: 0,
+          maxCacheTokens: 0,
+          maxOutputTokens: 0,
+          isActive: c.isActive !== false,
+          isFree: true,
+          offerMessage: offerMap[key]?.trim() || undefined,
+          comboStrategy: c.strategy,
+          comboModelsCount: parseComboModelsCount(c),
+          pipeRpmLimit: lim?.rpmLimit,
+          pipeTokenPool: lim?.totalTokenPool,
+          pipeConsumedTokens: lim?.consumedTokens,
+          pipeResetWindow: lim?.resetWindow,
+          pipeOnExhaustion: lim?.onExhaustion,
+          pipeFallbackTarget: lim?.fallbackTarget,
+        })
+      }
+
+      for (const fallback of availableModels) {
+        const trimmed = fallback.trim()
+        if (!trimmed) continue
+        const slashIdx = trimmed.indexOf('/')
+        const pid = slashIdx > 0 ? trimmed.slice(0, slashIdx) : 'custom'
+        const mid = slashIdx > 0 ? trimmed.slice(slashIdx + 1) : trimmed
+        const key = `${pid.toLowerCase()}::${mid.toLowerCase()}`
+        if (!deduped.has(key)) {
+          const lim =
+            limitByKey.get(`model::${trimmed.toLowerCase()}`) ||
+            limitByKey.get(`model-raw::${mid.toLowerCase()}`)
+          const fallbackMeta =
+            customModelMetaByKey.get(key) ||
+            customModelMetaByKey.get(mid.toLowerCase()) ||
+            customModelMetaByKey.get(trimmed.toLowerCase())
+          const inP = fallbackMeta?.inputPrice ?? 0
+          const cP = fallbackMeta?.cachePrice ?? 0
+          const outP = fallbackMeta?.outputPrice ?? 0
+          deduped.set(key, {
+            key,
+            modelTarget: trimmed,
+            isCombo: false,
+            providerId: pid,
+            providerLabel: pid,
+            displayName: mid,
+            originalModelId: mid,
+            customAlias: '',
+            contextWindow: fallbackMeta?.contextWindow ?? 0,
+            maxInputTokens: fallbackMeta?.maxInputTokens ?? 0,
+            maxCacheTokens: 0,
+            maxOutputTokens: fallbackMeta?.maxOutputTokens ?? 0,
+            isActive: true,
+            isFree: (Number(inP) || 0) === 0 && (Number(outP) || 0) === 0,
+            priceLabel: fallbackMeta?.priceLabel,
+            inputPrice: inP,
+            cachePrice: cP,
+            outputPrice: outP,
+            quotaMultiplier: fallbackMeta?.quotaMultiplier,
+            offerMessage: offerMap[key]?.trim() || undefined,
+            pipeRpmLimit: lim?.rpmLimit,
+            pipeTokenPool: lim?.totalTokenPool,
+            pipeConsumedTokens: lim?.consumedTokens,
+            pipeResetWindow: lim?.resetWindow,
+            pipeOnExhaustion: lim?.onExhaustion,
+            pipeFallbackTarget: lim?.fallbackTarget,
+          })
+        }
+      }
+
+      pipeModels = Array.from(deduped.values()).sort((a, b) => {
+        if (a.isCombo !== b.isCombo) return a.isCombo ? -1 : 1
+        return a.displayName.localeCompare(b.displayName)
+      })
+    } finally {
+      if (manual) {
+        const elapsed = Date.now() - startedAt
+        if (elapsed < 400) {
+          await new Promise((r) => setTimeout(r, 400 - elapsed))
+        }
+      }
+      loadingPipeModels = false
+    }
+  }
+
   $effect(() => {
     void projectId
     void loadPlans()
+    void loadPipeModels()
   })
+
+  function toggleModelSelection(modelTarget: string) {
+    const existing = selectedModelsMap[modelTarget]
+    if (existing?.selected) {
+      selectedModelsMap = {
+        ...selectedModelsMap,
+        [modelTarget]: { ...existing, selected: false },
+      }
+    } else {
+      selectedModelsMap = {
+        ...selectedModelsMap,
+        [modelTarget]: {
+          selected: true,
+          rpmLimit: existing?.rpmLimit ?? '0',
+          tokensM: existing?.tokensM ?? '0',
+          period: existing?.period ?? formPeriod,
+        },
+      }
+    }
+  }
+
+  function updateModelLimit(modelTarget: string, patch: Partial<SelectedModelLimit>) {
+    const existing = selectedModelsMap[modelTarget] ?? {
+      selected: true,
+      rpmLimit: '0',
+      tokensM: '0',
+      period: formPeriod,
+    }
+    selectedModelsMap = {
+      ...selectedModelsMap,
+      [modelTarget]: { ...existing, ...patch },
+    }
+  }
+
+  function selectAllFilteredModels() {
+    const next = { ...selectedModelsMap }
+    for (const m of filteredPipeModels) {
+      const existing = next[m.modelTarget]
+      next[m.modelTarget] = {
+        selected: true,
+        rpmLimit: existing?.rpmLimit ?? '0',
+        tokensM: existing?.tokensM ?? '0',
+        period: existing?.period ?? formPeriod,
+      }
+    }
+    selectedModelsMap = next
+  }
+
+  function clearSelectedModels() {
+    selectedModelsMap = {}
+  }
+
+  function findPipeModel(rawModel: string): PipeModelOption | undefined {
+    const needle = rawModel.trim().toLowerCase()
+    if (!needle) return undefined
+    return pipeModels.find(
+      (m) =>
+        m.modelTarget.toLowerCase() === needle ||
+        m.originalModelId.toLowerCase() === needle ||
+        `${m.providerId}/${m.originalModelId}`.toLowerCase() === needle ||
+        (m.customAlias && m.customAlias.toLowerCase() === needle),
+    )
+  }
+
+  function resolvePlanModelTarget(rawModel: string): string {
+    const match = findPipeModel(rawModel)
+    return match ? match.modelTarget : rawModel.trim()
+  }
+
+  function formatPlanRuleModel(rawModel: string): string {
+    const match = findPipeModel(rawModel)
+    if (!match) return rawModel
+    if (match.customAlias) return match.customAlias
+    if (match.displayName && match.displayName !== match.originalModelId) return match.displayName
+    return match.modelTarget
+  }
 
   function openCreate() {
     editingId = null
@@ -74,9 +607,12 @@
     formIsRecommended = false
     formAnnouncement = ''
     formShowAnnouncement = false
-    formModelRules = []
+    showDescPreview = false
+    modelSearch = ''
+    selectedModelsMap = {}
     error = null
     editorOpen = true
+    void loadPipeModels()
   }
 
   function openEdit(plan: Plan) {
@@ -91,14 +627,35 @@
     formIsRecommended = Boolean(plan.isRecommended)
     formAnnouncement = plan.announcement ?? ''
     formShowAnnouncement = Boolean(plan.showAnnouncement)
-    formModelRules = (plan.modelRules ?? []).map((r) => ({
-      model: r.model || '',
-      rpmLimit: String(r.rpmLimit ?? 0),
-      tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '0',
-      period: r.period ?? plan.period ?? 'monthly',
-    }))
+    showDescPreview = false
+    modelSearch = ''
+    const nextMap: Record<string, SelectedModelLimit> = {}
+    for (const r of plan.modelRules ?? []) {
+      if (!r.model) continue
+      const target = resolvePlanModelTarget(r.model)
+      nextMap[target] = {
+        selected: true,
+        rpmLimit: String(r.rpmLimit ?? 0),
+        tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '0',
+        period: r.period ?? plan.period ?? 'monthly',
+      }
+    }
+    for (const am of plan.allowedModels ?? []) {
+      if (!am) continue
+      const target = resolvePlanModelTarget(am)
+      if (!nextMap[target]) {
+        nextMap[target] = {
+          selected: true,
+          rpmLimit: '0',
+          tokensM: '0',
+          period: plan.period ?? 'monthly',
+        }
+      }
+    }
+    selectedModelsMap = nextMap
     error = null
     editorOpen = true
+    void loadPipeModels()
   }
 
   async function savePlan(e: SubmitEvent) {
@@ -110,16 +667,17 @@
     }
     const oldUsdVal = Number(formOldPriceUsd) || 0
     const usdVal = Number(formBudgetUsd) || 0
-    const rules: PlanModelRule[] = formModelRules
-      .map((r): PlanModelRule | null => {
-        const model = r.model.trim()
+    const selectedEntries = Object.entries(selectedModelsMap).filter(([, v]) => v.selected)
+    const rules: PlanModelRule[] = selectedEntries
+      .map(([modelTarget, v]): PlanModelRule | null => {
+        const model = modelTarget.trim()
         if (!model) return null
-        const mTokens = Number(r.tokensM) || 0
+        const mTokens = Number(v.tokensM) || 0
         return {
           model,
-          rpmLimit: Math.max(0, Math.floor(Number(r.rpmLimit) || 0)),
+          rpmLimit: Math.max(0, Math.floor(Number(v.rpmLimit) || 0)),
           tokenLimit: mTokens > 0 ? Math.floor(mTokens * 1_000_000) : 0,
-          period: r.period,
+          period: formPeriod,
         }
       })
       .filter((r): r is PlanModelRule => r !== null)
@@ -137,7 +695,7 @@
       limitTokens: 0,
       alertPct: 80,
       hardCutoff: formHardCutoff,
-      allowedModels: [],
+      allowedModels: rules.map((r) => r.model),
       modelRules: rules,
       offerLabel: formOfferLabel.trim(),
       isRecommended: formIsRecommended,
@@ -183,6 +741,56 @@
     if (t >= 1_000_000) return `${Number((t / 1_000_000).toFixed(1))}M`
     if (t >= 1_000) return `${Math.round(t / 1_000)}K`
     return String(t)
+  }
+
+  function applyDescriptionFormat(kind: 'bold' | 'italic' | 'underline' | 'ul' | 'ol') {
+    const el = descriptionTextarea
+    const val = formDescription
+    const start = el ? el.selectionStart : val.length
+    const end = el ? el.selectionEnd : val.length
+    const selected = val.slice(start, end)
+
+    let inserted = ''
+    if (kind === 'bold') {
+      inserted = `<strong>${selected || 'Bold text'}</strong>`
+    } else if (kind === 'italic') {
+      inserted = `<em>${selected || 'Italic text'}</em>`
+    } else if (kind === 'underline') {
+      inserted = `<u>${selected || 'Underlined text'}</u>`
+    } else {
+      const tag = kind === 'ul' ? 'ul' : 'ol'
+      const lines = (selected || 'List item')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+      const items = (lines.length > 0 ? lines : ['List item']).map((l) => `  <li>${l}</li>`).join('\n')
+      inserted = `<${tag}>\n${items}\n</${tag}>`
+    }
+
+    formDescription = val.slice(0, start) + inserted + val.slice(end)
+    showDescPreview = false
+    if (el) {
+      requestAnimationFrame(() => {
+        el.focus()
+        const cursor = start + inserted.length
+        el.setSelectionRange(cursor, cursor)
+      })
+    }
+  }
+
+  function sanitizePlanHtml(raw: string): string {
+    return raw
+      .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+      .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript:/gi, '')
+  }
+
+  function formatContext(ctx?: number): string {
+    if (!ctx || ctx <= 0) return 'N/A'
+    if (ctx >= 1_000_000) return `${Number((ctx / 1_000_000).toFixed(1))}M`
+    if (ctx >= 1_000) return `${Math.round(ctx / 1_000)}K`
+    return String(ctx)
   }
 </script>
 
@@ -262,7 +870,9 @@
                   {/if}
                 </div>
                 {#if plan.description}
-                  <p class="text-[11px] text-text-subtle mt-0.5">{plan.description}</p>
+                  <div class="text-[11px] text-text-subtle mt-0.5 space-y-0.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_strong]:text-text-main [&_b]:text-text-main">
+                    {@html sanitizePlanHtml(plan.description)}
+                  </div>
                 {/if}
                 {#if plan.showAnnouncement && plan.announcement}
                   <p class="text-[11px] text-emerald-300/90 mt-1 rounded bg-emerald-500/10 border border-emerald-500/20 px-2 py-1">
@@ -306,7 +916,7 @@
                 <div class="text-[10px] uppercase tracking-wider text-text-subtle">Per-Model Limits</div>
                 {#each plan.modelRules as r}
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span class="text-text-main truncate">{r.model}</span>
+                    <span class="text-text-main truncate" title={r.model}>{formatPlanRuleModel(r.model)}</span>
                     <span class="text-text-muted shrink-0">
                       {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {formatTokens(r.tokenLimit)}
                     </span>
@@ -322,7 +932,7 @@
 </div>
 
 {#if editorOpen}
-  <div class="fixed inset-0 z-[100] flex justify-end">
+  <div use:portal class="fixed inset-0 z-[100] flex justify-end">
     <button
       type="button"
       class="absolute inset-0 bg-black/55 backdrop-blur-sm"
@@ -334,24 +944,29 @@
       role="dialog"
       aria-label={editingId ? 'Edit Project Plan' : 'New Project Plan'}
     >
-      <div class="flex items-center justify-between border-b border-border px-5 py-4 shrink-0">
-        <div>
-          <h3 class="text-base font-semibold text-text-main">
+      <div class="flex items-center justify-between border-b border-border px-4 py-2 shrink-0">
+        <div class="leading-tight">
+          <h3 class="text-sm font-semibold text-text-main">
             {editingId ? 'Edit Project Plan' : 'New Project Plan'}
           </h3>
-          <p class="text-xs text-text-muted">{projectName}</p>
+          <p class="text-[11px] text-text-muted">{projectName}</p>
         </div>
         <button
           type="button"
           onclick={() => (editorOpen = false)}
-          class="rounded-lg p-1.5 text-text-muted hover:text-text-main hover:bg-surface-2 cursor-pointer"
+          class="rounded-lg p-1 text-text-muted hover:text-text-main hover:bg-surface-2 cursor-pointer"
         >
           <X class="w-4 h-4" />
         </button>
       </div>
 
       <form onsubmit={savePlan} class="flex flex-1 flex-col overflow-hidden">
-        <div class="flex-1 overflow-y-auto p-5 space-y-4">
+        <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+          {#if error}
+            <div class="rounded-lg border border-red-500/40 bg-red-950/30 px-3 py-2 text-xs text-red-300" role="alert">
+              {error}
+            </div>
+          {/if}
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label class="flex flex-col gap-1">
@@ -375,14 +990,81 @@
         </label>
       </div>
 
-      <label class="flex flex-col gap-1">
-        <span class="text-xs text-text-muted">Description</span>
-        <input
-          bind:value={formDescription}
-          placeholder="Shown on your external website pricing card"
-          class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-main"
-        />
-      </label>
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs text-text-muted">Description</span>
+          <div class="flex items-center gap-1 rounded-md border border-border bg-surface-2/80 px-1 py-0.5">
+            <button
+              type="button"
+              onclick={() => applyDescriptionFormat('bold')}
+              title="Bold (<strong>)"
+              class="rounded p-1 text-text-muted hover:text-text-main hover:bg-surface cursor-pointer"
+            >
+              <Bold class="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onclick={() => applyDescriptionFormat('italic')}
+              title="Italic (<em>)"
+              class="rounded p-1 text-text-muted hover:text-text-main hover:bg-surface cursor-pointer"
+            >
+              <Italic class="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onclick={() => applyDescriptionFormat('underline')}
+              title="Underline (<u>)"
+              class="rounded p-1 text-text-muted hover:text-text-main hover:bg-surface cursor-pointer"
+            >
+              <Underline class="w-3 h-3" />
+            </button>
+            <span class="h-3 w-px bg-border mx-0.5"></span>
+            <button
+              type="button"
+              onclick={() => applyDescriptionFormat('ul')}
+              title="Bullet List (<ul><li>)"
+              class="rounded p-1 text-text-muted hover:text-text-main hover:bg-surface cursor-pointer"
+            >
+              <List class="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onclick={() => applyDescriptionFormat('ol')}
+              title="Numbered List (<ol><li>)"
+              class="rounded p-1 text-text-muted hover:text-text-main hover:bg-surface cursor-pointer"
+            >
+              <ListOrdered class="w-3 h-3" />
+            </button>
+            <span class="h-3 w-px bg-border mx-0.5"></span>
+            <button
+              type="button"
+              onclick={() => (showDescPreview = !showDescPreview)}
+              title={showDescPreview ? 'Edit HTML' : 'Preview HTML'}
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer {showDescPreview ? 'bg-brand-500/20 text-brand-300' : 'text-text-muted hover:text-text-main hover:bg-surface'}"
+            >
+              <Eye class="w-3 h-3" />
+              {showDescPreview ? 'Edit' : 'Preview'}
+            </button>
+          </div>
+        </div>
+        {#if showDescPreview}
+          <div class="min-h-[84px] rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-main space-y-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4">
+            {#if formDescription.trim()}
+              {@html sanitizePlanHtml(formDescription)}
+            {:else}
+              <span class="text-text-subtle">Nothing to preview yet.</span>
+            {/if}
+          </div>
+        {:else}
+          <textarea
+            bind:this={descriptionTextarea}
+            bind:value={formDescription}
+            rows={3}
+            placeholder="Shown on your external website pricing card (supports HTML like <ul><li>...</li></ul>, <strong>...</strong>)"
+            class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-main resize-y min-h-[84px]"
+          ></textarea>
+        {/if}
+      </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label class="flex flex-col gap-1">
@@ -407,19 +1089,28 @@
 
       <div class="space-y-3 rounded-xl border border-border bg-surface-2/50 p-3.5">
         <div class="text-xs font-semibold text-text-main">Promotion &amp; Badges (for External Website)</div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-          <label class="flex flex-col gap-1">
+        <div class="space-y-1.5">
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={formIsRecommended}
+              aria-label="Toggle Recommended badge"
+              title="Toggle Recommended badge"
+              onclick={() => (formIsRecommended = !formIsRecommended)}
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formIsRecommended ? 'bg-emerald-500' : 'bg-zinc-700'}"
+            >
+              <span
+                class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {formIsRecommended ? 'translate-x-3' : 'translate-x-0'}"
+              ></span>
+            </button>
             <span class="text-[11px] text-text-muted">Offer Badge (e.g. 50% OFF)</span>
-            <input
-              bind:value={formOfferLabel}
-              placeholder="e.g. 50% OFF"
-              class="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-main"
-            />
-          </label>
-          <label class="flex items-center gap-2 pb-1.5 text-xs text-text-main cursor-pointer">
-            <input type="checkbox" bind:checked={formIsRecommended} class="rounded" />
-            Show <strong>Recommended</strong> badge
-          </label>
+          </div>
+          <input
+            bind:value={formOfferLabel}
+            placeholder="e.g. 50% OFF"
+            class="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-main"
+          />
         </div>
         <div class="space-y-1.5">
           <div class="flex items-center gap-2">
@@ -445,76 +1136,217 @@
         </div>
       </div>
 
-      <div class="space-y-2 rounded-xl border border-border bg-surface-2/50 p-3.5">
-        <div class="flex items-center justify-between gap-2">
+      <div class="space-y-3 rounded-xl border border-border bg-surface-2/50 p-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div class="text-xs font-semibold text-text-main">Per-Model Limits (0 = Unlimited)</div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold text-text-main">Select Model</span>
+              {#if selectedCount > 0}
+                <span class="rounded-full bg-brand-500/20 border border-brand-500/35 px-2 py-0.5 text-[10px] font-semibold text-brand-300">
+                  {selectedCount} selected
+                </span>
+              {/if}
+            </div>
             <div class="text-[11px] text-text-subtle">
-              Set specific tokens (e.g. 10M, 200M) or RPM for individual models in this plan.
+              Loads AI models and combos with their saved Pipe Models settings (context windows, pricing, aliases, offers, and limits). Adjust per-model limits for this plan (0 = Unlimited).
             </div>
           </div>
-          <button
-            type="button"
-            onclick={() =>
-              (formModelRules = [
-                ...formModelRules,
-                { model: availableModels[0] || '', rpmLimit: '30', tokensM: '10', period: formPeriod },
-              ])}
-            class="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-text-main hover:bg-surface-2 cursor-pointer"
-          >
-            <Plus class="w-3.5 h-3.5" />
-            Add Model Limit
-          </button>
-        </div>
 
-        {#if availableModels.length > 0}
-          <datalist id="project-plan-models">
-            {#each availableModels as m}
-              <option value={m}></option>
-            {/each}
-          </datalist>
-        {/if}
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              onclick={() => void loadPipeModels(true)}
+              disabled={loadingPipeModels}
+              title="Load models with Pipe Models settings"
+              aria-label="Load models with Pipe Models settings"
+              class="inline-flex items-center justify-center rounded-md border border-border p-1 text-text-muted hover:text-text-main hover:bg-surface disabled:opacity-50 cursor-pointer"
+            >
+              <span class="inline-flex {loadingPipeModels ? 'animate-spin' : ''}">
+                <RotateCw class="w-3.5 h-3.5" />
+              </span>
+            </button>
 
-        {#if formModelRules.length > 0}
-          <div class="space-y-2 pt-1">
-            {#each formModelRules as rule, idx}
-              <div class="grid grid-cols-[1.5fr_0.7fr_0.8fr_0.9fr_auto] gap-2 items-center">
-                <input
-                  bind:value={rule.model}
-                  list={availableModels.length > 0 ? 'project-plan-models' : undefined}
-                  placeholder="openai/gpt-4o"
-                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
-                />
-                <input
-                  bind:value={rule.rpmLimit}
-                  inputmode="numeric"
-                  placeholder="RPM (0=unlim)"
-                  title="RPM (0 = unlimited)"
-                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
-                />
-                <input
-                  bind:value={rule.tokensM}
-                  inputmode="decimal"
-                  placeholder="Tokens M (0=unlim)"
-                  title="Tokens in Millions (e.g. 10 = 10M, 200 = 200M, 0 = unlimited)"
-                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
-                />
-                <CustomSelect
-                  bind:value={rule.period}
-                  options={PERIODS.map((p) => ({ value: p.id, label: p.label }))}
-                  ariaLabel="Model rule period"
-                  size="sm"
-                  minWidth="7rem"
-                  class="w-full"
-                />
+            {#if pipeModels.length > 0}
+              <button
+                type="button"
+                onclick={selectAllFilteredModels}
+                class="rounded-md border border-border px-2 py-1 text-[11px] text-text-muted hover:text-text-main hover:bg-surface cursor-pointer"
+              >
+                Select All
+              </button>
+              {#if selectedCount > 0}
                 <button
                   type="button"
-                  onclick={() => (formModelRules = formModelRules.filter((_, i) => i !== idx))}
-                  class="p-1.5 text-text-muted hover:text-red-400 cursor-pointer"
-                  title="Remove"
+                  onclick={clearSelectedModels}
+                  class="rounded-md border border-border px-2 py-1 text-[11px] text-text-muted hover:text-red-300 hover:bg-surface cursor-pointer"
                 >
-                  <Trash2 class="w-3.5 h-3.5" />
+                  Clear
                 </button>
+              {/if}
+            {/if}
+          </div>
+        </div>
+
+        {#if pipeModels.length > 4}
+          <div class="relative">
+            <Search class="w-3.5 h-3.5 text-text-subtle absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              bind:value={modelSearch}
+              placeholder="Filter pipe models or combos..."
+              class="w-full rounded-lg border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-text-main placeholder:text-text-subtle"
+            />
+          </div>
+        {/if}
+
+        {#if loadingPipeModels && pipeModels.length === 0}
+          <div class="flex items-center gap-2 py-3 text-xs text-text-subtle">
+            <Loader2 class="w-3.5 h-3.5 animate-spin" />
+            Loading Pipe Models...
+          </div>
+        {:else if pipeModels.length === 0}
+          <div class="rounded-lg border border-border/70 bg-surface/60 px-3 py-3 text-xs text-text-subtle">
+            No combos or AI models configured in Pipe Models for this project yet.
+          </div>
+        {:else if filteredPipeModels.length === 0}
+          <div class="rounded-lg border border-border/70 bg-surface/60 px-3 py-3 text-xs text-text-subtle">
+            No models match "{modelSearch}".
+          </div>
+        {:else}
+          <div class="max-h-[520px] overflow-y-auto space-y-2 pr-0.5">
+            {#each filteredPipeModels as m (m.key)}
+              {@const sel = selectedModelsMap[m.modelTarget]}
+              {@const isSelected = Boolean(sel?.selected)}
+              <div
+                class="rounded-lg border transition-colors p-2.5 space-y-2 {isSelected
+                  ? 'border-brand-500/50 bg-brand-500/10'
+                  : 'border-border/80 bg-surface/70 hover:border-border'}"
+              >
+                <label class="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onchange={() => toggleModelSelection(m.modelTarget)}
+                    class="mt-0.5 rounded border-border accent-brand-500 cursor-pointer"
+                  />
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      {#if m.isCombo}
+                        <Layers class="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                      {:else}
+                        <Cpu class="w-3.5 h-3.5 text-brand-400 shrink-0" />
+                      {/if}
+                      <span class="text-xs font-semibold font-mono text-text-main truncate" title={m.displayName}>
+                        {m.displayName}
+                      </span>
+
+                      <span
+                        class="rounded-full border px-1.5 py-0.2 text-[10px] font-medium {m.isCombo
+                          ? 'border-purple-500/40 bg-purple-500/15 text-purple-300'
+                          : 'border-border bg-surface-2 text-text-muted'}"
+                      >
+                        {m.providerLabel}
+                      </span>
+
+                      <span
+                        class="rounded-full px-1.5 py-0.2 text-[10px] font-semibold {m.isFree
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'}"
+                      >
+                        {m.isFree ? 'FREE' : 'PAID'}
+                      </span>
+
+                      {#if !m.isActive}
+                        <span class="rounded-full border border-red-500/30 bg-red-500/10 px-1.5 py-0.2 text-[10px] text-red-300">
+                          Inactive
+                        </span>
+                      {/if}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-mono text-text-subtle">
+                      <span class="truncate" title={m.modelTarget}>
+                        {m.customAlias ? `Alias: ${m.customAlias}` : m.modelTarget}
+                      </span>
+
+                      {#if m.contextWindow > 0}
+                        <span class="text-text-muted" title={`Context Window: ${m.contextWindow.toLocaleString()}`}>
+                          Ctx: {formatContext(m.contextWindow)}
+                        </span>
+                      {/if}
+                      {#if m.maxInputTokens > 0}
+                        <span title={`Max Input: ${m.maxInputTokens.toLocaleString()}`}>
+                          In: {formatContext(m.maxInputTokens)}
+                        </span>
+                      {/if}
+                      {#if m.maxCacheTokens > 0}
+                        <span title={`Cache Context: ${m.maxCacheTokens.toLocaleString()}`}>
+                          Cache: {formatContext(m.maxCacheTokens)}
+                        </span>
+                      {/if}
+                      {#if m.maxOutputTokens > 0}
+                        <span title={`Max Output: ${m.maxOutputTokens.toLocaleString()}`}>
+                          Out: {formatContext(m.maxOutputTokens)}
+                        </span>
+                      {/if}
+
+                      {#if m.priceLabel}
+                        <span class="text-purple-300">{m.priceLabel}</span>
+                      {:else if !m.isFree && ((m.inputPrice ?? 0) > 0 || (m.cachePrice ?? 0) > 0 || (m.outputPrice ?? 0) > 0)}
+                        <span>
+                          ${m.inputPrice ?? 0}/{(m.cachePrice ?? 0) > 0 ? `$${m.cachePrice}/` : ''}${m.outputPrice ?? 0}
+                        </span>
+                      {/if}
+
+                      {#if m.quotaMultiplier && m.quotaMultiplier > 0 && m.quotaMultiplier !== 1}
+                        <span>{m.quotaMultiplier}x quota</span>
+                      {/if}
+
+                      {#if m.isCombo && (m.comboStrategy || m.comboModelsCount !== undefined)}
+                        <span>
+                          {m.comboStrategy || 'combo'}{m.comboModelsCount !== undefined ? ` · ${m.comboModelsCount} models` : ''}
+                        </span>
+                      {/if}
+
+                      {#if m.offerMessage}
+                        <span class="text-amber-300/90 truncate max-w-[14rem]" title={`Offer: ${m.offerMessage}`}>
+                          Offer: {m.offerMessage}
+                        </span>
+                      {/if}
+
+                      {#if (m.pipeConsumedTokens ?? 0) > 0 || m.pipeResetWindow || m.pipeOnExhaustion}
+                        <span class="text-brand-300/90">
+                          {m.pipeResetWindow ? `${m.pipeResetWindow}` : ''}{m.pipeOnExhaustion ? ` · ${m.pipeOnExhaustion}${m.pipeOnExhaustion === 'fallback' && m.pipeFallbackTarget ? `→${m.pipeFallbackTarget}` : ''}` : ''}{(m.pipeConsumedTokens ?? 0) > 0 ? ` · Used: ${formatTokens(m.pipeConsumedTokens)}` : ''}
+                        </span>
+                      {/if}
+                    </div>
+                  </div>
+                </label>
+
+                {#if isSelected}
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-border/60 pl-6">
+                    <label class="flex flex-col gap-0.5">
+                      <span class="text-[10px] text-text-subtle">Tokens M (0 = Unlim)</span>
+                      <input
+                        value={sel?.tokensM ?? '0'}
+                        oninput={(e) =>
+                          updateModelLimit(m.modelTarget, { tokensM: (e.currentTarget as HTMLInputElement).value })}
+                        inputmode="decimal"
+                        placeholder="0 (Unlim)"
+                        class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
+                      />
+                    </label>
+                    <label class="flex flex-col gap-0.5">
+                      <span class="text-[10px] text-text-subtle">RPM Limit (0 = Unlim)</span>
+                      <input
+                        value={sel?.rpmLimit ?? '0'}
+                        oninput={(e) =>
+                          updateModelLimit(m.modelTarget, { rpmLimit: (e.currentTarget as HTMLInputElement).value })}
+                        inputmode="numeric"
+                        placeholder="0 (Unlim)"
+                        class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
+                      />
+                    </label>
+                  </div>
+                {/if}
               </div>
             {/each}
           </div>
@@ -523,18 +1355,18 @@
 
         </div>
 
-        <div class="flex items-center justify-end gap-2 border-t border-border px-5 py-3.5 shrink-0">
+        <div class="flex items-center justify-end gap-2 border-t border-border px-4 py-2 shrink-0">
           <button
             type="button"
             onclick={() => (editorOpen = false)}
-            class="rounded-lg border border-border px-3 py-2 text-xs text-text-muted hover:text-text-main cursor-pointer"
+            class="rounded-lg border border-border px-3 py-1.5 text-xs text-text-muted hover:text-text-main cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            class="inline-flex items-center gap-1.5 rounded-lg bg-brand-500 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-50 cursor-pointer"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-brand-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-50 cursor-pointer"
           >
             {#if saving}
               <Loader2 class="w-3.5 h-3.5 animate-spin" />

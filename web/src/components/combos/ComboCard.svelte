@@ -460,7 +460,7 @@
     >
       <span class="material-symbols-outlined text-[13px] text-text-subtle">timer</span>
       <span>Response timeout</span>
-      <span class="inline-flex items-center rounded-md border border-border bg-surface-2 px-1.5 py-0.5 focus-within:border-brand-500">
+      <span class="inline-flex items-center rounded-md border border-border bg-surface-2 px-1.5 py-0.5 focus-within:border-brand-500/40">
         <input
           type="number"
           min="0"

@@ -670,7 +670,7 @@
         type="text"
         bind:value={searchQuery}
         placeholder="Filter tools..."
-        class="w-full pl-9 pr-3 py-1.5 rounded-xl bg-surface-2 border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
+        class="w-full pl-9 pr-3 py-1.5 rounded-xl bg-surface-2 border border-border text-xs text-text-main focus:outline-none focus:border-brand-500/40"
       />
     </div>
   </div>

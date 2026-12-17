@@ -899,7 +899,7 @@
             type="text"
             bind:value={formName}
             placeholder="User display name"
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500 focus:outline-none"
+            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>
 
@@ -909,7 +909,7 @@
             type="text"
             bind:value={formEmail}
             placeholder="user@example.com or domain"
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500 focus:outline-none"
+            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>
 
@@ -919,7 +919,7 @@
             type="text"
             bind:value={formSubdomain}
             placeholder="https://api.example.com/v1"
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main focus:border-brand-500 focus:outline-none"
+            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>
 
@@ -944,7 +944,7 @@
             type="number"
             min="0"
             bind:value={formRpmLimit}
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main focus:border-brand-500 focus:outline-none"
+            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>
 
@@ -954,7 +954,7 @@
             <input
               type="date"
               bind:value={formPlanActivatedAt}
-              class="w-full rounded-[9px] border border-border bg-surface-2 px-2.5 py-2 font-code text-xs text-text-main focus:border-brand-500 focus:outline-none"
+              class="w-full rounded-[9px] border border-border bg-surface-2 px-2.5 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
             />
           </label>
           <label class="block space-y-1.5">
@@ -962,7 +962,7 @@
             <input
               type="date"
               bind:value={formPlanExpiresAt}
-              class="w-full rounded-[9px] border border-border bg-surface-2 px-2.5 py-2 font-code text-xs text-text-main focus:border-brand-500 focus:outline-none"
+              class="w-full rounded-[9px] border border-border bg-surface-2 px-2.5 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
             />
           </label>
         </div>
@@ -1115,7 +1115,7 @@
                   type="text"
                   bind:value={bankSearch}
                   placeholder="Filter Limited Bank models..."
-                  class="w-52 rounded-[8px] border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
+                  class="w-52 rounded-[8px] border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
                 />
               </div>
               {#if onNavigate}
@@ -1209,7 +1209,7 @@
                               setModelPresetMillions(policy, Number(raw) || 0)
                             }
                           }}
-                          class="w-24 rounded-[7px] border px-2 py-1 font-code text-[11px] text-text-main focus:border-brand-500 focus:outline-none {isLimited
+                          class="w-24 rounded-[7px] border px-2 py-1 font-code text-[11px] text-text-main focus:border-brand-500/40 focus:outline-none {isLimited
                             ? 'border-amber-500/60 bg-surface-2'
                             : 'border-border bg-surface-2'}"
                         />

@@ -783,14 +783,14 @@
         type="text"
         bind:value={newTitle}
         placeholder="Website Title"
-        class="w-44 sm:w-56 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-primary"
+        class="w-44 sm:w-56 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-primary/20"
       />
       <input
         type="text"
         bind:value={newLink}
         onkeydown={(e) => e.key === 'Enter' && void handleInlineAdd()}
         placeholder="https://example.com"
-        class="flex-1 min-w-[200px] rounded-lg border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-primary"
+        class="flex-1 min-w-[200px] rounded-lg border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-primary/20"
       />
       <button
         type="button"

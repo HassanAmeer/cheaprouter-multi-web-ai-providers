@@ -327,7 +327,7 @@
           rows="4"
           spellcheck="false"
           placeholder={CUSTOM_HEADERS_PLACEHOLDER}
-          class="w-full rounded-[10px] border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:outline-none font-mono {customHeadersError ? 'border-red-500 focus:border-red-500' : 'border-border focus:border-brand-500'}"
+          class="w-full rounded-[10px] border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:outline-none font-mono {customHeadersError ? 'border-red-500 focus:border-red-500' : 'border-border focus:border-brand-500/40'}"
         ></textarea>
         {#if customHeadersError}
           <p class="mt-1 text-xs text-red-500">{customHeadersError}</p>
@@ -361,7 +361,7 @@
           bind:value={modelIdsText}
           rows="3"
           placeholder="Enter model IDs separated by commas or newlines (e.g. qwen2.5-coder:7b, llama3.3, claude-3-5-sonnet)"
-          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:border-brand-500 focus:outline-none font-mono"
+          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:border-brand-500/40 focus:outline-none font-mono"
         ></textarea>
       </div>
     </div>

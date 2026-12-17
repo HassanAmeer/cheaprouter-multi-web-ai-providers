@@ -808,7 +808,7 @@
         bind:value={searchQuery}
         placeholder="Search combos…"
         aria-label="Search combos"
-        class="w-full rounded-[10px] border border-transparent bg-surface-2 py-2 pl-9 pr-9 text-sm text-text-main transition-all duration-150 ease-out placeholder-text-muted/70 focus:border-brand-500/40 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+        class="w-full rounded-[10px] border border-transparent bg-surface-2 py-2 pl-9 pr-9 text-sm text-text-main transition-all duration-150 ease-out placeholder-text-muted/70 focus:border-brand-500/40 focus:outline-none focus:ring-1 focus:ring-brand-500/20"
       />
       {#if searchQuery}
         <button
@@ -865,7 +865,7 @@
           type="checkbox"
           checked={allSelected}
           onchange={toggleSelectAll}
-          class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+          class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary/20"
         />
         <span>
           {selectedCombos.length > 0 ? `${selectedCombos.length} selected` : `Select all (${filteredCombos.length})`}

@@ -47,7 +47,7 @@
         type="text"
         bind:value={testMessage}
         placeholder={DEFAULT_TEST_BUTTON_MESSAGE}
-        class="flex-1 rounded-lg border border-border-subtle bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:border-primary focus:outline-none"
+        class="flex-1 rounded-lg border border-border-subtle bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:border-primary/40 focus:outline-none"
       />
       <button
         type="submit"

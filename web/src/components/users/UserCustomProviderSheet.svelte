@@ -276,7 +276,7 @@
                   type="button"
                   onclick={() => (providerTypeMenuOpen = !providerTypeMenuOpen)}
                   aria-expanded={providerTypeMenuOpen}
-                  class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500 outline-none cursor-pointer transition-colors"
+                  class="flex w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-xs text-text-main hover:border-border-subtle focus:border-brand-500/40 outline-none cursor-pointer transition-colors"
                 >
                   <span>{PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.label || 'OpenAI Compatible'}</span>
                   <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {providerTypeMenuOpen ? 'rotate-180' : ''}" />
@@ -313,7 +313,7 @@
                 bind:value={attachBaseUrl}
                 placeholder="https://generativelanguage.googleapis.com/v1beta"
                 required
-                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500/40"
               />
             </div>
             <div>
@@ -323,7 +323,7 @@
                 type="text"
                 bind:value={attachEndpointUrl}
                 placeholder={PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'}
-                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500/40"
               />
             </div>
             <div>
@@ -334,7 +334,7 @@
                   type={showAttachApiKey ? 'text' : 'password'}
                   bind:value={attachApiKey}
                   placeholder="sk-..."
-                  class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500"
+                  class="w-full rounded-[8px] border border-border bg-surface-1 pl-3 pr-9 py-2 font-code text-xs text-text-main outline-none focus:border-brand-500/40"
                 />
                 <button
                   type="button"
@@ -360,7 +360,7 @@
                 rows={4}
                 bind:value={attachCustomHeaders}
                 placeholder={'{\n  "X-Api-Key": "your-api-key",\n  "X-Custom-Header": "value"\n}'}
-                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle/70 outline-none focus:border-brand-500"
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle/70 outline-none focus:border-brand-500/40"
               ></textarea>
               <button
                 type="button"

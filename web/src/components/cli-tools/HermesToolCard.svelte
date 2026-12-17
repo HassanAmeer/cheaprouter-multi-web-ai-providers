@@ -330,7 +330,7 @@
             type="text"
             bind:value={endpoint}
             placeholder="{localOrigin} (the server appends /v1)"
-            class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+            class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/20"
           />
         </div>
 
@@ -363,7 +363,7 @@
             type="text"
             bind:value={selectedModel}
             placeholder="provider/model-id"
-            class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+            class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/20"
           />
         </div>
 
@@ -388,7 +388,7 @@
                     value={roleModels[role.id] ?? ''}
                     oninput={(e) => (roleModels = { ...roleModels, [role.id]: e.currentTarget.value })}
                     placeholder="inherit default"
-                    class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+                    class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/20"
                   />
                 </div>
               {/each}
