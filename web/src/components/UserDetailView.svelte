@@ -31,6 +31,7 @@
   } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
+  import { getModelsByProviderId } from '../lib/models'
   import type { ActiveTab } from '../lib/router'
   import UserApiKeySheet from './users/UserApiKeySheet.svelte'
   import UserCustomProviderSheet from './users/UserCustomProviderSheet.svelte'
@@ -56,6 +57,8 @@
   }
 
   let loading = $state(true)
+  let lastLoadedUserId = $state<string | null>(null)
+  let lastLoadedWebsiteId = $state<string | undefined>(undefined)
   let saving = $state(false)
   let saved = $state(false)
   let error = $state<string | null>(null)
@@ -158,12 +161,16 @@
     loading = true
     error = null
     try {
-      const websiteId = scope.selectedWebsiteId && scope.selectedWebsiteId !== 'all' ? scope.selectedWebsiteId : undefined
-      const [usersRes, limitsRes, curationRes, combosRes, allKeysRes, customProvRes] = await Promise.all([
+      const pid = scope.selectedWebsiteId
+      const websiteId = pid && pid !== 'all' ? pid : undefined
+      lastLoadedUserId = userId
+      lastLoadedWebsiteId = pid
+      const [usersRes, limitsRes, curationRes, combosRes, nodesRes, allKeysRes, customProvRes] = await Promise.all([
         api.getResellerUsers(),
         api.getLimits(websiteId).catch(() => ({ limits: [] as ModelLimitPolicy[], targets: [] as LimitsTargetOption[] })),
         api.getModelCuration().catch(() => ({ models: [] as CurationModelItem[], providers: [] as string[] })),
         api.getCombos(websiteId).catch(() => [] as Combo[]),
+        api.getProviderNodes().catch(() => ({ nodes: [] })),
         api.getApiKeys().catch(() => [] as APIKey[]),
         api.getUserCustomProviders(userId).catch(() => ({ keys: [] as UserCustomProviderKey[], count: 0 })),
       ])
@@ -178,10 +185,169 @@
         hydrateFromUser(found)
       }
 
-      // Mirror LimitsBankView: combine limits, targets, active Pipe Models, and combos
+      // Mirror PipeModelsView: resolve project-scoped providers, selected AI models, Pipe Models, and Combos
+      const customNodes = Array.isArray(nodesRes) ? nodesRes : nodesRes?.nodes || []
+      let allowedCombos: Set<string> | null = null
+      let allowedProviders: Set<string> | null = null
+      let projectModelsMap: Map<string, Set<string>> | null = null
+      const nodeAliasMap = new Map<string, string>()
+
+      if (pid && pid !== 'all' && typeof localStorage !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(`cheaprouter_project_combos_${pid}`)
+          if (raw !== null) {
+            const list: unknown = JSON.parse(raw)
+            if (Array.isArray(list)) {
+              allowedCombos = new Set(list.map((s) => String(s).toLowerCase()))
+            }
+          }
+        } catch {
+          allowedCombos = null
+        }
+        try {
+          const rawProv = localStorage.getItem(`cheaprouter_project_providers_${pid}`)
+          if (rawProv !== null) {
+            const provList: unknown = JSON.parse(rawProv)
+            if (Array.isArray(provList)) {
+              allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
+              for (const n of customNodes) {
+                const nid = n.id?.toLowerCase()
+                const nprefix = n.prefix?.toLowerCase()
+                const nname = n.name?.toLowerCase()
+                const matched =
+                  (nid && allowedProviders.has(nid) && nid) ||
+                  (nprefix && allowedProviders.has(nprefix) && nprefix) ||
+                  (nname && allowedProviders.has(nname) && nname)
+                if (matched) {
+                  if (nid) {
+                    allowedProviders.add(nid)
+                    nodeAliasMap.set(nid, matched)
+                  }
+                  if (nprefix) {
+                    allowedProviders.add(nprefix)
+                    nodeAliasMap.set(nprefix, matched)
+                  }
+                  if (nname) {
+                    allowedProviders.add(nname)
+                    nodeAliasMap.set(nname, matched)
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          allowedProviders = null
+        }
+        try {
+          const rawModels = localStorage.getItem(`cheaprouter_project_models_${pid}`)
+          if (rawModels) {
+            const parsed = JSON.parse(rawModels)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              projectModelsMap = new Map()
+              for (const [k, v] of Object.entries(parsed)) {
+                if (Array.isArray(v)) {
+                  projectModelsMap.set(
+                    k.toLowerCase(),
+                    new Set(v.map((s) => String(s).toLowerCase()))
+                  )
+                }
+              }
+            }
+          }
+        } catch {
+          projectModelsMap = null
+        }
+      }
+
       const curationList = Array.isArray(curationRes?.models) ? curationRes.models : []
-      const hasCurationData = curationList.length > 0
-      const activePipeModels = curationList.filter((m) => m.isActive)
+      const activePipeModels: CurationModelItem[] = curationList
+        .filter((m) => {
+          if (!m.isActive) return false
+          const rawP = (m.providerId || '').toLowerCase()
+          if (rawP === 'combo') {
+            return !allowedCombos || allowedCombos.has((m.originalModelId || '').toLowerCase())
+          }
+          const canonicalP = nodeAliasMap.get(rawP) ?? rawP
+          if (allowedProviders && !allowedProviders.has(canonicalP) && !allowedProviders.has(rawP)) {
+            return false
+          }
+          if (projectModelsMap) {
+            const allowedModelSet = projectModelsMap.get(canonicalP) ?? projectModelsMap.get(rawP)
+            if (allowedModelSet && !allowedModelSet.has((m.originalModelId || '').toLowerCase())) {
+              return false
+            }
+          }
+          return true
+        })
+        .map((m) => {
+          const mapped = nodeAliasMap.get((m.providerId || '').toLowerCase())
+          return mapped ? { ...m, providerId: mapped } : m
+        })
+
+      if (allowedProviders) {
+        const seenKeys = new Set(
+          activePipeModels.map((m) => `${(m.providerId || '').toLowerCase()}::${(m.originalModelId || '').toLowerCase()}`)
+        )
+        const processedProviders = new Set<string>()
+        for (const p of allowedProviders) {
+          const canonicalP = nodeAliasMap.get(p) || p
+          if (processedProviders.has(canonicalP)) continue
+          processedProviders.add(canonicalP)
+          const allowedModelSet = projectModelsMap?.get(canonicalP) ?? projectModelsMap?.get(p)
+          const catModels = getModelsByProviderId(canonicalP) || getModelsByProviderId(p) || []
+          for (const cm of catModels) {
+            if (allowedModelSet && !allowedModelSet.has(cm.id.toLowerCase())) continue
+            const k = `${canonicalP}::${cm.id.toLowerCase()}`
+            if (seenKeys.has(k)) continue
+            seenKeys.add(k)
+            activePipeModels.push({
+              id: `${canonicalP}:${cm.id}`,
+              providerId: canonicalP,
+              originalModelId: cm.id,
+              customName: cm.name || cm.id,
+              isActive: true,
+              isFree: true,
+              contextWindow: 0,
+              inputPrice: 0,
+              cachePrice: 0,
+              outputPrice: 0,
+            })
+          }
+          const matchedNode = customNodes.find(
+            (n) =>
+              n.id?.toLowerCase() === canonicalP ||
+              n.prefix?.toLowerCase() === canonicalP ||
+              n.name?.toLowerCase() === canonicalP ||
+              n.id?.toLowerCase() === p ||
+              n.prefix?.toLowerCase() === p ||
+              n.name?.toLowerCase() === p
+          )
+          if (matchedNode && Array.isArray(matchedNode.modelIds)) {
+            for (const mid of matchedNode.modelIds) {
+              const mIdStr = typeof mid === 'string' ? mid.trim() : ''
+              if (!mIdStr) continue
+              if (allowedModelSet && !allowedModelSet.has(mIdStr.toLowerCase())) continue
+              const k = `${canonicalP}::${mIdStr.toLowerCase()}`
+              if (seenKeys.has(k)) continue
+              seenKeys.add(k)
+              activePipeModels.push({
+                id: `${canonicalP}:${mIdStr}`,
+                providerId: canonicalP,
+                originalModelId: mIdStr,
+                customName: mIdStr,
+                isActive: true,
+                isFree: true,
+                contextWindow: 0,
+                inputPrice: 0,
+                cachePrice: 0,
+                outputPrice: 0,
+              })
+            }
+          }
+        }
+      }
+
+      const hasCurationData = activePipeModels.length > 0
       const activePipeModelSet = new Set<string>()
       for (const m of activePipeModels) {
         if (m.providerId && m.originalModelId) {
@@ -201,6 +367,9 @@
         if (hasCurationData && l.targetType === 'model' && !activePipeModelSet.has(l.targetId.toLowerCase())) {
           continue
         }
+        if (allowedCombos && l.targetType === 'combo' && !allowedCombos.has(l.targetId.toLowerCase())) {
+          continue
+        }
         const key = l.targetId.toLowerCase()
         merged.set(key, {
           id: l.id || `limit-${l.targetId}`,
@@ -216,6 +385,9 @@
         if (hasCurationData && t.type === 'model' && !activePipeModelSet.has(t.id.toLowerCase())) {
           continue
         }
+        if (allowedCombos && t.type === 'combo' && !allowedCombos.has(t.id.toLowerCase())) {
+          continue
+        }
         const key = t.id.toLowerCase()
         if (!merged.has(key)) {
           merged.set(key, {
@@ -229,6 +401,7 @@
       }
 
       for (const m of activePipeModels) {
+        if (m.providerId === 'combo') continue
         const fullId = m.providerId ? `${m.providerId}/${m.originalModelId}` : m.originalModelId
         const key = fullId.toLowerCase()
         if (!merged.has(key)) {
@@ -245,6 +418,9 @@
       for (const c of combosRes || []) {
         const cid = (c.name || c.id || '').trim()
         if (!cid) continue
+        if (allowedCombos && !allowedCombos.has(cid.toLowerCase()) && !allowedCombos.has((c.id || '').toLowerCase())) {
+          continue
+        }
         const key = cid.toLowerCase()
         if (!merged.has(key)) {
           merged.set(key, {
@@ -270,8 +446,8 @@
   })
 
   $effect(() => {
-    // Re-load if userId prop changes
-    if (userId && user && user.id !== userId) {
+    const pid = scope.selectedWebsiteId
+    if (lastLoadedUserId !== null && (userId !== lastLoadedUserId || pid !== lastLoadedWebsiteId)) {
       loadDetail()
     }
   })
@@ -794,190 +970,43 @@
       {/if}
     </div>
 
-    <!-- Separate Sections: API Keys (Platform Models) & Custom Providers (User External Keys) -->
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
-      <!-- API Keys Section -->
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-4">
-        <button
-          type="button"
-          onclick={() => (showKeySheet = true)}
-          class="w-full text-left flex items-start justify-between border-b border-border-subtle pb-3 hover:opacity-90 cursor-pointer"
+    <!-- Quick Sheet Triggers: API Keys & Custom Providers -->
+    <div class="flex flex-wrap items-center gap-3">
+      <button
+        type="button"
+        onclick={() => (showKeySheet = true)}
+        class="inline-flex items-center gap-2.5 rounded-[11px] border border-border-subtle bg-surface px-4 py-2.5 text-left hover:border-brand-500/40 hover:bg-surface-2/60 transition-colors cursor-pointer"
+        title="Open API Keys sheet"
+      >
+        <span class="rounded-lg bg-brand-500/15 p-1.5 text-brand-400">
+          <Key class="h-4 w-4" />
+        </span>
+        <span class="text-xs font-semibold text-text-main">API Keys</span>
+        <span class="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 px-2 py-0.5 font-code text-[11px]">
+          <span class="font-semibold text-emerald-400">{userApiKeys.filter((k) => k.isActive !== 0).length}</span>
+          <span class="text-text-subtle">/</span>
+          <span class="text-zinc-400">{userApiKeys.filter((k) => k.isActive === 0).length}</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => (showCustomProviderSheet = true)}
+        class="inline-flex items-center gap-2.5 rounded-[11px] border border-border-subtle bg-surface px-4 py-2.5 text-left hover:border-sky-500/40 hover:bg-surface-2/60 transition-colors cursor-pointer"
+        title="Open Custom Providers sheet"
+      >
+        <span class="rounded-lg bg-sky-500/15 p-1.5 text-sky-400">
+          <Server class="h-4 w-4" />
+        </span>
+        <span class="text-xs font-semibold text-text-main">Custom Providers</span>
+        <span
+          class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-code text-[11px] font-semibold {userCustomProviders.length > 0
+            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+            : 'border-border bg-surface-2 text-text-muted'}"
         >
-          <div class="flex items-start gap-2.5">
-            <div class="mt-0.5 rounded-lg bg-brand-500/15 p-2 text-brand-400">
-              <Key class="h-4 w-4" />
-            </div>
-            <div>
-              <h2 class="text-sm font-semibold text-text-main">API Keys</h2>
-              <p class="text-xs text-text-muted">
-                Platform keys generated for this user to call platform-provided AI models.
-              </p>
-            </div>
-          </div>
-          <span class="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 font-code text-[11px] text-text-muted">
-            {userApiKeys.length}
-          </span>
-        </button>
-
-        {#if userApiKeys.length === 0}
-          <button
-            type="button"
-            onclick={() => (showKeySheet = true)}
-            class="w-full rounded-[10px] border border-dashed border-border bg-surface-2/30 p-6 text-center text-xs text-text-muted hover:border-brand-500/40 hover:text-text-main transition-colors cursor-pointer"
-          >
-            No API keys generated for this user yet. Click to create or manage API keys.
-          </button>
-        {:else}
-          <div class="space-y-2.5">
-            {#each userApiKeys as k (k.id)}
-              {@const enabled = k.isActive !== 0}
-              <div
-                role="button"
-                tabindex="0"
-                onclick={() => (showKeySheet = true)}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    showKeySheet = true
-                  }
-                }}
-                class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3 hover:border-brand-500/40 hover:bg-surface-2/70 transition-colors cursor-pointer"
-              >
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-xs font-semibold text-text-main">{k.name || 'API Key'}</span>
-                    <span
-                      class="rounded-full px-2 py-0.5 text-[10px] font-semibold {enabled
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-zinc-700/50 text-text-muted'}"
-                    >
-                      {enabled ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </div>
-                  <p class="mt-0.5 truncate font-code text-[11px] text-text-muted">
-                    {k.keyDisplay || k.key || k.id}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label="Toggle API key"
-                  disabled={togglingKeyId === k.id}
-                  onclick={(e) => {
-                    e.stopPropagation()
-                    toggleUserApiKey(k)
-                  }}
-                  class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {enabled
-                    ? 'bg-emerald-500'
-                    : 'bg-zinc-700'}"
-                  title={enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
-                >
-                  <span
-                    class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {enabled
-                      ? 'translate-x-4'
-                      : 'translate-x-0'}"
-                  ></span>
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <!-- Custom Providers Section -->
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-5 space-y-4">
-        <button
-          type="button"
-          onclick={() => (showCustomProviderSheet = true)}
-          class="w-full text-left flex items-start justify-between border-b border-border-subtle pb-3 hover:opacity-90 cursor-pointer"
-        >
-          <div class="flex items-start gap-2.5">
-            <div class="mt-0.5 rounded-lg bg-sky-500/15 p-2 text-sky-400">
-              <Server class="h-4 w-4" />
-            </div>
-            <div>
-              <h2 class="text-sm font-semibold text-text-main">Custom Providers</h2>
-              <p class="text-xs text-text-muted">
-                External base URLs &amp; keys attached by this user for their own custom models.
-              </p>
-            </div>
-          </div>
-          <span class="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 font-code text-[11px] text-text-muted">
-            {userCustomProviders.length}
-          </span>
-        </button>
-
-        {#if userCustomProviders.length === 0}
-          <button
-            type="button"
-            onclick={() => (showCustomProviderSheet = true)}
-            class="w-full rounded-[10px] border border-dashed border-border bg-surface-2/30 p-6 text-center text-xs text-text-muted hover:border-sky-500/40 hover:text-text-main transition-colors cursor-pointer"
-          >
-            No custom providers configured by this user yet. Click to attach a custom provider.
-          </button>
-        {:else}
-          <div class="space-y-2.5">
-            {#each userCustomProviders as cp (cp.id)}
-              {@const enabled = cp.isActive !== 0}
-              <div
-                role="button"
-                tabindex="0"
-                onclick={() => (showCustomProviderSheet = true)}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    showCustomProviderSheet = true
-                  }
-                }}
-                class="flex items-center justify-between gap-3 rounded-[10px] border border-border-subtle bg-surface-2/40 px-3.5 py-3 hover:border-sky-500/40 hover:bg-surface-2/70 transition-colors cursor-pointer"
-              >
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-xs font-semibold text-text-main">{cp.name || cp.providerName || cp.provider}</span>
-                    <span class="rounded bg-surface px-1.5 py-0.5 font-code text-[10px] text-text-muted">
-                      {cp.providerName || cp.provider}
-                    </span>
-                    <span
-                      class="rounded-full px-2 py-0.5 text-[10px] font-semibold {enabled
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-zinc-700/50 text-text-muted'}"
-                    >
-                      {enabled ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </div>
-                  <p class="mt-0.5 truncate font-code text-[11px] text-text-muted">
-                    {cp.keyDisplay || cp.id}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label="Toggle custom provider"
-                  disabled={togglingCustomProviderId === cp.id}
-                  onclick={(e) => {
-                    e.stopPropagation()
-                    toggleCustomProvider(cp)
-                  }}
-                  class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {enabled
-                    ? 'bg-emerald-500'
-                    : 'bg-zinc-700'}"
-                  title={enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
-                >
-                  <span
-                    class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {enabled
-                      ? 'translate-x-4'
-                      : 'translate-x-0'}"
-                  ></span>
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
+          {userCustomProviders.length > 0 ? `Connected · ${userCustomProviders.length}` : '0'}
+        </span>
+      </button>
     </div>
 
     <!-- Plan Mode & AI Model Limits -->
@@ -1138,15 +1167,6 @@
                       {#if policy.totalTokenPool && policy.totalTokenPool > 0}
                         <span class="text-[10px] text-text-subtle">
                           Bank Pool: {formatTokensCompact(policy.totalTokenPool)}
-                        </span>
-                      {/if}
-                      {#if isLimited}
-                        <span class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-400">
-                          Limited · {currentMillions}M
-                        </span>
-                      {:else}
-                        <span class="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
-                          Unlimited
                         </span>
                       {/if}
                     </div>
