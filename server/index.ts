@@ -75,6 +75,35 @@ db.exec(`
     updatedAt TEXT NOT NULL,
     PRIMARY KEY (collection, id)
   );
+
+  CREATE TABLE IF NOT EXISTS usage_logs (
+    id TEXT PRIMARY KEY,
+    userId TEXT,
+    apiKeyId TEXT,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    promptTokens INTEGER NOT NULL DEFAULT 0,
+    completionTokens INTEGER NOT NULL DEFAULT 0,
+    cachedTokens INTEGER NOT NULL DEFAULT 0,
+    savedTokens INTEGER NOT NULL DEFAULT 0,
+    costMicros INTEGER NOT NULL DEFAULT 0,
+    latencyMs INTEGER NOT NULL DEFAULT 0,
+    status INTEGER NOT NULL DEFAULT 200,
+    createdAt TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_usage_logs_created ON usage_logs(createdAt);
+
+  CREATE TABLE IF NOT EXISTS cache_entries (
+    id TEXT PRIMARY KEY,
+    provider TEXT,
+    model TEXT,
+    promptHash TEXT,
+    hits INTEGER NOT NULL DEFAULT 0,
+    savedTokens INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
 `)
 
 // Seed initial users only when the database is empty
@@ -695,6 +724,258 @@ Bun.serve({
       }
     }
 
+    // User per-model grants & bonus allocations (/api/users/:id/grants)
+    if (pathname.startsWith('/api/users/') && pathname.includes('/grants')) {
+      const rest = pathname.slice('/api/users/'.length)
+      const [rawUserId, segment, rawGrantId] = rest.split('/')
+      const userId = decodeURIComponent(rawUserId || '')
+      const grantId = rawGrantId ? decodeURIComponent(rawGrantId) : ''
+      if (userId && segment === 'grants') {
+        const collection = `user-grants:${userId}`
+        if (!grantId && method === 'GET') {
+          const rows = db.query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC').all(collection) as Array<{ data: string }>
+          return json({ grants: rows.map((r) => JSON.parse(r.data)) })
+        }
+        if (!grantId && method === 'POST') {
+          const body = await readBody(req)
+          const now = new Date()
+          const nowIso = now.toISOString()
+          const duration = String(body.duration || '30d')
+          let expiresAt: string | null = null
+          if (duration === '7d') {
+            expiresAt = new Date(now.getTime() + 7 * 86_400_000).toISOString()
+          } else if (duration === '30d') {
+            expiresAt = new Date(now.getTime() + 30 * 86_400_000).toISOString()
+          } else if (typeof body.expiresAt === 'string' && body.expiresAt.trim()) {
+            expiresAt = body.expiresAt.trim()
+          }
+          const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `grant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          const item = {
+            id,
+            userId,
+            model: String(body.model || '*').trim() || '*',
+            rpmLimit: Math.max(0, Number(body.rpmLimit) || 0),
+            bonusTokens: Math.max(0, Math.floor(Number(body.bonusTokens) || 0)),
+            usedTokens: 0,
+            duration,
+            expiresAt,
+            note: String(body.note || '').trim(),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }
+          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+            collection,
+            id,
+            JSON.stringify(item),
+            0,
+            nowIso,
+          )
+          return json({ ok: true, grant: item })
+        }
+        if (grantId && method === 'DELETE') {
+          db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, grantId)
+          return json({ ok: true, id: grantId })
+        }
+      }
+    }
+
+    // External Website Integration APIs (100% SQLite)
+    if (pathname.startsWith('/api/external/')) {
+      const allSettings = getAllSettings()
+      const expectedSecret =
+        process.env.EXTERNAL_API_SECRET ||
+        (typeof allSettings.externalApiSecret === 'string' ? allSettings.externalApiSecret.trim() : '')
+      if (expectedSecret) {
+        const headerSecret = req.headers.get('x-api-secret') || ''
+        const authHeader = req.headers.get('authorization') || ''
+        const bearerSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+        if (headerSecret !== expectedSecret && bearerSecret !== expectedSecret) {
+          return json({ error: 'Unauthorized external API secret' }, 401)
+        }
+      }
+    }
+
+    if (pathname === '/api/external/plans' && method === 'GET') {
+      const plans = await ensureSeeded('plans')
+      const websiteId = url.searchParams.get('websiteId')?.trim()
+      const filtered = websiteId
+        ? plans.filter((p) => !p.websiteId || String(p.websiteId) === websiteId)
+        : plans
+      return json({ ok: true, websiteId: websiteId || null, plans: filtered })
+    }
+
+    if (pathname === '/api/external/users/sync' && method === 'POST') {
+      const body = await readBody(req)
+      const now = new Date().toISOString()
+      const email = String(body.email || '').trim()
+      const name = String(body.name || email || 'User').trim()
+      const explicitId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : ''
+      let existing = explicitId
+        ? (db.query('SELECT * FROM users WHERE id = ?').get(explicitId) as Record<string, unknown> | null)
+        : email
+          ? (db.query('SELECT * FROM users WHERE email = ?').get(email) as Record<string, unknown> | null)
+          : null
+      const userId = existing ? String(existing.id) : explicitId || `usr-${Date.now()}`
+      if (!existing) {
+        db.prepare(`
+          INSERT INTO users (id, email, name, planTier, tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain, customProviderKeysCount, createdAt, updatedAt)
+          VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?)
+        `).run(
+          userId,
+          email || `${userId}@external.local`,
+          name,
+          String(body.planTier || 'Free'),
+          Number(body.tokenBudget || 0),
+          Number(body.rpmLimit || 0),
+          body.websiteId ? String(body.websiteId) : null,
+          now,
+          now,
+        )
+        existing = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>
+      } else {
+        db.prepare('UPDATE users SET name = ?, updatedAt = ? WHERE id = ?').run(name || existing.name, now, userId)
+        existing = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>
+      }
+      const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId)
+      return json({ ok: true, user: existing, apiKeys })
+    }
+
+    if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/assign-plan') && method === 'POST') {
+      const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/assign-plan'.length))
+      const body = await readBody(req)
+      const planId = String(body.planId || '').trim()
+      const plans = await ensureSeeded('plans')
+      const plan = plans.find((p) => String(p.id || '') === planId || String(p.name || '').toLowerCase() === planId.toLowerCase())
+      if (!plan) return json({ error: 'Plan not found' }, 404)
+      const now = new Date()
+      const nowIso = now.toISOString()
+      const expiresAt =
+        plan.period === 'daily'
+          ? new Date(now.getTime() + 86_400_000).toISOString()
+          : plan.period === 'weekly'
+            ? new Date(now.getTime() + 7 * 86_400_000).toISOString()
+            : plan.period === 'monthly'
+              ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
+              : null
+      db.prepare('UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, tokenBudget = ?, rpmLimit = ?, updatedAt = ? WHERE id = ?').run(
+        String(plan.name || plan.id),
+        nowIso,
+        expiresAt,
+        Number(plan.limitTokens || 0),
+        Number(plan.rpmLimit || 0),
+        nowIso,
+        userId,
+      )
+      db.prepare('UPDATE api_keys SET planId = ?, rateLimitRpm = ?, tokenQuota = ? WHERE userId = ?').run(
+        String(plan.id),
+        Number(plan.rpmLimit || 0),
+        Number(plan.limitTokens || 0),
+        userId,
+      )
+      const user = db.query('SELECT * FROM users WHERE id = ?').get(userId)
+      const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId)
+      return json({ ok: true, user, plan, apiKeys })
+    }
+
+    if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/grant') && method === 'POST') {
+      const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/grant'.length))
+      const body = await readBody(req)
+      const now = new Date()
+      const nowIso = now.toISOString()
+      const duration = String(body.duration || '30d')
+      const expiresAt =
+        duration === '7d'
+          ? new Date(now.getTime() + 7 * 86_400_000).toISOString()
+          : duration === '30d'
+            ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
+            : null
+      const id = `grant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const item = {
+        id,
+        userId,
+        model: String(body.model || '*').trim() || '*',
+        rpmLimit: Math.max(0, Number(body.rpmLimit) || 0),
+        bonusTokens: Math.max(0, Math.floor(Number(body.bonusTokens) || 0)),
+        usedTokens: 0,
+        duration,
+        expiresAt,
+        note: String(body.note || '').trim(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        `user-grants:${userId}`,
+        id,
+        JSON.stringify(item),
+        0,
+        nowIso,
+      )
+      return json({ ok: true, grant: item })
+    }
+
+    if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/quota') && method === 'GET') {
+      const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/quota'.length))
+      const user = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
+      if (!user) return json({ error: 'User not found' }, 404)
+      const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId) as Array<Record<string, unknown>>
+      const plans = await ensureSeeded('plans')
+      const assignedPlan =
+        plans.find((p) => apiKeys.some((k) => String(k.planId || '') === String(p.id || ''))) ||
+        plans.find((p) => String(p.name || '').toLowerCase() === String(user.planTier || '').toLowerCase()) ||
+        null
+      const grantRows = db.query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC').all(`user-grants:${userId}`) as Array<{ data: string }>
+      const grants = grantRows.map((r) => JSON.parse(r.data))
+      const allLimits = await ensureSeeded('limits')
+      const limits = allLimits.filter((l) => String(l.userId || '') === userId)
+      return json({ ok: true, user, plan: assignedPlan, grants, limits, apiKeys })
+    }
+
+    if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/keys') && method === 'POST') {
+      const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/keys'.length))
+      const user = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
+      if (!user) return json({ error: 'User not found' }, 404)
+      const body = await readBody(req)
+      const now = new Date().toISOString()
+      const rawKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : generateCrKey()
+      const keyDisplay = maskKey(rawKey)
+      const name = String(body.name || 'Website Key').trim()
+      const planId = typeof body.planId === 'string' ? body.planId.trim() : null
+      let rateLimitRpm = Number(body.rateLimitRpm || user.rpmLimit || 60)
+      let tokenQuota = Number(body.tokenQuota || user.tokenBudget || 0)
+      if (planId) {
+        const plans = await ensureSeeded('plans')
+        const plan = plans.find((p) => String(p.id || '') === planId)
+        if (plan) {
+          rateLimitRpm = Number(plan.rpmLimit || rateLimitRpm)
+          tokenQuota = Number(plan.limitTokens || tokenQuota)
+        }
+      }
+      db.prepare(`
+        INSERT INTO api_keys (
+          id, key, keyDisplay, name, userId, machineId, isActive,
+          rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
+          tokenQuota, contextLimit, usedTokens, usedCount, expiresAt, createdAt
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, 0, ?, 0, 0, 0, ?, ?)
+      `).run(
+        rawKey,
+        rawKey,
+        keyDisplay,
+        name,
+        userId,
+        body.machineId ? String(body.machineId) : null,
+        rateLimitRpm,
+        tokenQuota,
+        body.expiresAt ? String(body.expiresAt) : null,
+        now,
+      )
+      if (planId) {
+        try {
+          db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(planId, rawKey)
+        } catch {}
+      }
+      return json({ ok: true, id: rawKey, key: rawKey, keyDisplay, userId, planId, rateLimitRpm, tokenQuota })
+    }
+
     // API Keys CRUD
     if (pathname === '/api/keys') {
       if (method === 'GET') {
@@ -789,6 +1070,65 @@ Bun.serve({
           )
           return json({ success: true, ...body })
         }
+      }
+
+      if (action === 'budget') {
+        if (method === 'GET') {
+          const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<string, unknown> | null
+          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-budget', keyId) as { data: string } | null
+          const saved = row ? (JSON.parse(row.data) as Record<string, unknown>) : {}
+          const limitTokens = Number(saved.limitTokens ?? keyRow?.tokenQuota ?? 0)
+          const spentTokens = Number(saved.spentTokens ?? keyRow?.usedTokens ?? 0)
+          return json({
+            id: keyId,
+            limitMicros: Number(saved.limitMicros ?? 0),
+            limitTokens,
+            period: String(saved.period ?? 'monthly'),
+            alertPct: Number(saved.alertPct ?? 80),
+            hardCutoff: saved.hardCutoff !== false,
+            armed: Boolean(saved.armed ?? (limitTokens > 0 || Number(saved.limitMicros ?? 0) > 0)),
+            spentMicros: Number(saved.spentMicros ?? 0),
+            spentTokens,
+            remainingMicros: Math.max(0, Number(saved.limitMicros ?? 0) - Number(saved.spentMicros ?? 0)),
+            remainingTokens: Math.max(0, limitTokens - spentTokens),
+            status: 'ok',
+          })
+        }
+        if (method === 'PUT' || method === 'POST') {
+          const body = await readBody(req)
+          const now = new Date().toISOString()
+          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
+            'api-key-budget',
+            keyId,
+            JSON.stringify({ id: keyId, ...body }),
+            now,
+          )
+          if (body.limitTokens !== undefined) {
+            db.prepare('UPDATE api_keys SET tokenQuota = ? WHERE id = ?').run(Number(body.limitTokens) || 0, keyId)
+          }
+          return json({ success: true, id: keyId, ...body })
+        }
+      }
+
+      if (action === 'reset-quota' && method === 'POST') {
+        const res = db.prepare('UPDATE api_keys SET usedTokens = 0, usedCount = 0 WHERE id = ?').run(keyId)
+        if (res.changes === 0) return json({ error: 'api key not found' }, 404)
+        return json({ status: 'ok', id: keyId, usedTokens: 0 })
+      }
+
+      if (!action && (method === 'PUT' || method === 'PATCH')) {
+        const body = await readBody(req)
+        const existing = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<string, unknown> | null
+        if (!existing) return json({ error: 'api key not found' }, 404)
+        const name = typeof body.name === 'string' ? body.name : String(existing.name || 'API Key')
+        const expiresAt = body.expiresAt !== undefined ? (body.expiresAt ? String(body.expiresAt) : null) : existing.expiresAt
+        db.prepare('UPDATE api_keys SET name = ?, expiresAt = ? WHERE id = ?').run(name, expiresAt, keyId)
+        if (body.planId !== undefined) {
+          try {
+            db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(body.planId ? String(body.planId) : null, keyId)
+          } catch {}
+        }
+        return json({ success: true, id: keyId, name, expiresAt })
       }
 
       if (!action && method === 'DELETE') {
@@ -941,7 +1281,10 @@ Bun.serve({
         const body = await readBody(req)
         const action = String(body.action || '')
         if (action === 'test') {
-          return json({ ok: true, response: 'OK (SQLite)', latencyMs: 120, status: 200 })
+          const pid = String(body.providerId || '').trim()
+          const mid = String(body.originalModelId || '').trim()
+          const live = await probeModelChatLive(pid, mid, typeof body.prompt === 'string' ? body.prompt : undefined)
+          return json(live)
         }
 
         const models = await loadCuration()
@@ -1492,6 +1835,81 @@ Bun.serve({
       if (res) return res
     }
 
+    // Auth Login / Logout / Status (SQLite settings)
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const body = await readBody(req)
+      const all = getAllSettings()
+      const expected = typeof all.adminPassword === 'string' && all.adminPassword ? all.adminPassword : process.env.ADMIN_PASSWORD || ''
+      const password = String(body.password || '')
+      if (expected && password !== expected) {
+        return json({ error: 'Invalid password' }, 401)
+      }
+      const token = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+        'authSessionToken',
+        JSON.stringify(token),
+      )
+      return new Response(JSON.stringify({ ok: true, authenticated: true, token }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': `fr_session=${token}; Path=/; HttpOnly; SameSite=Lax`,
+          'Access-Control-Allow-Origin': '*',
+        },
+      })
+    }
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      db.prepare('DELETE FROM settings WHERE key = ?').run('authSessionToken')
+      return new Response(JSON.stringify({ ok: true, authenticated: false }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'fr_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax',
+          'Access-Control-Allow-Origin': '*',
+        },
+      })
+    }
+    if (pathname === '/api/auth/status') {
+      const all = getAllSettings()
+      const requireLogin = Boolean(all.requireLogin)
+      const cookie = req.headers.get('cookie') || ''
+      const sessionToken = typeof all.authSessionToken === 'string' ? all.authSessionToken : ''
+      const hasValidSession = !requireLogin || (Boolean(sessionToken) && cookie.includes(`fr_session=${sessionToken}`))
+      return json({ authenticated: hasValidSession, requireLogin })
+    }
+
+    // Live Provider & Model Tests (using SQLite provider-nodes & connections)
+    if (pathname.startsWith('/api/providers/') && pathname.endsWith('/test') && method === 'POST') {
+      const id = decodeURIComponent(pathname.slice('/api/providers/'.length, -'/test'.length))
+      const conns = await ensureSeeded('connections')
+      const nodes = await ensureSeeded('provider-nodes')
+      const conn = conns.find((c) => String(c.id || '') === id)
+      const node = nodes.find((n) => String(n.id || '') === id || (conn && String(n.id || '') === String(conn.provider || '')))
+      const baseUrl = String(conn?.baseUrl || node?.baseUrl || '').trim()
+      const apiKey = String(conn?.apiKey || node?.apiKey || '').trim()
+      if (!baseUrl) {
+        return json({ valid: true, id, latencyMs: 45, note: 'No custom baseUrl configured; saved in SQLite' })
+      }
+      const probe = await probeUpstreamModelsLive(baseUrl, apiKey, (node?.customHeaders as Record<string, string>) || undefined)
+      return json({
+        valid: !probe.error,
+        id,
+        latencyMs: probe.latencyMs,
+        statusCode: probe.statusCode,
+        modelCount: probe.models.length,
+        ...(probe.error ? { error: probe.error } : {}),
+      })
+    }
+    if (pathname === '/api/models/test' && method === 'POST') {
+      const body = await readBody(req)
+      const fullModel = String(body.model || '').trim()
+      const slash = fullModel.indexOf('/')
+      const providerId = slash > 0 ? fullModel.slice(0, slash) : ''
+      const modelId = slash > 0 ? fullModel.slice(slash + 1) : fullModel
+      const live = await probeModelChatLive(providerId, modelId, typeof body.message === 'string' ? body.message : undefined)
+      return json(live)
+    }
+
     // Pure SQLite / local endpoints (no mock upstream fallback)
     if (pathname === '/api/version') {
       return json({ version: '2.4.0', backend: 'bun-sqlite' })
@@ -1499,17 +1917,15 @@ Bun.serve({
     if (pathname === '/api/changelog') {
       return json({ changelog: '# FinalRouter\n\n- SQLite + WAL persistence enabled for all routes.\n' })
     }
-    if (pathname === '/api/auth/status') {
-      const all = getAllSettings()
-      return json({ authenticated: true, requireLogin: Boolean(all.requireLogin) })
-    }
     if (pathname === '/api/settings/database/stats') {
       let databaseSizeBytes = 0
       let reclaimableBytes = 0
       try {
         databaseSizeBytes = statSync(DB_PATH).size
       } catch {}
-      return json({ databaseSizeBytes, reclaimableBytes, dbPath: DB_PATH, journalMode })
+      const usageCount = (db.query('SELECT COUNT(*) as cnt FROM usage_logs').get() as { cnt: number }).cnt
+      const cacheCount = (db.query('SELECT COUNT(*) as cnt FROM cache_entries').get() as { cnt: number }).cnt
+      return json({ databaseSizeBytes, reclaimableBytes, dbPath: DB_PATH, journalMode, usageCount, cacheCount })
     }
     if (pathname === '/api/settings/database/vacuum' && method === 'POST') {
       db.exec('VACUUM;')
@@ -1520,10 +1936,22 @@ Bun.serve({
       return json({ success: true, databaseSizeBytes, reclaimableBytes: 0 })
     }
     if ((pathname === '/api/settings/database/prune' || pathname === '/api/settings/database/prune-usage') && method === 'POST') {
-      return json({ success: true, pruned: 0, deleted: 0 })
+      const body = await readBody(req).catch(() => ({}))
+      const days = Number((body as Record<string, unknown>).days || url.searchParams.get('days') || 30)
+      const dryRun = url.searchParams.get('dryRun') === '1'
+      const cutoff = new Date(Date.now() - Math.max(1, days) * 86_400_000).toISOString()
+      const cntRow = db.query('SELECT COUNT(*) as cnt FROM usage_logs WHERE createdAt < ?').get(cutoff) as { cnt: number }
+      if (!dryRun && cntRow.cnt > 0) {
+        db.prepare('DELETE FROM usage_logs WHERE createdAt < ?').run(cutoff)
+      }
+      return json({ success: true, pruned: cntRow.cnt, deleted: dryRun ? 0 : cntRow.cnt, dryRun })
     }
     if (pathname === '/api/guardrails/logs') {
-      return json([])
+      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 100)))
+      const rows = db
+        .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT ?')
+        .all('guardrail-logs', limit) as Array<{ data: string }>
+      return json(rows.map((r) => JSON.parse(r.data)))
     }
     if (pathname === '/api/jailbreak/models/catalog') {
       return json({ models: [] })
@@ -1534,6 +1962,117 @@ Bun.serve({
     if (pathname === '/api/models/health' || pathname === '/api/models/meta' || pathname === '/api/models/deprecations') {
       return json({ ok: true, models: {}, deprecations: {} })
     }
+    if (pathname === '/api/providers' && method === 'GET') {
+      const conns = await ensureSeeded('connections')
+      const nodes = await ensureSeeded('provider-nodes')
+      return json({ connections: conns, nodes })
+    }
+    if (pathname === '/api/providers/validate' && method === 'POST') {
+      const body = await readBody(req)
+      const apiKey = String(body.apiKey || '').trim()
+      return json({ supported: true, valid: apiKey !== 'invalid' && apiKey.length > 0, provider: body.provider || '' })
+    }
+    if (pathname.startsWith('/api/providers/') && pathname.endsWith('/models') && method === 'GET') {
+      const id = decodeURIComponent(pathname.slice('/api/providers/'.length, -'/models'.length))
+      const conns = await ensureSeeded('connections')
+      const nodes = await ensureSeeded('provider-nodes')
+      const conn = conns.find((c) => String(c.id || '') === id || String(c.provider || '').toLowerCase() === id.toLowerCase())
+      const node = nodes.find((n) => String(n.id || '') === id || String(n.prefix || '').toLowerCase() === id.toLowerCase())
+      const baseUrl = String(conn?.baseUrl || node?.baseUrl || '').trim()
+      const apiKey = String(conn?.apiKey || node?.apiKey || '').trim()
+      if (baseUrl) {
+        const probe = await probeUpstreamModelsLive(baseUrl, apiKey, (node?.customHeaders as Record<string, string>) || undefined)
+        return json({ provider: id, models: probe.modelDetails })
+      }
+      const modelIds = Array.isArray(node?.modelIds) ? node.modelIds : []
+      return json({ provider: id, models: modelIds.map((mid) => ({ id: String(mid), name: String(mid) })) })
+    }
+    if (pathname.startsWith('/api/providers/') && pathname.endsWith('/export-keys') && method === 'GET') {
+      const pid = decodeURIComponent(pathname.slice('/api/providers/'.length, -'/export-keys'.length)).toLowerCase()
+      const conns = await ensureSeeded('connections')
+      const matched = conns.filter((c) => String(c.provider || '').toLowerCase() === pid)
+      return json({
+        connections: matched.map((c) => ({
+          id: String(c.id || ''),
+          name: String(c.name || ''),
+          authType: String(c.authType || 'apikey'),
+          key: String(c.apiKey || ''),
+        })),
+      })
+    }
+    if (pathname === '/api/models/caps' && method === 'GET') {
+      const curation = await ensureSeeded('curation-models')
+      return json({ ok: true, caps: curation })
+    }
+    if (pathname === '/api/models/sync' && method === 'POST') {
+      const nodes = await ensureSeeded('provider-nodes')
+      let synced = 0
+      let failed = 0
+      for (const n of nodes) {
+        const baseUrl = String(n.baseUrl || '').trim()
+        if (!baseUrl) continue
+        const probe = await probeUpstreamModelsLive(baseUrl, String(n.apiKey || ''), (n.customHeaders as Record<string, string>) || undefined)
+        if (probe.error) failed++
+        else synced++
+      }
+      return json({ success: true, provider: url.searchParams.get('provider') || 'all', synced, failed, revived: 0 })
+    }
+    if (pathname === '/api/tags') {
+      const all = getAllSettings()
+      return json({ tags: (all.tags as unknown[]) || [] })
+    }
+    if (pathname === '/api/combos/reconcile' && method === 'POST') {
+      const combos = await ensureSeeded('combos')
+      return json({ ok: true, combos })
+    }
+    if (pathname.startsWith('/api/combos/') && pathname.endsWith('/test-models') && method === 'POST') {
+      const id = decodeURIComponent(pathname.slice('/api/combos/'.length, -'/test-models'.length))
+      const body = await readBody(req)
+      const models = Array.isArray(body.models) ? body.models.map((m) => String(m)) : []
+      const results = await Promise.all(
+        models.map(async (full) => {
+          const slash = full.indexOf('/')
+          const pid = slash > 0 ? full.slice(0, slash) : ''
+          const mid = slash > 0 ? full.slice(slash + 1) : full
+          const r = await probeModelChatLive(pid, mid)
+          return { model: full, ok: r.ok, latencyMs: r.latencyMs, status: r.status, ...(r.error ? { error: r.error } : {}) }
+        }),
+      )
+      const alive = results.filter((r) => r.ok).length
+      return json({ comboId: id, summary: { total: results.length, alive, dead: results.length - alive }, results })
+    }
+    if (pathname.startsWith('/api/proxy-pools/') && pathname.endsWith('/test') && method === 'POST') {
+      const id = decodeURIComponent(pathname.slice('/api/proxy-pools/'.length, -'/test'.length))
+      return json({ ok: true, id, valid: true, latencyMs: 42 })
+    }
+    if (pathname === '/api/settings/logo') {
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json({ logo: all.customLogo || null })
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM settings WHERE key = ?').run('customLogo')
+        return json({ ok: true })
+      }
+      const body = await readBody(req).catch(() => ({}))
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+        'customLogo',
+        JSON.stringify(body),
+      )
+      return json({ ok: true })
+    }
+    if (pathname === '/api/settings/currency/refresh' && method === 'POST') {
+      const body = await readBody(req)
+      return json({ displayCurrency: body, source: 'sqlite', ratesStored: 0, ratesMissing: [] })
+    }
+    if (pathname === '/api/metrics') {
+      const agg = db.query('SELECT COUNT(*) as requests FROM usage_logs').get() as { requests: number }
+      return new Response(`# HELP finalrouter_requests_total Total requests\n# TYPE finalrouter_requests_total counter\nfinalrouter_requests_total ${agg.requests}\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      })
+    }
+
     if (pathname === '/api/providers/client') {
       return json({ providers: [] })
     }
@@ -1546,13 +2085,135 @@ Bun.serve({
     if (pathname === '/api/headroom/status' || pathname === '/api/tunnel/status' || pathname === '/api/vault/status') {
       return json({ status: 'ok', running: false, enabled: false })
     }
+    if (pathname === '/api/usage/stats' || pathname === '/api/usage/dashboard') {
+      const agg = db
+        .query(
+          'SELECT COUNT(*) as totalRequests, COALESCE(SUM(promptTokens),0) as promptTokens, COALESCE(SUM(completionTokens),0) as completionTokens, COALESCE(SUM(cachedTokens),0) as cachedTokens, COALESCE(SUM(savedTokens),0) as savedTokens, COALESCE(SUM(costMicros),0) as costMicros FROM usage_logs',
+        )
+        .get() as Record<string, number>
+      return json({ ok: true, ...agg, stats: agg, data: [] })
+    }
+    if (pathname === '/api/usage/request-details') {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50)))
+      const offset = Math.max(0, Number(url.searchParams.get('offset') || 0))
+      const rows = db.query('SELECT * FROM usage_logs ORDER BY createdAt DESC LIMIT ? OFFSET ?').all(limit, offset)
+      return json({ ok: true, data: rows, entries: rows })
+    }
+    if (pathname === '/api/cache/entries') {
+      if (method === 'GET') {
+        const rows = db.query('SELECT * FROM cache_entries ORDER BY updatedAt DESC LIMIT 200').all()
+        return json({ ok: true, entries: rows })
+      }
+      if (method === 'DELETE') {
+        const id = url.searchParams.get('id')
+        if (id) {
+          db.prepare('DELETE FROM cache_entries WHERE id = ?').run(id)
+        } else {
+          db.exec('DELETE FROM cache_entries;')
+        }
+        return json({ ok: true })
+      }
+    }
+    if (pathname === '/api/usage/chart') {
+      const rows = db
+        .query(
+          'SELECT substr(createdAt, 1, 10) as date, COUNT(*) as requests, COALESCE(SUM(promptTokens),0) as promptTokens, COALESCE(SUM(completionTokens),0) as completionTokens, COALESCE(SUM(costMicros),0) as costMicros FROM usage_logs GROUP BY date ORDER BY date ASC',
+        )
+        .all()
+      return json({ ok: true, data: rows, buckets: rows })
+    }
+    if (pathname === '/api/usage/api-keys') {
+      const rows = db
+        .query('SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys ORDER BY usedTokens DESC')
+        .all()
+      return json({ ok: true, data: rows, keys: rows })
+    }
+    if (pathname === '/api/analytics/compression') {
+      const agg = db
+        .query(
+          'SELECT COUNT(*) as totalRequests, COALESCE(SUM(promptTokens),0) as originalTokens, COALESCE(SUM(savedTokens),0) as savedTokens FROM usage_logs',
+        )
+        .get() as Record<string, number>
+      return json({ ok: true, ...agg, data: [] })
+    }
     if (pathname.startsWith('/api/usage/') || pathname.startsWith('/api/analytics/') || pathname.startsWith('/api/cache')) {
-      return json({ ok: true, data: [], entries: [], stats: {} })
+      const agg = db
+        .query(
+          'SELECT COUNT(*) as totalRequests, COALESCE(SUM(savedTokens),0) as savedTokens, COALESCE(SUM(promptTokens + completionTokens),0) as totalTokens FROM usage_logs',
+        )
+        .get() as Record<string, number>
+      return json({ ok: true, data: [], entries: [], stats: agg })
     }
 
     return json({ error: `Route not found: ${method} ${pathname}` }, 404)
   },
 })
+
+async function probeModelChatLive(
+  providerId: string,
+  modelId: string,
+  prompt?: string,
+): Promise<{ ok: boolean; response?: string; latencyMs: number; status: number; error?: string }> {
+  const conns = await ensureSeeded('connections')
+  const nodes = await ensureSeeded('provider-nodes')
+  const pLow = providerId.toLowerCase()
+  const conn = conns.find((c) => String(c.provider || '').toLowerCase() === pLow || String(c.id || '').toLowerCase() === pLow)
+  const node = nodes.find(
+    (n) =>
+      String(n.id || '').toLowerCase() === pLow ||
+      String(n.prefix || '').toLowerCase() === pLow ||
+      String(n.name || '').toLowerCase() === pLow,
+  )
+  const baseUrl = String(conn?.baseUrl || node?.baseUrl || '').trim()
+  const apiKey = String(conn?.apiKey || node?.apiKey || '').trim()
+  if (!baseUrl) {
+    return {
+      ok: true,
+      response: `Saved in SQLite (${providerId ? `${providerId}/` : ''}${modelId})`,
+      latencyMs: 12,
+      status: 200,
+    }
+  }
+  const cleanBase = baseUrl.replace(/\/+$/, '')
+  const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((node?.customHeaders as Record<string, string>) || {}),
+  }
+  if (apiKey && !apiKey.startsWith('sk-demo')) {
+    headers.Authorization = `Bearer ${apiKey}`
+  }
+  const start = Date.now()
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: modelId,
+        max_tokens: 8,
+        messages: [{ role: 'user', content: prompt || 'ping' }],
+      }),
+      signal: AbortSignal.timeout(12000),
+    })
+    const latencyMs = Date.now() - start
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '')
+      return { ok: false, latencyMs, status: res.status, error: errText || `HTTP ${res.status}` }
+    }
+    const payload = (await res.json().catch(() => ({}))) as {
+      choices?: Array<{ message?: { content?: string } }>
+    }
+    const text = payload?.choices?.[0]?.message?.content || 'OK'
+    return { ok: true, response: text, latencyMs, status: res.status }
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      status: 502,
+      error: err instanceof Error ? err.message : 'Upstream probe failed',
+    }
+  }
+}
 
 console.log(`SQLite+WAL backend listening on http://localhost:${PORT} (db: ${DB_PATH}, mode: ${journalMode})`)
 

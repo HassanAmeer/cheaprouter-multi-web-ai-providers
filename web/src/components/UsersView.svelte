@@ -33,11 +33,78 @@
     type UsersSummaryStats,
     type UserCustomProviderKey,
     type ProviderNode,
+    type UserModelGrant,
   } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
+
+  let grantsUser = $state<ResellerUser | null>(null)
+  let userGrants = $state<UserModelGrant[]>([])
+  let loadingGrants = $state(false)
+  let savingGrant = $state(false)
+  let grantModel = $state('')
+  let grantRpm = $state('30')
+  let grantTokensM = $state('10')
+  let grantDuration = $state<'7d' | '30d' | 'lifetime'>('30d')
+  let grantNote = $state('')
+
+  async function openGrantsSheet(u: ResellerUser) {
+    grantsUser = u
+    grantModel = ''
+    grantRpm = '30'
+    grantTokensM = '10'
+    grantDuration = '30d'
+    grantNote = ''
+    loadingGrants = true
+    try {
+      const res = await api.getUserGrants(u.id)
+      userGrants = res.grants || []
+    } catch {
+      userGrants = []
+    } finally {
+      loadingGrants = false
+    }
+  }
+
+  async function handleCreateGrant(e: SubmitEvent) {
+    e.preventDefault()
+    if (!grantsUser) return
+    const model = grantModel.trim() || '*'
+    const tM = Number(grantTokensM) || 0
+    savingGrant = true
+    try {
+      const res = await api.createUserGrant(grantsUser.id, {
+        model,
+        rpmLimit: Math.max(0, Math.floor(Number(grantRpm) || 0)),
+        bonusTokens: tM > 0 ? Math.floor(tM * 1_000_000) : 0,
+        duration: grantDuration,
+        note: grantNote.trim(),
+      })
+      if (res.grant) {
+        userGrants = [res.grant, ...userGrants]
+      }
+      grantModel = ''
+      grantNote = ''
+      notifications.success('Per-model grant saved to SQLite')
+    } catch (err) {
+      notifications.error(err instanceof Error ? err.message : 'Failed to save grant')
+    } finally {
+      savingGrant = false
+    }
+  }
+
+  async function handleDeleteGrant(grantId: string) {
+    if (!grantsUser) return
+    try {
+      await api.deleteUserGrant(grantsUser.id, grantId)
+      userGrants = userGrants.filter((g) => g.id !== grantId)
+      notifications.success('Grant removed')
+    } catch (err) {
+      notifications.error(err instanceof Error ? err.message : 'Failed to remove grant')
+    }
+  }
 
   interface Props {
     onSelectUser?: (user: ResellerUser) => void
@@ -1032,6 +1099,17 @@
                     type="button"
                     onclick={(e) => {
                       e.stopPropagation()
+                      openGrantsSheet(u)
+                    }}
+                    class="rounded-[8px] border border-amber-500/40 bg-amber-500/10 p-1.5 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                    title="Per-model limits & bonus grants"
+                  >
+                    <Zap class="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.stopPropagation()
                       onSelectUser?.(u)
                     }}
                     class="rounded-[8px] border border-brand-500/40 bg-brand-500/10 p-1.5 text-brand-400 hover:bg-brand-500/20 cursor-pointer"
@@ -1624,6 +1702,132 @@
                 </div>
               {/each}
             </div>
+          {/if}
+        </div>
+      </div>
+    </aside>
+  </div>
+{/if}
+
+{#if grantsUser}
+  <div class="fixed inset-0 z-50 flex justify-end">
+    <button
+      type="button"
+      class="absolute inset-0 bg-black/55 backdrop-blur-sm"
+      aria-label="Close grants drawer"
+      onclick={() => (grantsUser = null)}
+    ></button>
+    <aside
+      class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/95 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
+      role="dialog"
+      aria-label="Per-Model Grants & Bonus"
+    >
+      <div class="flex items-center justify-between border-b border-border px-5 py-4">
+        <div>
+          <h3 class="text-sm font-semibold text-text-main">Per-Model Limits & Bonus</h3>
+          <p class="text-xs text-text-muted">{grantsUser.name} ({grantsUser.email})</p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (grantsUser = null)}
+          class="rounded-lg p-1.5 text-text-muted hover:text-text-main hover:bg-surface-2"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-5 space-y-5">
+        <form onsubmit={handleCreateGrant} class="space-y-3 rounded-xl border border-border bg-surface-2/60 p-4">
+          <div class="text-xs font-semibold text-text-main">Grant Model Limit / Bonus</div>
+          <label class="flex flex-col gap-1">
+            <span class="text-[11px] text-text-muted">Model ID (* for all models)</span>
+            <input
+              bind:value={grantModel}
+              placeholder="openai/gpt-4o or *"
+              class="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-mono text-text-main"
+            />
+          </label>
+          <div class="grid grid-cols-3 gap-2">
+            <label class="flex flex-col gap-1">
+              <span class="text-[11px] text-text-muted">RPM (0=unlim)</span>
+              <input
+                bind:value={grantRpm}
+                inputmode="numeric"
+                class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
+              />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[11px] text-text-muted">Tokens (M)</span>
+              <input
+                bind:value={grantTokensM}
+                inputmode="decimal"
+                title="In Millions (e.g. 10 = 10M, 200 = 200M, 0 = unlimited)"
+                class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
+              />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[11px] text-text-muted">Duration</span>
+              <CustomSelect
+                bind:value={grantDuration}
+                options={[
+                  { value: '7d', label: '1 Week' },
+                  { value: '30d', label: '1 Month' },
+                  { value: 'lifetime', label: 'Lifetime' },
+                ]}
+                ariaLabel="Grant duration"
+                size="sm"
+                minWidth="7rem"
+                class="w-full"
+              />
+            </label>
+          </div>
+          <label class="flex flex-col gap-1">
+            <span class="text-[11px] text-text-muted">Note (optional)</span>
+            <input
+              bind:value={grantNote}
+              placeholder="e.g. Bonus for Website 1"
+              class="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-main"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={savingGrant}
+            class="w-full rounded-lg bg-brand-500 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-50 cursor-pointer"
+          >
+            {savingGrant ? 'Saving...' : 'Save Per-Model Grant'}
+          </button>
+        </form>
+
+        <div class="space-y-2">
+          <div class="text-xs font-semibold text-text-muted">Active Grants ({userGrants.length})</div>
+          {#if loadingGrants}
+            <p class="text-xs text-text-subtle">Loading...</p>
+          {:else if userGrants.length === 0}
+            <p class="text-xs text-text-subtle">No per-model grants assigned yet.</p>
+          {:else}
+            {#each userGrants as g (g.id)}
+              <div class="flex items-start justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3">
+                <div class="min-w-0 space-y-1">
+                  <div class="font-mono text-xs font-semibold text-text-main truncate">{g.model}</div>
+                  <div class="text-[11px] text-text-muted">
+                    {g.rpmLimit > 0 ? `${g.rpmLimit} RPM` : 'Unlimited RPM'} ·
+                    {g.bonusTokens > 0 ? `${(g.bonusTokens / 1_000_000).toFixed(1)}M tokens` : 'Unlimited tokens'} ·
+                    {g.duration === '7d' ? '1 Week' : g.duration === '30d' ? '1 Month' : 'Lifetime'}
+                  </div>
+                  {#if g.note}
+                    <div class="text-[10px] text-text-subtle">{g.note}</div>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  onclick={() => handleDeleteGrant(g.id)}
+                  class="rounded-lg p-1.5 text-text-muted hover:text-red-400 hover:bg-red-950/30 cursor-pointer"
+                  title="Remove grant"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            {/each}
           {/if}
         </div>
       </div>

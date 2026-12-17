@@ -6,6 +6,7 @@ import type {
   ResellerUser,
   UserCustomProviderKey,
 } from '../../api/client'
+import { getModelsByProviderId } from '../../lib/models'
 
 export interface ModelRateSummary {
   id: string
@@ -149,6 +150,18 @@ export function isModelAllowedForProject(
   })
 }
 
+function resolveCatalogContextWindow(providerId: string, modelId: string): number {
+  const catModels = getModelsByProviderId(providerId) || []
+  const mLow = modelId.toLowerCase()
+  const stripped = mLow.includes('/') ? mLow.split('/').slice(1).join('/') : mLow
+  const hit = catModels.find((cm) => {
+    const cid = cm.id.toLowerCase()
+    return cid === mLow || (stripped && cid === stripped)
+  })
+  if (!hit) return 0
+  return Number(hit.contextLength || (hit as Record<string, unknown>).contextWindow || 0) || 0
+}
+
 export function computeProjectAnalytics(params: {
   project: ResellerUser
   selectedProviderIds: string[]
@@ -247,8 +260,12 @@ export function computeProjectAnalytics(params: {
         .filter((sm) => selectedProviderSet.has(sm.providerId.toLowerCase()))
         .map((sm) => {
           const key = `${sm.providerId.toLowerCase()}::${sm.modelId.toLowerCase()}`
-          const hit = curationByKey.get(key)
-          const hint = priceHintByKey.get(key)
+          const strippedMid = sm.modelId.toLowerCase().includes('/')
+            ? sm.modelId.toLowerCase().split('/').slice(1).join('/')
+            : sm.modelId.toLowerCase()
+          const strippedKey = `${sm.providerId.toLowerCase()}::${strippedMid}`
+          const hit = curationByKey.get(key) || curationByKey.get(strippedKey)
+          const hint = priceHintByKey.get(key) || priceHintByKey.get(strippedKey)
           const rawIn =
             (Number(hit?.inputPrice) || 0) ||
             (Number(hit?.origInputPrice) || 0) ||
@@ -258,9 +275,11 @@ export function computeProjectAnalytics(params: {
             (Number(hit?.origOutputPrice) || 0) ||
             (hint?.outputPrice || 0)
           const rawCtx =
+            (Number(hit?.customContextWindow) || 0) ||
             (Number(hit?.contextWindow) || 0) ||
             (hint?.contextWindow || 0) ||
-            (Number(sm.contextWindow) || 0)
+            (Number(sm.contextWindow) || 0) ||
+            resolveCatalogContextWindow(sm.providerId, sm.modelId)
           const isFree = rawIn === 0 && rawOut === 0
           if (hit) {
             return {
@@ -286,18 +305,31 @@ export function computeProjectAnalytics(params: {
           }
         })
     } else {
-      scopedPipeModels = curationModels.filter((m) => {
-        if (!selectedProviderSet.has((m.providerId || '').toLowerCase())) {
-          return false
-        }
-        const fullId = m.providerId
-          ? `${m.providerId}/${m.originalModelId}`
-          : m.originalModelId
-        return (
-          isModelAllowedForProject(m.originalModelId, project.allowedModels) ||
-          isModelAllowedForProject(fullId, project.allowedModels)
-        )
-      })
+      scopedPipeModels = curationModels
+        .filter((m) => {
+          if (!selectedProviderSet.has((m.providerId || '').toLowerCase())) {
+            return false
+          }
+          const fullId = m.providerId
+            ? `${m.providerId}/${m.originalModelId}`
+            : m.originalModelId
+          return (
+            isModelAllowedForProject(m.originalModelId, project.allowedModels) ||
+            isModelAllowedForProject(fullId, project.allowedModels)
+          )
+        })
+        .map((m) => {
+          const key = `${(m.providerId || '').toLowerCase()}::${m.originalModelId.toLowerCase()}`
+          const hint = priceHintByKey.get(key)
+          const rawCtx =
+            (Number(m.customContextWindow) || 0) ||
+            (Number(m.contextWindow) || 0) ||
+            (hint?.contextWindow || 0) ||
+            resolveCatalogContextWindow(m.providerId || '', m.originalModelId)
+          return rawCtx !== (Number(m.contextWindow) || 0)
+            ? { ...m, contextWindow: rawCtx }
+            : m
+        })
     }
   }
 
@@ -312,7 +344,7 @@ export function computeProjectAnalytics(params: {
   let minContextModel: ModelContextSummary | null = null
 
   for (const m of scopedPipeModels) {
-    const ctxWindow = Number(m.contextWindow) || 0
+    const ctxWindow = Number(m.customContextWindow) || Number(m.contextWindow) || 0
     if (ctxWindow > 0) {
       const ctxCandidate: ModelContextSummary = {
         id: m.originalModelId,

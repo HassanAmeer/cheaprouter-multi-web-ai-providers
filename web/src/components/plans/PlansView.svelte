@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type Plan, type PlanInput, type PlanPeriod } from '../../api/client'
+  import { api, type Plan, type PlanInput, type PlanModelRule, type PlanPeriod } from '../../api/client'
   import { Loader2, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-svelte'
   import Skeleton from '../../lib/ui/Skeleton.svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
@@ -33,6 +33,7 @@
   let formAlertPct = $state('80')
   let formHardCutoff = $state(false)
   let formModels = $state('')
+  let formModelRules = $state<Array<{ model: string; rpmLimit: string; tokensM: string; period: PlanPeriod }>>([])
 
   let editingPlan = $derived(plans.find((p) => p.id === editingId) ?? null)
 
@@ -77,6 +78,7 @@
     formAlertPct = '80'
     formHardCutoff = false
     formModels = ''
+    formModelRules = []
     error = null
     notice = null
     isEditorOpen = true
@@ -95,6 +97,12 @@
     formAlertPct = String(plan.alertPct ?? 80)
     formHardCutoff = plan.hardCutoff ?? false
     formModels = (plan.allowedModels ?? []).join('\n')
+    formModelRules = (plan.modelRules ?? []).map((r) => ({
+      model: r.model || '',
+      rpmLimit: String(r.rpmLimit ?? 0),
+      tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '0',
+      period: r.period ?? plan.period ?? 'monthly',
+    }))
     error = null
     notice = null
     isEditorOpen = true
@@ -138,6 +146,19 @@
       alertPct: nonNegative(formAlertPct),
       hardCutoff: formHardCutoff,
       allowedModels: models,
+      modelRules: formModelRules
+        .map((r): PlanModelRule | null => {
+          const model = r.model.trim()
+          if (!model) return null
+          const tM = Number(r.tokensM) || 0
+          return {
+            model,
+            rpmLimit: nonNegative(r.rpmLimit),
+            tokenLimit: tM > 0 ? Math.floor(tM * 1_000_000) : 0,
+            period: r.period,
+          }
+        })
+        .filter((r): r is PlanModelRule => r !== null),
     }
     try {
       isSaving = true
@@ -313,6 +334,9 @@
                 {plan.allowedModels?.length
                   ? `${plan.allowedModels.length} pattern(s)`
                   : 'all models'}
+                {#if plan.modelRules?.length}
+                  <div class="text-[11px] text-primary">{plan.modelRules.length} model rule(s)</div>
+                {/if}
               </td>
               <td class="px-4 py-3 text-text-muted">{keyCounts[plan.id] ?? 0}</td>
               <td class="px-4 py-3">
@@ -466,6 +490,72 @@
           class="px-3 py-2 rounded-[10px] border border-border bg-surface-2 text-sm text-text-main font-mono"
         ></textarea>
       </label>
+
+      <div class="space-y-2 rounded-[10px] border border-border bg-surface-2/50 p-3">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="text-xs font-medium text-text-main">Per-Model Rules (Optional)</div>
+            <div class="text-[11px] text-text-subtle">
+              Set specific RPM or Token (M) limits for individual models; 0 = unlimited.
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={() =>
+              (formModelRules = [
+                ...formModelRules,
+                { model: '', rpmLimit: '30', tokensM: '0', period: formPeriod },
+              ])}
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border text-xs text-text-main hover:bg-surface-2"
+          >
+            <Plus size={13} />
+            Add model rule
+          </button>
+        </div>
+        {#if formModelRules.length > 0}
+          <div class="space-y-2">
+            {#each formModelRules as rule, idx}
+              <div class="grid grid-cols-[1.5fr_0.7fr_0.8fr_0.9fr_auto] gap-2 items-center">
+                <input
+                  bind:value={rule.model}
+                  placeholder="openai/gpt-4o"
+                  class="px-2.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-mono text-text-main"
+                />
+                <input
+                  bind:value={rule.rpmLimit}
+                  inputmode="numeric"
+                  placeholder="RPM (0=unlim)"
+                  title="RPM (0 = unlimited)"
+                  class="px-2.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-mono text-text-main"
+                />
+                <input
+                  bind:value={rule.tokensM}
+                  inputmode="decimal"
+                  placeholder="Tokens M"
+                  title="Tokens in Millions (0 = unlimited)"
+                  class="px-2.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-mono text-text-main"
+                />
+                <CustomSelect
+                  bind:value={rule.period}
+                  options={PERIODS.map((p) => ({ value: p.id, label: p.label }))}
+                  ariaLabel="Model rule period"
+                  size="sm"
+                  minWidth="7rem"
+                  class="w-full"
+                />
+                <button
+                  type="button"
+                  onclick={() => (formModelRules = formModelRules.filter((_, i) => i !== idx))}
+                  class="p-1.5 rounded-lg text-text-muted hover:text-error"
+                  title="Remove rule"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
 
       <div class="flex items-center justify-end gap-2">
         <button

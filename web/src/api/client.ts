@@ -362,11 +362,20 @@ export interface ApiKeyBudget {
   note?: string
 }
 /** A reusable policy template (F-3). Keys inherit its limits as defaults. */
+export interface PlanModelRule {
+  model: string
+  rpmLimit?: number
+  tokenLimit?: number
+  period?: PlanPeriod
+}
+
 export interface Plan {
   id: string
+  websiteId?: string
   name: string
   description: string
   limitMicros: number
+  oldLimitMicros?: number
   limitTokens: number
   rpmLimit: number
   tpmLimit: number
@@ -375,6 +384,25 @@ export interface Plan {
   alertPct: number
   hardCutoff: boolean
   allowedModels: string[]
+  modelRules?: PlanModelRule[]
+  offerLabel?: string
+  isRecommended?: boolean
+  announcement?: string
+  showAnnouncement?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface UserModelGrant {
+  id: string
+  userId: string
+  model: string
+  rpmLimit: number
+  bonusTokens: number
+  usedTokens: number
+  duration: '7d' | '30d' | 'lifetime' | string
+  expiresAt: string | null
+  note?: string
   createdAt: string
   updatedAt: string
 }
@@ -3260,6 +3288,29 @@ export const api = {
   deleteUserCustomProvider: (userId: string, connId: string) =>
     request<{ ok: boolean }>(
       `/api/users/${encodeURIComponent(userId)}/custom-providers/${encodeURIComponent(connId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+  getUserGrants: (userId: string) =>
+    request<{ grants: UserModelGrant[] }>(`/api/users/${encodeURIComponent(userId)}/grants`),
+  createUserGrant: (
+    userId: string,
+    payload: {
+      model: string
+      rpmLimit?: number
+      bonusTokens?: number
+      duration?: '7d' | '30d' | 'lifetime'
+      note?: string
+    },
+  ) =>
+    request<{ ok: boolean; grant: UserModelGrant }>(`/api/users/${encodeURIComponent(userId)}/grants`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteUserGrant: (userId: string, grantId: string) =>
+    request<{ ok: boolean }>(
+      `/api/users/${encodeURIComponent(userId)}/grants/${encodeURIComponent(grantId)}`,
       {
         method: 'DELETE',
       },

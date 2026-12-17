@@ -4,6 +4,7 @@
   import { api, type CurationModelItem, type ModelLimitPolicy, type ResellerUser } from '../../api/client'
   import AddWebsiteModal from './AddWebsiteModal.svelte'
   import ProjectAnalyticsPanel from './ProjectAnalyticsPanel.svelte'
+  import ProjectPlansSection from './ProjectPlansSection.svelte'
   import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight, Loader2, ShieldAlert, Save, AlertCircle, Server, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { getIconPath } from '../connections/types'
   import { PROVIDER_CATALOG, loadProviderCatalog } from '../../lib/providers'
@@ -474,6 +475,7 @@
     } catch {
       // storage unavailable
     }
+    void api.updateSettings({ [`projectProviders_${projectId}`]: next }).catch(() => null)
   }
 
   function getProviderModels(providerId: string): Array<{ id: string; name: string; contextWindow?: number }> {
@@ -553,6 +555,7 @@
     } catch {
       // storage unavailable
     }
+    void api.updateSettings({ [`projectModels_${projectId}`]: nextMap }).catch(() => null)
   }
 
   function toggleProjectModel(projectId: string, providerId: string, modelId: string) {
@@ -649,10 +652,34 @@
       }
     }).catch(() => ({ models: [], providers: [] }))
     api.getSettings().then((settings) => {
-      const allowedSetting = (settings as Record<string, unknown> | null)?.customProvidersAllowed
+      const sObj = (settings as Record<string, unknown> | null) || {}
+      const allowedSetting = sObj.customProvidersAllowed
       if (typeof allowedSetting === 'boolean') {
         customProvidersAllowed = allowedSetting
       }
+      const nextProv: Record<string, string[]> = { ...projectProviders }
+      const nextMod: Record<string, Record<string, string[]>> = { ...projectModelsMap }
+      let changedProv = false
+      let changedMod = false
+      for (const [k, v] of Object.entries(sObj)) {
+        if (k.startsWith('projectProviders_') && Array.isArray(v)) {
+          const pid = k.slice('projectProviders_'.length)
+          nextProv[pid] = v.map((x) => String(x))
+          changedProv = true
+          try {
+            localStorage.setItem(`cheaprouter_project_providers_${pid}`, JSON.stringify(nextProv[pid]))
+          } catch {}
+        } else if (k.startsWith('projectModels_') && v && typeof v === 'object' && !Array.isArray(v)) {
+          const pid = k.slice('projectModels_'.length)
+          nextMod[pid] = v as Record<string, string[]>
+          changedMod = true
+          try {
+            localStorage.setItem(`cheaprouter_project_models_${pid}`, JSON.stringify(nextMod[pid]))
+          } catch {}
+        }
+      }
+      if (changedProv) projectProviders = nextProv
+      if (changedMod) projectModelsMap = nextMod
     }).catch(() => {})
     loadProviderCatalog().then(() => {
       catalogProviders = PROVIDER_CATALOG.map((p) => ({
@@ -1299,27 +1326,6 @@
         {/if}
       </div>
 
-      <!-- Custom Providers for Users Toggle -->
-      <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--proj-border)] bg-[var(--proj-bg-inner)] px-3.5 py-2.5">
-        <div class="flex items-center gap-2">
-          <Server class="h-4 w-4 {customProvidersAllowed ? 'text-emerald-400' : 'text-zinc-500'}" />
-          <span class="text-xs font-medium text-text-main">Custom Providers for Users</span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={customProvidersAllowed}
-          disabled={togglingCustomProviders}
-          onclick={toggleGlobalCustomProviders}
-          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {customProvidersAllowed ? 'bg-emerald-500' : 'bg-zinc-700'}"
-          title={customProvidersAllowed ? 'Custom providers allowed for all users — click to disallow' : 'Custom providers disallowed for all users — click to allow'}
-        >
-          <span
-            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {customProvidersAllowed ? 'translate-x-4' : 'translate-x-0'}"
-          ></span>
-        </button>
-      </div>
-
       <!-- Project Analytics Summary -->
       <ProjectAnalyticsPanel
         project={selectedProject}
@@ -1329,6 +1335,16 @@
         {curationModels}
         users={scope.websites}
         {projectLimits}
+        {customProvidersAllowed}
+        {togglingCustomProviders}
+        onToggleCustomProviders={toggleGlobalCustomProviders}
+      />
+
+      <!-- Project Plans (Create, Edit, Per-Model Limits & External API) -->
+      <ProjectPlansSection
+        projectId={selectedProject.id}
+        projectName={selectedProject.name || selectedProject.id}
+        availableModels={selectedProviderModelsForProject.map((m) => `${m.providerId}/${m.modelId}`)}
       />
       </div>
     </div>

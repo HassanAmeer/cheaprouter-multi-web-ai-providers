@@ -2926,7 +2926,7 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
         keyDisplay: `cr-••••••••••••${suffix}`,
         name: typeof parsedBody.name === 'string' && parsedBody.name.trim() ? parsedBody.name.trim() : 'API Key',
         userId: typeof parsedBody.userId === 'string' ? parsedBody.userId : undefined,
-        machineId: typeof parsedBody.machineId === 'string' ? parsedBody.machineId : undefined,
+        machineId: typeof parsedBody.machineId === 'string' ? parsedBody.machineId : null,
         isActive: 1,
         rateLimitRpm: 60,
         rateLimitTpm: 100000,

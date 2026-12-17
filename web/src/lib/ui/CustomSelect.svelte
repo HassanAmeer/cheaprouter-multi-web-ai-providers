@@ -62,6 +62,9 @@
   }
 
   function panelMinWidth(): string {
+    if (minWidth === '100%' && trigger) {
+      return `min(${Math.round(trigger.getBoundingClientRect().width)}px, ${maxPanelWidth()})`
+    }
     return `min(${minWidth}, ${maxPanelWidth()})`
   }
 

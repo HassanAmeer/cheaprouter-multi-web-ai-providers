@@ -42,6 +42,9 @@
     curationModels: CurationModelItem[]
     users: ResellerUser[]
     projectLimits?: ModelLimitPolicy[]
+    customProvidersAllowed?: boolean
+    togglingCustomProviders?: boolean
+    onToggleCustomProviders?: () => void
   }
 
   let {
@@ -52,6 +55,9 @@
     curationModels,
     users,
     projectLimits = [],
+    customProvidersAllowed = true,
+    togglingCustomProviders = false,
+    onToggleCustomProviders,
   }: Props = $props()
 
   type AnalyticsPeriod = 'all' | '30d' | '7d' | 'today'
@@ -486,25 +492,6 @@
         </div>
         <div class="grid grid-cols-[1fr_1px_1fr] gap-2.5 items-stretch">
           <div class="min-w-0 space-y-0.5">
-            <div class="flex items-center gap-1 text-[10px] font-medium text-rose-500 dark:text-rose-400">
-              <ArrowUpRight class="w-3 h-3 shrink-0" />
-              <span class="truncate">Max Input</span>
-            </div>
-            {#if summary.highestRateModel}
-              <div class="font-code text-[11px] font-bold text-text-main truncate">
-                {formatInputPrice(summary.highestRateModel.inputPrice)}
-              </div>
-              <div class="text-[10px] text-text-subtle truncate" title={summary.highestRateModel.name}>
-                {summary.highestRateModel.name}
-              </div>
-            {:else}
-              <div class="text-[11px] text-text-subtle">No paid model</div>
-            {/if}
-          </div>
-
-          <div class="bg-[var(--proj-border,var(--app-border))]"></div>
-
-          <div class="min-w-0 space-y-0.5">
             <div class="flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
               <ArrowDownRight class="w-3 h-3 shrink-0" />
               <span class="truncate">Min Input</span>
@@ -520,35 +507,35 @@
               <div class="text-[11px] text-text-subtle">No paid model</div>
             {/if}
           </div>
+
+          <div class="bg-[var(--proj-border,var(--app-border))]"></div>
+
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center gap-1 text-[10px] font-medium text-rose-500 dark:text-rose-400">
+              <ArrowUpRight class="w-3 h-3 shrink-0" />
+              <span class="truncate">Max Input</span>
+            </div>
+            {#if summary.highestRateModel}
+              <div class="font-code text-[11px] font-bold text-text-main truncate">
+                {formatInputPrice(summary.highestRateModel.inputPrice)}
+              </div>
+              <div class="text-[10px] text-text-subtle truncate" title={summary.highestRateModel.name}>
+                {summary.highestRateModel.name}
+              </div>
+            {:else}
+              <div class="text-[11px] text-text-subtle">No paid model</div>
+            {/if}
+          </div>
         </div>
       </div>
 
       <!-- 7. Max Context Model -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-2">
         <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Max Context Model</span>
+          <span>Context Window Model</span>
           <span class="text-[10px] text-text-subtle">Tokens</span>
         </div>
         <div class="grid grid-cols-[1fr_1px_1fr] gap-2.5 items-stretch">
-          <div class="min-w-0 space-y-0.5">
-            <div class="flex items-center gap-1 text-[10px] font-medium text-purple-500 dark:text-purple-400">
-              <ArrowUpRight class="w-3 h-3 shrink-0" />
-              <span class="truncate">Max Context</span>
-            </div>
-            {#if summary.maxContextModel}
-              <div class="font-code text-[11px] font-bold text-text-main truncate">
-                {fmtTokens(summary.maxContextModel.contextWindow)}
-              </div>
-              <div class="text-[10px] text-text-subtle truncate" title={summary.maxContextModel.name}>
-                {summary.maxContextModel.name}
-              </div>
-            {:else}
-              <div class="text-[11px] text-text-subtle">No context data</div>
-            {/if}
-          </div>
-
-          <div class="bg-[var(--proj-border,var(--app-border))]"></div>
-
           <div class="min-w-0 space-y-0.5">
             <div class="flex items-center gap-1 text-[10px] font-medium text-sky-500 dark:text-sky-400">
               <ArrowDownRight class="w-3 h-3 shrink-0" />
@@ -565,14 +552,52 @@
               <div class="text-[11px] text-text-subtle">No context data</div>
             {/if}
           </div>
+
+          <div class="bg-[var(--proj-border,var(--app-border))]"></div>
+
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center gap-1 text-[10px] font-medium text-purple-500 dark:text-purple-400">
+              <ArrowUpRight class="w-3 h-3 shrink-0" />
+              <span class="truncate">Max Context</span>
+            </div>
+            {#if summary.maxContextModel}
+              <div class="font-code text-[11px] font-bold text-text-main truncate">
+                {fmtTokens(summary.maxContextModel.contextWindow)}
+              </div>
+              <div class="text-[10px] text-text-subtle truncate" title={summary.maxContextModel.name}>
+                {summary.maxContextModel.name}
+              </div>
+            {:else}
+              <div class="text-[11px] text-text-subtle">No context data</div>
+            {/if}
+          </div>
         </div>
       </div>
 
       <!-- 7. Custom Providers Attached -->
       <div class="rounded-xl border border-[var(--proj-border,var(--app-border))] bg-[var(--proj-bg-inner,var(--app-surface-2))] p-3.5 space-y-1.5">
-        <div class="flex items-center justify-between text-[11px] font-medium text-text-muted">
-          <span>Custom Providers</span>
-          <Server class="w-3.5 h-3.5 text-cyan-400" />
+        <div class="flex items-center justify-between gap-2 text-[11px] font-medium text-text-muted">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <Server class="w-3.5 h-3.5 shrink-0 {customProvidersAllowed ? 'text-cyan-400' : 'text-zinc-500'}" />
+            <span class="truncate">Users Custom Providers</span>
+          </div>
+          {#if onToggleCustomProviders}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={customProvidersAllowed}
+              disabled={togglingCustomProviders}
+              onclick={onToggleCustomProviders}
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {customProvidersAllowed ? 'bg-emerald-500' : 'bg-zinc-700'}"
+              title={customProvidersAllowed ? 'Custom providers allowed for all users — click to disallow' : 'Custom providers disallowed for all users — click to allow'}
+            >
+              <span
+                class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {customProvidersAllowed ? 'translate-x-3' : 'translate-x-0'}"
+              ></span>
+            </button>
+          {:else}
+            <Server class="w-3.5 h-3.5 text-cyan-400" />
+          {/if}
         </div>
         <div class="flex items-baseline gap-2">
           <span class="font-code text-lg font-bold text-text-main">
