@@ -123,11 +123,11 @@
     {title}
     onclick={() => !disabled && (open = !open)}
     onkeydown={onKeydown}
-    class="flex w-full items-center justify-between gap-2 rounded-[10px] border text-left text-xs transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 {size === 'md' ? 'px-3 py-2' : 'px-2.5 py-1.5'} {disabled
+    class="flex w-full items-center justify-between gap-2 rounded-[10px] border text-left text-xs transition-all focus:outline-none focus-visible:ring-1 focus-visible:ring-brand-500/25 {size === 'md' ? 'px-3 py-2' : 'px-2.5 py-1.5'} {disabled
       ? 'opacity-50 cursor-not-allowed border-border bg-surface-2 text-text-muted'
       : open
-        ? 'cursor-pointer border-brand-500/60 bg-surface-3 text-text-main'
-        : 'cursor-pointer border-border bg-surface-2 text-text-main hover:border-brand-500/40 hover:bg-surface-3/60'} {triggerClass}"
+        ? 'cursor-pointer border-brand-500/35 bg-surface-3 text-text-main'
+        : 'cursor-pointer border-border bg-surface-2 text-text-main hover:border-brand-500/30 hover:bg-surface-3/60'} {triggerClass}"
   >
     <span class="truncate {current ? 'text-text-main' : 'text-text-muted'}">
       {current?.label ?? placeholder}

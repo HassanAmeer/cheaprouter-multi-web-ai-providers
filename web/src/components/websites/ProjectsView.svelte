@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
-  import { api, type CurationModelItem, type ResellerUser } from '../../api/client'
+  import { api, type CurationModelItem, type ModelLimitPolicy, type ResellerUser } from '../../api/client'
   import AddWebsiteModal from './AddWebsiteModal.svelte'
-  import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight, Loader2 } from 'lucide-svelte'
+  import ProjectAnalyticsPanel from './ProjectAnalyticsPanel.svelte'
+  import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight, Loader2, ShieldAlert, Save, AlertCircle, Server, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { getIconPath } from '../connections/types'
   import { PROVIDER_CATALOG, loadProviderCatalog } from '../../lib/providers'
   import { getModelsByProviderId } from '../../lib/models'
@@ -25,6 +26,269 @@
   let { navigate, connections = [] }: Props = $props()
 
   const scope = getWebsiteScope()
+  let projectsRowEl = $state<HTMLDivElement | null>(null)
+
+  function scrollProjects(dir: 'left' | 'right') {
+    projectsRowEl?.scrollBy({ left: dir === 'left' ? -424 : 424, behavior: 'smooth' })
+  }
+  let selectedProject = $derived(
+    scope.selectedWebsiteId !== 'all'
+      ? scope.websites.find((w) => w.id === scope.selectedWebsiteId) ?? null
+      : null
+  )
+
+  let selectedProviderIdsForProject = $derived(
+    selectedProject ? getSelectedProviders(selectedProject.id) : []
+  )
+
+  let selectedProviderModelsForProject = $derived(
+    selectedProject
+      ? selectedProviderIdsForProject.flatMap((pid) => {
+          const providerModels = getProviderModels(pid)
+          const metaById = new Map(providerModels.map((m) => [m.id, m]))
+          return getSelectedModelsForProvider(selectedProject.id, pid).map((modelId) => {
+            const meta = metaById.get(modelId)
+            return {
+              providerId: pid,
+              modelId,
+              name: meta?.name || modelId,
+              contextWindow: meta?.contextWindow || 0,
+            }
+          })
+        })
+      : []
+  )
+
+  type ErrorStatusCode = '429' | '402' | '403' | '503'
+  const ERROR_STATUS_DEFAULTS: Record<ErrorStatusCode, { label: string; message: string }> = {
+    '429': {
+      label: '429 Too Many Requests',
+      message: '429 Too Many Requests: Model token pool exhausted. Please try again later or refill your quota.',
+    },
+    '402': {
+      label: '402 Payment Required',
+      message: '402 Payment Required: Insufficient token balance. Please refill your token pool to continue.',
+    },
+    '403': {
+      label: '403 Forbidden',
+      message: '403 Forbidden: Access denied. Token quota limit has been reached for this model.',
+    },
+    '503': {
+      label: '503 Service Unavailable',
+      message: '503 Service Unavailable: Model capacity temporarily exhausted. Please retry after quota reset.',
+    },
+  }
+
+  const EXHAUSTION_LABELS: Record<'error' | 'fallback', string> = {
+    error: 'Return Error',
+    fallback: 'Silent Fallback',
+  }
+
+  interface DraftLimitPolicy {
+    id: string
+    totalTokenPool: number
+    rpmLimit: number
+    tpmLimit: number
+    resetWindow: 'lifetime' | 'monthly' | 'weekly' | 'daily'
+    onExhaustion: 'error' | 'fallback'
+    fallbackTarget: string
+    customErrorMessage: string
+  }
+
+  let projectLimits = $state<ModelLimitPolicy[]>([])
+  let limitDrafts = $state<Record<string, DraftLimitPolicy>>({})
+  let openGlobalDropdown = $state<'exhaustion' | 'errorStatus' | null>(null)
+  let globalExhaustionDropdownEl: HTMLDivElement | undefined = $state()
+  let globalErrorStatusDropdownEl: HTMLDivElement | undefined = $state()
+  let globalOnExhaustion = $state<'error' | 'fallback'>('error')
+  let globalErrorStatus = $state<ErrorStatusCode>('429')
+  let globalCustomError = $state(ERROR_STATUS_DEFAULTS['429'].message)
+  let globalFallbackTarget = $state('')
+  let applyingGlobalExhaustion = $state(false)
+  let globalExhaustionStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
+
+  let customProvidersAllowed = $state(true)
+  let togglingCustomProviders = $state(false)
+
+  function showGlobalStatus(text: string, kind: 'ok' | 'err' = 'ok') {
+    globalExhaustionStatus = { text, kind }
+    setTimeout(() => {
+      if (globalExhaustionStatus?.text === text) {
+        globalExhaustionStatus = null
+      }
+    }, 3000)
+  }
+
+  $effect(() => {
+    if (!openGlobalDropdown) return
+    function handleOutside(e: MouseEvent) {
+      const target = e.target as HTMLElement
+      if (
+        (openGlobalDropdown === 'exhaustion' && globalExhaustionDropdownEl && !globalExhaustionDropdownEl.contains(target)) ||
+        (openGlobalDropdown === 'errorStatus' && globalErrorStatusDropdownEl && !globalErrorStatusDropdownEl.contains(target))
+      ) {
+        openGlobalDropdown = null
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        openGlobalDropdown = null
+      }
+    }
+    window.addEventListener('mousedown', handleOutside)
+    window.addEventListener('keydown', handleEsc)
+    return () => {
+      window.removeEventListener('mousedown', handleOutside)
+      window.removeEventListener('keydown', handleEsc)
+    }
+  })
+
+  $effect(() => {
+    const projectId = selectedProject?.id
+    if (!projectId) {
+      projectLimits = []
+      return
+    }
+    let cancelled = false
+    globalExhaustionStatus = null
+    openGlobalDropdown = null
+    api
+      .getLimits(projectId)
+      .then((res) => {
+        if (cancelled) return
+        const limitsList = Array.isArray(res?.limits) ? res.limits : []
+        projectLimits = limitsList
+        if (limitsList.length > 0) {
+          const first = limitsList[0]
+          globalOnExhaustion = first.onExhaustion || 'error'
+          const savedMsg = first.customErrorMessage?.trim() || ''
+          const matchedCode = (['429', '402', '403', '503'] as ErrorStatusCode[]).find((code) => savedMsg.startsWith(code))
+          globalErrorStatus = matchedCode || '429'
+          globalCustomError = savedMsg || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
+          globalFallbackTarget = first.fallbackTarget || ''
+        } else {
+          globalOnExhaustion = 'error'
+          globalErrorStatus = '429'
+          globalCustomError = ERROR_STATUS_DEFAULTS['429'].message
+          globalFallbackTarget = ''
+        }
+      })
+      .catch(() => {
+        if (cancelled) return
+        projectLimits = []
+      })
+    return () => {
+      cancelled = true
+    }
+  })
+
+  $effect(() => {
+    const limitByKey = new Map<string, ModelLimitPolicy>()
+    for (const lim of projectLimits) {
+      const tid = (lim.targetId || '').toLowerCase()
+      const pid = (lim.providerId || '').toLowerCase()
+      if (lim.targetType === 'combo') {
+        limitByKey.set(`combo::${tid}`, lim)
+      } else {
+        if (tid.includes('/')) {
+          limitByKey.set(`model::${tid}`, lim)
+        } else if (pid) {
+          limitByKey.set(`model::${pid}/${tid}`, lim)
+        }
+        limitByKey.set(`model-raw::${tid}`, lim)
+      }
+    }
+    const nextLimitDrafts: Record<string, DraftLimitPolicy> = {}
+    for (const m of curationModels) {
+      const k = `${m.providerId}::${m.originalModelId}`
+      const matchedLim =
+        m.providerId === 'combo'
+          ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
+          : limitByKey.get(`model::${m.providerId.toLowerCase()}/${m.originalModelId.toLowerCase()}`) ||
+            limitByKey.get(`model-raw::${m.originalModelId.toLowerCase()}`) ||
+            (m.customAlias ? limitByKey.get(`model-raw::${m.customAlias.toLowerCase()}`) : undefined)
+      nextLimitDrafts[k] = {
+        id: matchedLim?.id || '',
+        totalTokenPool: matchedLim?.totalTokenPool || 0,
+        rpmLimit: matchedLim?.rpmLimit || 0,
+        tpmLimit: matchedLim?.tpmLimit || 0,
+        resetWindow: matchedLim?.resetWindow || 'lifetime',
+        onExhaustion: matchedLim?.onExhaustion || 'error',
+        fallbackTarget: matchedLim?.fallbackTarget || '',
+        customErrorMessage: matchedLim?.customErrorMessage || ERROR_STATUS_DEFAULTS['429'].message,
+      }
+    }
+    limitDrafts = nextLimitDrafts
+  })
+
+  async function applyGlobalExhaustion() {
+    if (!selectedProject || curationModels.length === 0) return
+    if (globalOnExhaustion === 'fallback' && !globalFallbackTarget.trim()) {
+      showGlobalStatus('Enter a Fallback Target model or combo ID', 'err')
+      return
+    }
+    applyingGlobalExhaustion = true
+    const customMsg = globalCustomError.trim() || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
+    const fallback = globalFallbackTarget.trim()
+    try {
+      const results = await Promise.all(
+        curationModels.map((m) => {
+          const key = `${m.providerId}::${m.originalModelId}`
+          const draft = limitDrafts[key]
+          return api.saveLimit({
+            ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
+            targetType: m.providerId === 'combo' ? 'combo' : 'model',
+            targetId: m.providerId === 'combo' ? m.originalModelId : `${m.providerId}/${m.originalModelId}`,
+            targetName: m.customName || m.displayName || m.originalModelId,
+            providerId: m.providerId,
+            totalTokenPool: Number(draft?.totalTokenPool) || 0,
+            rpmLimit: Number(draft?.rpmLimit) || 0,
+            tpmLimit: Number(draft?.tpmLimit) || 0,
+            resetWindow: draft?.resetWindow || 'lifetime',
+            onExhaustion: globalOnExhaustion,
+            fallbackTarget: fallback,
+            customErrorMessage: customMsg,
+            isActive: m.isActive,
+            userId: selectedProject.id,
+          })
+        })
+      )
+      curationModels.forEach((m, idx) => {
+        const key = `${m.providerId}::${m.originalModelId}`
+        const draft = limitDrafts[key]
+        if (draft) {
+          draft.onExhaustion = globalOnExhaustion
+          draft.fallbackTarget = fallback
+          draft.customErrorMessage = customMsg
+          if (results[idx]?.limit?.id) {
+            draft.id = results[idx].limit.id
+          }
+        }
+      })
+      showGlobalStatus(`Updated On Exhaustion for ${curationModels.length} models`, 'ok')
+    } catch (err) {
+      showGlobalStatus(err instanceof Error ? err.message : 'Failed to update On Exhaustion', 'err')
+    } finally {
+      applyingGlobalExhaustion = false
+    }
+  }
+
+  async function toggleGlobalCustomProviders() {
+    if (togglingCustomProviders) return
+    const prev = customProvidersAllowed
+    const next = !prev
+    customProvidersAllowed = next
+    togglingCustomProviders = true
+    try {
+      await api.updateSettings({ customProvidersAllowed: next })
+      notifications.success(next ? 'Custom providers allowed for users' : 'Custom providers disallowed for users')
+    } catch (err) {
+      customProvidersAllowed = prev
+      notifications.error(err instanceof Error ? err.message : 'Failed to update custom provider setting')
+    } finally {
+      togglingCustomProviders = false
+    }
+  }
   let editingId = $state<string | null>(null)
   let editName = $state('')
   let isSaving = $state(false)
@@ -212,15 +476,19 @@
     }
   }
 
-  function getProviderModels(providerId: string): Array<{ id: string; name: string }> {
+  function getProviderModels(providerId: string): Array<{ id: string; name: string; contextWindow?: number }> {
     const pidLower = providerId.toLowerCase()
-    const byId = new Map<string, { id: string; name: string }>()
+    const byId = new Map<string, { id: string; name: string; contextWindow?: number }>()
 
     const builtin = getModelsByProviderId(providerId)
     const builtinList = builtin.length > 0 || providerId === pidLower ? builtin : getModelsByProviderId(pidLower)
     for (const m of builtinList) {
       if (m?.id && !byId.has(m.id)) {
-        byId.set(m.id, { id: m.id, name: m.name || m.id })
+        byId.set(m.id, {
+          id: m.id,
+          name: m.name || m.id,
+          contextWindow: Number(m.contextLength) || 0,
+        })
       }
     }
 
@@ -237,7 +505,12 @@
     for (const m of curationModels) {
       if (m.providerId?.toLowerCase() === pidLower && m.originalModelId) {
         const label = m.customName || m.displayName || m.originalModelId
-        byId.set(m.originalModelId, { id: m.originalModelId, name: label })
+        const prev = byId.get(m.originalModelId)
+        byId.set(m.originalModelId, {
+          id: m.originalModelId,
+          name: label,
+          contextWindow: Number(m.contextWindow) || prev?.contextWindow || 0,
+        })
       }
     }
 
@@ -375,6 +648,12 @@
         curationModels = res.models
       }
     }).catch(() => ({ models: [], providers: [] }))
+    api.getSettings().then((settings) => {
+      const allowedSetting = (settings as Record<string, unknown> | null)?.customProvidersAllowed
+      if (typeof allowedSetting === 'boolean') {
+        customProvidersAllowed = allowedSetting
+      }
+    }).catch(() => {})
     loadProviderCatalog().then(() => {
       catalogProviders = PROVIDER_CATALOG.map((p) => ({
         id: p.id,
@@ -389,7 +668,6 @@
     const target = e?.target as HTMLElement | null
     if (target?.closest('button, input, [data-no-card-click]')) return
     scope.selectedWebsiteId = w.id
-    navigate?.('keys')
   }
 
   function startEdit(e: MouseEvent, w: ResellerUser) {
@@ -566,22 +844,50 @@
       </button>
     </div>
   {:else}
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+    <div class="space-y-0">
+      <div class="flex items-center justify-end gap-1.5 mb-2">
+        <button
+          type="button"
+          onclick={() => scrollProjects('left')}
+          aria-label="Scroll projects left"
+          title="Previous projects"
+          class="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--proj-border)] bg-[var(--proj-bg)] text-text-muted hover:text-text-main cursor-pointer transition-colors"
+        >
+          <ChevronLeft class="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onclick={() => scrollProjects('right')}
+          aria-label="Scroll projects right"
+          title="Next projects"
+          class="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--proj-border)] bg-[var(--proj-bg)] text-text-muted hover:text-text-main cursor-pointer transition-colors"
+        >
+          <ChevronRight class="w-4 h-4" />
+        </button>
+      </div>
+    <div
+      bind:this={projectsRowEl}
+      class="projects-row"
+    >
       {#each scope.websites as w (w.id)}
         {@const isSelected = scope.selectedWebsiteId === w.id}
         <div
-          role="button"
-          tabindex="0"
-          onclick={(e) => selectProject(w, e)}
-          onkeydown={(e) => e.key === 'Enter' && selectProject(w)}
-          class="group rounded-xl border p-4 transition-all cursor-pointer flex flex-col justify-between gap-3 {isSelected
-            ? 'border-primary/40 bg-surface-2/40'
-            : 'border-border-subtle bg-surface hover:border-border hover:bg-surface-2/30'} {w.isBanned ? 'opacity-75' : ''}"
+          data-project-id={w.id}
+          class="project-card w-[360px] sm:w-[408px] shrink-0 px-3.5 py-2.5 flex flex-col justify-between gap-1.5 {isSelected
+            ? 'beam project-card-selected'
+            : 'project-card-unselected'} {w.isBanned ? 'paused' : ''}"
         >
+          <button
+            type="button"
+            class="card-hit"
+            aria-label={`Select project ${w.name || w.email || w.id}`}
+            aria-pressed={isSelected}
+            onclick={() => (scope.selectedWebsiteId = w.id)}
+          ></button>
           <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+            <div class="flex items-center gap-2 min-w-0 flex-1">
               <span
-                class="size-9 rounded-lg flex items-center justify-center shrink-0 text-sm font-bold {w.isBanned
+                class="size-8 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold {w.isBanned
                   ? 'bg-red-500/15 text-red-400'
                   : 'bg-emerald-500/15 text-emerald-400'}"
               >
@@ -614,7 +920,7 @@
                     </button>
                   </div>
                 {:else}
-                  <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-2 relative z-[2]">
                     <p class="text-sm font-semibold text-text-main truncate">{w.name || 'Unnamed Project'}</p>
                     <button
                       type="button"
@@ -633,20 +939,22 @@
             </div>
 
             {#if editingId !== w.id}
-              <div class="flex items-center gap-1 shrink-0">
+              <div class="flex items-center gap-0.5 shrink-0 relative z-[2]">
                 <button
                   type="button"
                   onclick={(e) => startEdit(e, w)}
+                  aria-label="Rename project"
                   title="Rename project"
-                  class="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-2 transition-colors cursor-pointer"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:text-text-main hover:bg-[var(--proj-bg-inner)] transition-colors cursor-pointer"
                 >
                   <Pencil class="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onclick={(e) => handleDelete(e, w.id)}
+                  aria-label="Delete project"
                   title="Delete project"
-                  class="p-1.5 rounded-lg text-text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
                 >
                   <Trash2 class="w-3.5 h-3.5" />
                 </button>
@@ -655,13 +963,7 @@
           </div>
 
           <!-- Connected Providers Multi-Chip Selector -->
-          <div
-            data-no-card-click
-            class="space-y-1.5 pt-2 border-t border-border-subtle/60"
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.stopPropagation()}
-            role="presentation"
-          >
+          <div class="space-y-1 pt-1.5 border-t border-border-subtle/60">
             <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
               <span>Providers</span>
               <span class="rounded-full border border-border bg-surface-3 px-2 py-0.5 font-code text-[10px] font-semibold text-text-main">
@@ -673,7 +975,7 @@
             {:else}
               {@const selectedList = getSelectedProviders(w.id).filter((id) => connectedProviders.includes(id))}
               {#if selectedList.length === 0}
-                <p class="text-[11px] text-text-subtle">No providers selected — click Manage</p>
+                <p class="text-[11px] text-text-subtle">No providers selected — click Providers</p>
               {:else}
                 <div class="flex flex-wrap gap-1.5">
                   {#each selectedList.slice(0, 5) as pid (pid)}
@@ -702,7 +1004,7 @@
             {/if}
           </div>
 
-          <div class="flex items-center justify-between pt-2 border-t border-border-subtle/60 text-[11px]">
+          <div class="flex items-center justify-between pt-1 border-t border-border-subtle/60 text-[11px]">
             <span class="text-text-muted">
               {isSelected ? 'Selected' : 'Click to open'}
             </span>
@@ -710,19 +1012,327 @@
               type="button"
               onclick={(e) => {
                 e.stopPropagation()
-                managingProject = w
-                manageSheetTab = 'providers'
-                const sel = getSelectedProviders(w.id)
-                activeModelProviderId = sel.length > 0 ? sel[0] : null
+                scope.selectedWebsiteId = w.id
+                navigate?.('keys')
               }}
-              class="inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+              class="relative z-[2] inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-[#a855f7] hover:bg-[#a855f7]/10 transition-colors cursor-pointer"
             >
-              <span>Manage</span>
+              <span>Open</span>
               <ArrowRight class="w-3 h-3" />
             </button>
           </div>
+
+          {#if isSelected}
+            {@const pipeBg = w.isBanned ? 'var(--proj-paused-bg)' : 'var(--proj-bg)'}
+            {@const pipeStroke = w.isBanned ? 'var(--proj-paused-border)' : 'var(--proj-pipe-rail)'}
+            <div class="pipe" aria-hidden="true">
+              <div class="neck-fill" style="background: {pipeBg};"></div>
+              <svg class="fillet fillet-tl" width="24" height="20" viewBox="0 -1.5 24 20">
+                <path d="M0 -1.5 H24 V17.25 C24 7.31 13.26 -0.75 0 -0.75 Z" fill={pipeBg} />
+              </svg>
+              <svg class="fillet fillet-tr" width="24" height="20" viewBox="0 -1.5 24 20">
+                <path d="M24 -1.5 H0 V17.25 C0 7.31 10.74 -0.75 24 -0.75 Z" fill={pipeBg} />
+              </svg>
+              <svg class="fillet fillet-bl" width="24" height="19.25" viewBox="0 0 24 19.25">
+                <path d="M24 0 C24 9.94 13.26 18 0 18 L0 19.25 L24 19.25 Z" fill={pipeBg} />
+              </svg>
+              <svg class="fillet fillet-br" width="24" height="19.25" viewBox="0 0 24 19.25">
+                <path d="M0 0 C0 9.94 10.74 18 24 18 L24 19.25 L0 19.25 Z" fill={pipeBg} />
+              </svg>
+
+              <!-- Continuous Left Pipe Border (top curve -> straight wall -> bottom curve) -->
+              <svg class="pipe-rail pipe-rail-left" width="48" height="61.5" viewBox="0 -1.5 48 61.5">
+                <defs>
+                  <linearGradient id="pipeFlowLeft" gradientUnits="userSpaceOnUse" x1="0" y1="-60" x2="0" y2="0">
+                    <stop offset="0%" stop-color="#3b2a66" />
+                    <stop offset="35%" stop-color="#7c3aed" />
+                    <stop offset="50%" stop-color="#e9d5ff" />
+                    <stop offset="65%" stop-color="#a855f7" />
+                    <stop offset="100%" stop-color="#3b2a66" />
+                    <animate attributeName="y1" values="-60;60" dur="1.8s" repeatCount="indefinite" />
+                    <animate attributeName="y2" values="0;120" dur="1.8s" repeatCount="indefinite" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M12 -0.75 C25.26 -0.75 36 7.31 36 17.25 L36 40.75 C36 50.69 25.26 58.75 12 58.75"
+                  fill="none"
+                  stroke={pipeStroke}
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                />
+                {#if !w.isBanned}
+                  <path
+                    class="pipe-flow-stroke"
+                    d="M12 -0.75 C25.26 -0.75 36 7.31 36 17.25 L36 40.75 C36 50.69 25.26 58.75 12 58.75"
+                    fill="none"
+                    stroke="url(#pipeFlowLeft)"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                {/if}
+              </svg>
+
+              <!-- Continuous Right Pipe Border (top curve -> straight wall -> bottom curve) -->
+              <svg class="pipe-rail pipe-rail-right" width="48" height="61.5" viewBox="0 -1.5 48 61.5">
+                <defs>
+                  <linearGradient id="pipeFlowRight" gradientUnits="userSpaceOnUse" x1="0" y1="-60" x2="0" y2="0">
+                    <stop offset="0%" stop-color="#3b2a66" />
+                    <stop offset="35%" stop-color="#7c3aed" />
+                    <stop offset="50%" stop-color="#e9d5ff" />
+                    <stop offset="65%" stop-color="#a855f7" />
+                    <stop offset="100%" stop-color="#3b2a66" />
+                    <animate attributeName="y1" values="-60;60" dur="1.8s" repeatCount="indefinite" />
+                    <animate attributeName="y2" values="0;120" dur="1.8s" repeatCount="indefinite" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M36 -0.75 C22.74 -0.75 12 7.31 12 17.25 L12 40.75 C12 50.69 22.74 58.75 36 58.75"
+                  fill="none"
+                  stroke={pipeStroke}
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                />
+                {#if !w.isBanned}
+                  <path
+                    class="pipe-flow-stroke"
+                    d="M36 -0.75 C22.74 -0.75 12 7.31 12 17.25 L12 40.75 C12 50.69 22.74 58.75 36 58.75"
+                    fill="none"
+                    stroke="url(#pipeFlowRight)"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                {/if}
+              </svg>
+            </div>
+          {/if}
         </div>
       {/each}
+    </div>
+
+  {#if selectedProject}
+    <div class="beam selected-panel {scope.websites[0]?.id === selectedProject.id ? 'first-selected' : ''} {selectedProject.isBanned ? 'paused' : ''} space-y-4">
+      <div class="space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <span
+            class="size-10 rounded-xl flex items-center justify-center shrink-0 text-sm font-bold {selectedProject.isBanned
+              ? 'bg-red-500/15 text-red-400'
+              : 'bg-emerald-500/15 text-emerald-400'}"
+          >
+            {selectedProject.name.trim().charAt(0).toUpperCase() || '?'}
+          </span>
+          <div class="min-w-0">
+            <h2 class="text-base font-bold text-text-main truncate">
+              {selectedProject.name || 'Unnamed Project'}
+            </h2>
+            <p class="text-xs text-text-muted truncate mt-0.5">
+              {selectedProject.subdomain || (selectedProject.email && !selectedProject.email.includes('@') ? selectedProject.email : '') || selectedProject.id}
+            </p>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 shrink-0">
+          <div class="inline-flex items-center gap-2 rounded-lg border border-border-subtle bg-surface-2/60 px-2.5 py-1.5">
+            <span class="text-xs font-medium {selectedProject.isBanned ? 'text-amber-300' : 'text-text-main'}">
+              {selectedProject.isBanned ? 'Paused' : 'Active'}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!selectedProject.isBanned}
+              onclick={(e) => void togglePause(e, selectedProject)}
+              title={selectedProject.isBanned ? 'Project is paused — click to resume' : 'Project is active — click to pause'}
+              class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {!selectedProject.isBanned ? 'bg-emerald-500' : 'bg-zinc-700'}"
+            >
+              <span
+                class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {!selectedProject.isBanned ? 'translate-x-4' : 'translate-x-0'}"
+              ></span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onclick={() => {
+              managingProject = selectedProject
+              manageSheetTab = 'providers'
+              const sel = getSelectedProviders(selectedProject.id)
+              activeModelProviderId = sel.length > 0 ? sel[0] : null
+            }}
+            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer"
+          >
+            <span>Providers</span>
+            <ArrowRight class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <!-- On Exhaustion Section -->
+      <div class="space-y-2.5">
+        <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2.5 rounded-xl border border-[var(--proj-border)] bg-[var(--proj-bg-inner)] p-3">
+          <div class="flex items-center gap-2 shrink-0 text-xs font-semibold text-text-main">
+            <ShieldAlert class="w-4 h-4 text-red-400 shrink-0" />
+            <span>On Exhaustion</span>
+          </div>
+
+          <div bind:this={globalExhaustionDropdownEl} class="relative shrink-0">
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={openGlobalDropdown === 'exhaustion'}
+              onclick={() => (openGlobalDropdown = openGlobalDropdown === 'exhaustion' ? null : 'exhaustion')}
+              class="h-9 w-full md:w-44 inline-flex items-center justify-between gap-2 rounded-lg border {openGlobalDropdown === 'exhaustion' ? 'border-primary/60 bg-surface-2' : 'border-border bg-surface-1 hover:bg-surface-2/80'} px-3 text-xs font-medium text-text-main transition-colors cursor-pointer"
+            >
+              <span class="truncate">{EXHAUSTION_LABELS[globalOnExhaustion]}</span>
+              <span
+                class="material-symbols-outlined text-zinc-400 transition-transform duration-150 {openGlobalDropdown === 'exhaustion' ? 'rotate-180' : ''}"
+                style="font-size: 15px; line-height: 1;"
+              >expand_more</span>
+            </button>
+            {#if openGlobalDropdown === 'exhaustion'}
+              <div
+                role="listbox"
+                class="absolute left-0 top-full z-[90] mt-1.5 min-w-[200px] rounded-xl border border-border bg-surface/95 backdrop-blur-xl p-1 shadow-2xl"
+              >
+                {#each Object.entries(EXHAUSTION_LABELS) as [val, label] (val)}
+                  {@const active = globalOnExhaustion === val}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onclick={() => {
+                      globalOnExhaustion = val as 'error' | 'fallback'
+                      openGlobalDropdown = null
+                    }}
+                    class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                  >
+                    <span>{label}</span>
+                    {#if active}
+                      <Check class="w-3.5 h-3.5 text-purple-400" />
+                    {/if}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+          {#if globalOnExhaustion === 'error'}
+            <div bind:this={globalErrorStatusDropdownEl} class="relative shrink-0">
+              <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={openGlobalDropdown === 'errorStatus'}
+                onclick={() => (openGlobalDropdown = openGlobalDropdown === 'errorStatus' ? null : 'errorStatus')}
+                class="h-9 w-full md:w-52 inline-flex items-center justify-between gap-2 rounded-lg border {openGlobalDropdown === 'errorStatus' ? 'border-primary/60 bg-surface-2' : 'border-border bg-surface-1 hover:bg-surface-2/80'} px-3 text-xs font-medium text-text-main transition-colors cursor-pointer"
+              >
+                <span class="truncate">{ERROR_STATUS_DEFAULTS[globalErrorStatus].label}</span>
+                <span
+                  class="material-symbols-outlined text-zinc-400 transition-transform duration-150 {openGlobalDropdown === 'errorStatus' ? 'rotate-180' : ''}"
+                  style="font-size: 15px; line-height: 1;"
+                >expand_more</span>
+              </button>
+              {#if openGlobalDropdown === 'errorStatus'}
+                <div
+                  role="listbox"
+                  class="absolute left-0 top-full z-[90] mt-1.5 min-w-[230px] rounded-xl border border-border bg-surface/95 backdrop-blur-xl p-1 shadow-2xl"
+                >
+                  {#each Object.entries(ERROR_STATUS_DEFAULTS) as [code, cfg] (code)}
+                    {@const active = globalErrorStatus === code}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onclick={() => {
+                        const nextCode = code as ErrorStatusCode
+                        globalErrorStatus = nextCode
+                        globalCustomError = ERROR_STATUS_DEFAULTS[nextCode].message
+                        openGlobalDropdown = null
+                      }}
+                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                    >
+                      <span>{cfg.label}</span>
+                      {#if active}
+                        <Check class="w-3.5 h-3.5 text-purple-400" />
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+
+            <input
+              type="text"
+              bind:value={globalCustomError}
+              placeholder="Custom error / limit message..."
+              class="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-1 px-3 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
+            />
+          {:else}
+            <input
+              type="text"
+              bind:value={globalFallbackTarget}
+              placeholder="Silent fallback target (e.g. gpt-4o-mini or combo ID)"
+              class="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-1 px-3 text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
+            />
+          {/if}
+
+          <button
+            type="button"
+            onclick={applyGlobalExhaustion}
+            disabled={applyingGlobalExhaustion || curationModels.length === 0}
+            class="h-9 px-3.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-500 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 inline-flex items-center justify-center gap-1.5"
+          >
+            <Save class="w-3.5 h-3.5" />
+            <span>{applyingGlobalExhaustion ? 'Updating...' : 'Apply to All'}</span>
+          </button>
+        </div>
+
+        {#if globalExhaustionStatus}
+          <div
+            class="rounded-lg border px-3 py-2 text-xs font-medium flex items-center gap-2 {globalExhaustionStatus.kind === 'err'
+              ? 'border-red-500/40 bg-red-950/60 text-red-200'
+              : 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'}"
+          >
+            {#if globalExhaustionStatus.kind === 'err'}
+              <AlertCircle class="w-3.5 h-3.5 text-red-400 shrink-0" />
+            {:else}
+              <Check class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            {/if}
+            <span>{globalExhaustionStatus.text}</span>
+          </div>
+        {/if}
+      </div>
+
+      <!-- Custom Providers for Users Toggle -->
+      <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--proj-border)] bg-[var(--proj-bg-inner)] px-3.5 py-2.5">
+        <div class="flex items-center gap-2">
+          <Server class="h-4 w-4 {customProvidersAllowed ? 'text-emerald-400' : 'text-zinc-500'}" />
+          <span class="text-xs font-medium text-text-main">Custom Providers for Users</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={customProvidersAllowed}
+          disabled={togglingCustomProviders}
+          onclick={toggleGlobalCustomProviders}
+          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {customProvidersAllowed ? 'bg-emerald-500' : 'bg-zinc-700'}"
+          title={customProvidersAllowed ? 'Custom providers allowed for all users — click to disallow' : 'Custom providers disallowed for all users — click to allow'}
+        >
+          <span
+            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {customProvidersAllowed ? 'translate-x-4' : 'translate-x-0'}"
+          ></span>
+        </button>
+      </div>
+
+      <!-- Project Analytics Summary -->
+      <ProjectAnalyticsPanel
+        project={selectedProject}
+        selectedProviderIds={selectedProviderIdsForProject}
+        selectedProviderModels={selectedProviderModelsForProject}
+        connectedProvidersCount={connectedProviders.length}
+        {curationModels}
+        users={scope.websites}
+        {projectLimits}
+      />
+      </div>
+    </div>
+  {/if}
     </div>
   {/if}
 </div>
@@ -1017,3 +1627,200 @@
     </div>
   </div>
 {/if}
+
+<style>
+  @property --a {
+    syntax: '<angle>';
+    inherits: false;
+    initial-value: 0deg;
+  }
+
+  @keyframes spin {
+    to {
+      --a: 360deg;
+    }
+  }
+
+  @keyframes flow {
+    from {
+      background-position: 0 -24px;
+    }
+    to {
+      background-position: 0 24px;
+    }
+  }
+
+  :global(:root) {
+    --proj-bg: #ffffff;
+    --proj-bg-inner: #f5f0fa;
+    --proj-bg-subtle: #ebdff5;
+    --proj-border: #d8ccf0;
+    --proj-border-hover: #b79fe3;
+    --proj-paused-bg: #fffbeb;
+    --proj-paused-border: rgba(217, 119, 6, 0.5);
+    --proj-pipe-rail: #c4b5fd;
+  }
+
+  :global(.dark) {
+    --proj-bg: #1b1531;
+    --proj-bg-inner: #221a3d;
+    --proj-bg-subtle: #161129;
+    --proj-border: #33265a;
+    --proj-border-hover: #4c3886;
+    --proj-paused-bg: #231a2c;
+    --proj-paused-border: rgba(245, 158, 11, 0.5);
+    --proj-pipe-rail: #3b2a66;
+  }
+
+  .beam {
+    border: 1.5px solid transparent;
+    background:
+      linear-gradient(var(--proj-bg), var(--proj-bg)) padding-box,
+      conic-gradient(from var(--a), var(--proj-pipe-rail) 0%, var(--proj-pipe-rail) 50%, #7c3aed 72%, #c4b5fd 86%, #a855f7 92%, var(--proj-pipe-rail) 100%) border-box;
+    animation: spin 4.5s linear infinite;
+  }
+
+  .beam.paused {
+    border: 1.5px solid var(--proj-paused-border);
+    background: var(--proj-paused-bg);
+    animation: none;
+  }
+
+  .project-card-unselected.paused {
+    border-color: var(--proj-paused-border);
+    background: var(--proj-paused-bg);
+  }
+
+  .project-card-unselected.paused:hover {
+    border-color: rgba(245, 158, 11, 0.75);
+  }
+
+  .projects-row {
+    display: flex;
+    gap: 16px;
+    align-items: stretch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 12px 24px 62px;
+    margin: 0 -24px -5px;
+    position: relative;
+    z-index: 2;
+    scrollbar-width: none !important;
+    -ms-overflow-style: none;
+  }
+
+  .projects-row::-webkit-scrollbar,
+  :global(.projects-row)::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+    background: transparent !important;
+  }
+
+  .project-card {
+    position: relative;
+    transition: border-color 0.2s ease, background-color 0.2s ease;
+  }
+
+  .project-card-unselected {
+    border: 1px solid var(--proj-border);
+    background: var(--proj-bg);
+    border-radius: 20px;
+  }
+
+  .project-card-unselected:hover {
+    border-color: var(--proj-border-hover);
+  }
+
+  .project-card-selected {
+    border-radius: 20px 20px 12px 12px;
+  }
+
+  .card-hit {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .pipe {
+    position: absolute;
+    left: -1.5px;
+    right: -1.5px;
+    top: calc(100% + 1.5px);
+    height: 60px;
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .neck-fill {
+    position: absolute;
+    left: 36px;
+    right: 36px;
+    top: -2px;
+    bottom: -3px;
+    background: var(--proj-bg);
+  }
+
+  .pipe-rail {
+    position: absolute;
+    top: -1.5px;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .pipe-rail-left {
+    left: 0;
+  }
+
+  .pipe-rail-right {
+    right: 0;
+  }
+
+  .fillet {
+    position: absolute;
+    overflow: visible;
+  }
+
+  .fillet-tl {
+    left: 12px;
+    top: -1.5px;
+  }
+
+  .fillet-tr {
+    left: calc(100% - 36px);
+    top: -1.5px;
+  }
+
+  .fillet-bl {
+    left: 12px;
+    top: 40.75px;
+  }
+
+  .fillet-br {
+    left: calc(100% - 36px);
+    top: 40.75px;
+  }
+
+  .selected-panel {
+    position: relative;
+    z-index: 1;
+    border-radius: 20px;
+    padding: 22px 32px 28px;
+  }
+
+  .selected-panel.first-selected {
+    border-top-left-radius: 12px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .beam {
+      animation: none;
+    }
+    .pipe-flow-stroke {
+      display: none;
+    }
+  }
+</style>

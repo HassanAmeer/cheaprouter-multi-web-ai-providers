@@ -226,6 +226,12 @@ func Handler() http.Handler {
 					if m.OutputPrice > 0 {
 						entry["outputPrice"] = m.OutputPrice
 					}
+					if m.PriceLabel != "" {
+						entry["priceLabel"] = m.PriceLabel
+					}
+					if m.QuotaMultiplier > 0 {
+						entry["quotaMultiplier"] = m.QuotaMultiplier
+					}
 					out = append(out, entry)
 				}
 				writeJSON(w, http.StatusOK, map[string]any{
@@ -517,58 +523,9 @@ func Handler() http.Handler {
 
 		// Limits
 		case path == "/api/limits":
+			userID := r.URL.Query().Get("userId")
 			writeJSON(w, http.StatusOK, map[string]any{
-				"limits": []map[string]any{
-					{
-						"id":             "lim-1",
-						"targetType":     "model",
-						"targetId":       "openai/gpt-4o",
-						"targetName":     "GPT-4o",
-						"providerId":     "openai",
-						"totalTokenPool": 200000000,
-						"consumedTokens": 1240000,
-						"rpmLimit":       60,
-						"tpmLimit":       120000,
-						"resetWindow":    "monthly",
-						"onExhaustion":   "fallback",
-						"fallbackTarget": "anthropic/claude-sonnet-4-20250514",
-						"isActive":       true,
-						"createdAt":      "2026-11-01T00:00:00Z",
-						"updatedAt":      "2026-12-14T08:00:00Z",
-					},
-					{
-						"id":             "lim-2",
-						"targetType":     "model",
-						"targetId":       "anthropic/claude-sonnet-4-20250514",
-						"targetName":     "Claude Sonnet 4",
-						"providerId":     "anthropic",
-						"totalTokenPool": 100000000,
-						"consumedTokens": 840000,
-						"rpmLimit":       50,
-						"tpmLimit":       100000,
-						"resetWindow":    "monthly",
-						"onExhaustion":   "error",
-						"isActive":       true,
-						"createdAt":      "2026-11-05T00:00:00Z",
-						"updatedAt":      "2026-12-14T08:00:00Z",
-					},
-					{
-						"id":             "lim-3",
-						"targetType":     "model",
-						"targetId":       "gemini/gemini-2.5-flash",
-						"targetName":     "Gemini 2.5 Flash",
-						"providerId":     "gemini",
-						"totalTokenPool": 50000000,
-						"consumedTokens": 310000,
-						"rpmLimit":       120,
-						"tpmLimit":       240000,
-						"resetWindow":    "monthly",
-						"onExhaustion":   "error",
-						"isActive":       true,
-						"createdAt":      "2026-11-10T00:00:00Z",
-						"updatedAt":      "2026-12-14T08:00:00Z",
-					},
-				},
+				"limits": store.listLimits(userID),
 				"targets": []map[string]any{
 					{"type": "model", "id": "openai/gpt-4o", "name": "GPT-4o", "providerId": "openai"},
 					{"type": "model", "id": "anthropic/claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "providerId": "anthropic"},
@@ -838,6 +795,26 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 			"models":    models,
 		})
 
+	case path == "/api/limits" && r.Method == http.MethodPost:
+		body := readJSONBody(r)
+		saved := store.saveLimit(body)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"limit": saved,
+		})
+
+	case path == "/api/limits/toggle" && r.Method == http.MethodPost:
+		body := readJSONBody(r)
+		id := stringVal(body["id"])
+		active, _ := body["isActive"].(bool)
+		store.toggleLimit(id, active)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case path == "/api/limits/refill" && r.Method == http.MethodPost:
+		body := readJSONBody(r)
+		store.refillLimit(body)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
 	// Provider validation & testing
 	case path == "/api/providers/validate" && r.Method == http.MethodPost:
 		body := readJSONBody(r)
@@ -925,10 +902,14 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 		body := readJSONBody(r)
 		baseURL := stringVal(body["baseUrl"])
 		apiKey := stringVal(body["apiKey"])
-		if baseURL == "" {
-			if nodeID := stringVal(body["providerId"]); nodeID != "" {
-				if u, _, k, ok := store.resolveUpstream(nodeID); ok {
-					baseURL, apiKey = u, k
+		nodeID := stringVal(body["providerId"])
+		if (baseURL == "" || apiKey == "") && nodeID != "" {
+			if u, _, k, ok := store.resolveUpstream(nodeID); ok {
+				if baseURL == "" {
+					baseURL = u
+				}
+				if apiKey == "" {
+					apiKey = k
 				}
 			}
 		}
@@ -1919,6 +1900,7 @@ type mockStore struct {
 	providerNodes   []map[string]any
 	customModels    []map[string]any
 	curationModels  []map[string]any
+	limits          []map[string]any
 	combos          []map[string]any
 	disabledModels  map[string][]string
 	settings        map[string]any
@@ -1946,6 +1928,7 @@ func newMockStore() *mockStore {
 		providerNodes:  mockProviderNodes(),
 		customModels:   mockCustomModels(),
 		curationModels: mockCurationModels(),
+		limits:         mockLimits(),
 		combos:        mockCombos(),
 		disabledModels: map[string][]string{
 			"openai": {"gpt-3.5-turbo-instruct"},
@@ -2177,7 +2160,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "deepseek-v4.1-flash-free",
 			"customName":      "deepseek-v4.1-flash-free",
 			"customAlias":     "",
-			"contextWindow":   0,
+			"contextWindow":   198000,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2191,7 +2174,7 @@ func mockCurationModels() []map[string]any {
 			"displayName":     "grok-4.6",
 			"customName":      "grok-4.6",
 			"customAlias":     "",
-			"contextWindow":   0,
+			"contextWindow":   500000,
 			"inputPrice":      0.0,
 			"cachePrice":      0.0,
 			"outputPrice":     0.0,
@@ -2274,28 +2257,242 @@ func (s *mockStore) updateCurationModel(body map[string]any) {
 		return
 	}
 
+	var target map[string]any
 	for _, m := range s.curationModels {
-		if stringVal(m["providerId"]) == pid && stringVal(m["originalModelId"]) == mid {
-			switch action {
-			case "setActive":
-				if active, ok := body["isActive"].(bool); ok {
-					m["isActive"] = active
-				}
-			case "setFree":
-				if isFree, ok := body["isFree"].(bool); ok {
-					m["isFree"] = isFree
-				}
-			case "save":
-				if cn, ok := body["customName"].(string); ok {
-					m["customName"] = cn
-				}
-				if ca, ok := body["customAlias"].(string); ok {
-					m["customAlias"] = ca
-				}
-				if cw, ok := body["contextWindow"]; ok {
-					m["contextWindow"] = cw
-				}
-			}
+		if strings.EqualFold(stringVal(m["providerId"]), pid) && strings.EqualFold(stringVal(m["originalModelId"]), mid) {
+			target = m
+			break
+		}
+	}
+	if target == nil && pid != "" && mid != "" && (action == "setActive" || action == "setFree" || action == "save") {
+		target = map[string]any{
+			"providerId":      pid,
+			"providerName":    pid,
+			"originalModelId": mid,
+			"displayName":     mid,
+			"customName":      stringVal(body["customName"]),
+			"customAlias":     stringVal(body["customAlias"]),
+			"contextWindow":   0,
+			"inputPrice":      0.0,
+			"cachePrice":      0.0,
+			"outputPrice":     0.0,
+			"isActive":        true,
+			"isFree":          true,
+		}
+		s.curationModels = append(s.curationModels, target)
+	}
+	if target == nil {
+		return
+	}
+
+	switch action {
+	case "setActive":
+		if active, ok := body["isActive"].(bool); ok {
+			target["isActive"] = active
+		}
+	case "setFree":
+		if isFree, ok := body["isFree"].(bool); ok {
+			target["isFree"] = isFree
+		}
+	case "save":
+		if _, exists := target["origInputPrice"]; !exists {
+			target["origInputPrice"] = target["inputPrice"]
+		}
+		if _, exists := target["origCachePrice"]; !exists {
+			target["origCachePrice"] = target["cachePrice"]
+		}
+		if _, exists := target["origOutputPrice"]; !exists {
+			target["origOutputPrice"] = target["outputPrice"]
+		}
+		if _, exists := target["origContextWindow"]; !exists {
+			target["origContextWindow"] = target["contextWindow"]
+		}
+		if cn, ok := body["customName"].(string); ok {
+			target["customName"] = cn
+		}
+		if ca, ok := body["customAlias"].(string); ok {
+			target["customAlias"] = ca
+		}
+		if cw, ok := body["contextWindow"]; ok {
+			target["contextWindow"] = cw
+		}
+		if ccw, ok := body["customContextWindow"]; ok {
+			target["customContextWindow"] = ccw
+		}
+		if mi, ok := body["maxInputTokens"]; ok {
+			target["maxInputTokens"] = mi
+		}
+		if cmi, ok := body["customMaxInputTokens"]; ok {
+			target["customMaxInputTokens"] = cmi
+		}
+		if mc, ok := body["maxCacheTokens"]; ok {
+			target["maxCacheTokens"] = mc
+		}
+		if cmc, ok := body["customCacheContext"]; ok {
+			target["customCacheContext"] = cmc
+		}
+		if mo, ok := body["maxOutputTokens"]; ok {
+			target["maxOutputTokens"] = mo
+		}
+		if cmo, ok := body["customMaxOutputTokens"]; ok {
+			target["customMaxOutputTokens"] = cmo
+		}
+		if ip, ok := body["inputPrice"]; ok {
+			target["inputPrice"] = ip
+		}
+		if cp, ok := body["cachePrice"]; ok {
+			target["cachePrice"] = cp
+		}
+		if op, ok := body["outputPrice"]; ok {
+			target["outputPrice"] = op
+		}
+		if active, ok := body["isActive"].(bool); ok {
+			target["isActive"] = active
+		}
+		inP := asFloat(target["inputPrice"])
+		outP := asFloat(target["outputPrice"])
+		target["isFree"] = inP == 0 && outP == 0
+	}
+}
+
+func mockLimits() []map[string]any {
+	return []map[string]any{
+		{
+			"id":             "lim-1",
+			"targetType":     "model",
+			"targetId":       "openai/gpt-4o",
+			"targetName":     "GPT-4o",
+			"providerId":     "openai",
+			"totalTokenPool": 200000000,
+			"consumedTokens": 1240000,
+			"rpmLimit":       60,
+			"tpmLimit":       120000,
+			"resetWindow":    "monthly",
+			"onExhaustion":   "fallback",
+			"fallbackTarget": "anthropic/claude-sonnet-4-20250514",
+			"isActive":       true,
+			"createdAt":      "2026-11-01T00:00:00Z",
+			"updatedAt":      "2026-12-14T08:00:00Z",
+		},
+		{
+			"id":             "lim-2",
+			"targetType":     "model",
+			"targetId":       "anthropic/claude-sonnet-4-20250514",
+			"targetName":     "Claude Sonnet 4",
+			"providerId":     "anthropic",
+			"totalTokenPool": 100000000,
+			"consumedTokens": 840000,
+			"rpmLimit":       50,
+			"tpmLimit":       100000,
+			"resetWindow":    "monthly",
+			"onExhaustion":   "error",
+			"isActive":       true,
+			"createdAt":      "2026-11-05T00:00:00Z",
+			"updatedAt":      "2026-12-14T08:00:00Z",
+		},
+		{
+			"id":             "lim-3",
+			"targetType":     "model",
+			"targetId":       "gemini/gemini-2.5-flash",
+			"targetName":     "Gemini 2.5 Flash",
+			"providerId":     "gemini",
+			"totalTokenPool": 50000000,
+			"consumedTokens": 310000,
+			"rpmLimit":       120,
+			"tpmLimit":       240000,
+			"resetWindow":    "monthly",
+			"onExhaustion":   "error",
+			"isActive":       true,
+			"createdAt":      "2026-11-10T00:00:00Z",
+			"updatedAt":      "2026-12-14T08:00:00Z",
+		},
+	}
+}
+
+func (s *mockStore) listLimits(userID string) []map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if strings.TrimSpace(userID) == "" {
+		return cloneSlice(s.limits)
+	}
+	out := make([]map[string]any, 0)
+	for _, lim := range s.limits {
+		uid := stringVal(lim["userId"])
+		if uid == "" || strings.EqualFold(uid, userID) {
+			out = append(out, cloneMap(lim))
+		}
+	}
+	return out
+}
+
+func (s *mockStore) saveLimit(body map[string]any) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := stringVal(body["id"])
+	targetType := stringVal(body["targetType"])
+	targetId := stringVal(body["targetId"])
+	userId := stringVal(body["userId"])
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	var target map[string]any
+	for _, lim := range s.limits {
+		if id != "" && stringVal(lim["id"]) == id {
+			target = lim
+			break
+		}
+		if id == "" && strings.EqualFold(stringVal(lim["targetType"]), targetType) &&
+			strings.EqualFold(stringVal(lim["targetId"]), targetId) &&
+			strings.EqualFold(stringVal(lim["userId"]), userId) {
+			target = lim
+			break
+		}
+	}
+	if target == nil {
+		s.nextSeq++
+		if id == "" {
+			id = fmt.Sprintf("lim-%d", s.nextSeq)
+		}
+		target = map[string]any{
+			"id":             id,
+			"consumedTokens": 0,
+			"createdAt":      now,
+		}
+		s.limits = append(s.limits, target)
+	}
+	for k, v := range body {
+		if k == "id" && stringVal(v) == "" {
+			continue
+		}
+		target[k] = v
+	}
+	target["updatedAt"] = now
+	return cloneMap(target)
+}
+
+func (s *mockStore) toggleLimit(id string, active bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, lim := range s.limits {
+		if stringVal(lim["id"]) == id {
+			lim["isActive"] = active
+			lim["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
+			return
+		}
+	}
+}
+
+func (s *mockStore) refillLimit(body map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := stringVal(body["id"])
+	targetType := stringVal(body["targetType"])
+	targetId := stringVal(body["targetId"])
+	add := asFloat(body["tokensToAdd"])
+	for _, lim := range s.limits {
+		if (id != "" && stringVal(lim["id"]) == id) ||
+			(id == "" && strings.EqualFold(stringVal(lim["targetType"]), targetType) && strings.EqualFold(stringVal(lim["targetId"]), targetId)) {
+			lim["totalTokenPool"] = asFloat(lim["totalTokenPool"]) + add
+			lim["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
 			return
 		}
 	}
@@ -2700,97 +2897,7 @@ func (s *mockStore) testProxyPool(id string) (map[string]any, bool) {
 			return cloneMap(pool), true
 		}
 	}
-	for _, list := range s.userCustomProviders {
-		for _, item := range list {
-			if item["id"] == id {
-				if v, exists := body["isActive"]; exists {
-					if b, ok := v.(bool); ok {
-						if b {
-							item["isActive"] = 1
-						} else {
-							item["isActive"] = 0
-						}
-					} else {
-						item["isActive"] = v
-					}
-				}
-				item["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
-				return cloneMap(item), true
-			}
-		}
-	}
 	return nil, false
-}
-
-func (s *mockStore) listUserCustomProviders(userID string) []map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneSlice(s.userCustomProviders[userID])
-}
-
-func (s *mockStore) attachUserCustomProvider(userID string, body map[string]any) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextSeq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rawKey := strings.TrimSpace(stringVal(body["apiKey"]))
-	keyDisplay := "(No key)"
-	if rawKey != "" {
-		keyDisplay = maskAPIKey(rawKey)
-	}
-	providerType := stringOrDefault(body["providerType"], "openai")
-	providerName := "OpenAI Compatible"
-	switch providerType {
-	case "anthropic":
-		providerName = "Anthropic"
-	case "gemini":
-		providerName = "Gemini"
-	}
-	baseURL := strings.TrimSpace(stringVal(body["baseUrl"]))
-	endpointURL := strings.TrimSpace(stringVal(body["endpointUrl"]))
-	providerID := strings.TrimSpace(stringVal(body["providerId"]))
-	if providerID == "" {
-		providerID = baseURL
-	}
-	name := strings.TrimSpace(stringVal(body["name"]))
-	if name == "" {
-		name = baseURL
-	}
-	if name == "" {
-		name = providerID
-	}
-	item := map[string]any{
-		"id":           fmt.Sprintf("ucp-%d", s.nextSeq),
-		"provider":     providerID,
-		"providerName": providerName,
-		"providerType": providerType,
-		"baseUrl":      baseURL,
-		"endpointUrl":  endpointURL,
-		"name":         name,
-		"keyDisplay":   keyDisplay,
-		"isActive":     1,
-		"createdAt":    now,
-		"updatedAt":    now,
-	}
-	if ch, ok := body["customHeaders"].(map[string]any); ok {
-		item["customHeaders"] = ch
-	}
-	existing := s.userCustomProviders[userID]
-	s.userCustomProviders[userID] = append([]map[string]any{item}, existing...)
-	return cloneMap(item)
-}
-
-func (s *mockStore) deleteUserCustomProvider(userID, connID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := s.userCustomProviders[userID]
-	next := make([]map[string]any, 0, len(list))
-	for _, item := range list {
-		if stringVal(item["id"]) != connID {
-			next = append(next, item)
-		}
-	}
-	s.userCustomProviders[userID] = next
 }
 
 func (s *mockStore) deployRelayProxyPool(provider string, body map[string]any) (string, map[string]any) {
@@ -3443,77 +3550,6 @@ func (s *mockStore) updateConnection(id string, body map[string]any) (map[string
 	return nil, false
 }
 
-func (s *mockStore) listUserCustomProviders(userID string) []map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneSlice(s.userCustomProviders[userID])
-}
-
-func (s *mockStore) attachUserCustomProvider(userID string, body map[string]any) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextSeq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rawKey := strings.TrimSpace(stringVal(body["apiKey"]))
-	keyDisplay := "(No key)"
-	if rawKey != "" {
-		keyDisplay = maskAPIKey(rawKey)
-	}
-	providerType := stringOrDefault(body["providerType"], "openai")
-	providerName := "OpenAI Compatible"
-	switch providerType {
-	case "anthropic":
-		providerName = "Anthropic"
-	case "gemini":
-		providerName = "Gemini"
-	}
-	baseURL := strings.TrimSpace(stringVal(body["baseUrl"]))
-	endpointURL := strings.TrimSpace(stringVal(body["endpointUrl"]))
-	providerID := strings.TrimSpace(stringVal(body["providerId"]))
-	if providerID == "" {
-		providerID = baseURL
-	}
-	name := strings.TrimSpace(stringVal(body["name"]))
-	if name == "" {
-		name = baseURL
-	}
-	if name == "" {
-		name = providerID
-	}
-	item := map[string]any{
-		"id":           fmt.Sprintf("ucp-%d", s.nextSeq),
-		"provider":     providerID,
-		"providerName": providerName,
-		"providerType": providerType,
-		"baseUrl":      baseURL,
-		"endpointUrl":  endpointURL,
-		"name":         name,
-		"keyDisplay":   keyDisplay,
-		"isActive":     1,
-		"createdAt":    now,
-		"updatedAt":    now,
-	}
-	if ch, ok := body["customHeaders"].(map[string]any); ok {
-		item["customHeaders"] = ch
-	}
-	existing := s.userCustomProviders[userID]
-	s.userCustomProviders[userID] = append([]map[string]any{item}, existing...)
-	return cloneMap(item)
-}
-
-func (s *mockStore) deleteUserCustomProvider(userID, connID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := s.userCustomProviders[userID]
-	next := make([]map[string]any, 0, len(list))
-	for _, item := range list {
-		if stringVal(item["id"]) != connID {
-			next = append(next, item)
-		}
-	}
-	s.userCustomProviders[userID] = next
-}
-
 func (s *mockStore) deleteConnection(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3656,77 +3692,6 @@ func (s *mockStore) updateProviderNode(id string, body map[string]any) (map[stri
 	return nil, false
 }
 
-func (s *mockStore) listUserCustomProviders(userID string) []map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneSlice(s.userCustomProviders[userID])
-}
-
-func (s *mockStore) attachUserCustomProvider(userID string, body map[string]any) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextSeq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rawKey := strings.TrimSpace(stringVal(body["apiKey"]))
-	keyDisplay := "(No key)"
-	if rawKey != "" {
-		keyDisplay = maskAPIKey(rawKey)
-	}
-	providerType := stringOrDefault(body["providerType"], "openai")
-	providerName := "OpenAI Compatible"
-	switch providerType {
-	case "anthropic":
-		providerName = "Anthropic"
-	case "gemini":
-		providerName = "Gemini"
-	}
-	baseURL := strings.TrimSpace(stringVal(body["baseUrl"]))
-	endpointURL := strings.TrimSpace(stringVal(body["endpointUrl"]))
-	providerID := strings.TrimSpace(stringVal(body["providerId"]))
-	if providerID == "" {
-		providerID = baseURL
-	}
-	name := strings.TrimSpace(stringVal(body["name"]))
-	if name == "" {
-		name = baseURL
-	}
-	if name == "" {
-		name = providerID
-	}
-	item := map[string]any{
-		"id":           fmt.Sprintf("ucp-%d", s.nextSeq),
-		"provider":     providerID,
-		"providerName": providerName,
-		"providerType": providerType,
-		"baseUrl":      baseURL,
-		"endpointUrl":  endpointURL,
-		"name":         name,
-		"keyDisplay":   keyDisplay,
-		"isActive":     1,
-		"createdAt":    now,
-		"updatedAt":    now,
-	}
-	if ch, ok := body["customHeaders"].(map[string]any); ok {
-		item["customHeaders"] = ch
-	}
-	existing := s.userCustomProviders[userID]
-	s.userCustomProviders[userID] = append([]map[string]any{item}, existing...)
-	return cloneMap(item)
-}
-
-func (s *mockStore) deleteUserCustomProvider(userID, connID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := s.userCustomProviders[userID]
-	next := make([]map[string]any, 0, len(list))
-	for _, item := range list {
-		if stringVal(item["id"]) != connID {
-			next = append(next, item)
-		}
-	}
-	s.userCustomProviders[userID] = next
-}
-
 func (s *mockStore) deleteProviderNode(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3750,97 +3715,7 @@ func (s *mockStore) setProviderNodeLimits(id string, limits map[string]any) (map
 			return cloneMap(cloned), true
 		}
 	}
-	for _, list := range s.userCustomProviders {
-		for _, item := range list {
-			if item["id"] == id {
-				if v, exists := body["isActive"]; exists {
-					if b, ok := v.(bool); ok {
-						if b {
-							item["isActive"] = 1
-						} else {
-							item["isActive"] = 0
-						}
-					} else {
-						item["isActive"] = v
-					}
-				}
-				item["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
-				return cloneMap(item), true
-			}
-		}
-	}
 	return nil, false
-}
-
-func (s *mockStore) listUserCustomProviders(userID string) []map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneSlice(s.userCustomProviders[userID])
-}
-
-func (s *mockStore) attachUserCustomProvider(userID string, body map[string]any) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextSeq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rawKey := strings.TrimSpace(stringVal(body["apiKey"]))
-	keyDisplay := "(No key)"
-	if rawKey != "" {
-		keyDisplay = maskAPIKey(rawKey)
-	}
-	providerType := stringOrDefault(body["providerType"], "openai")
-	providerName := "OpenAI Compatible"
-	switch providerType {
-	case "anthropic":
-		providerName = "Anthropic"
-	case "gemini":
-		providerName = "Gemini"
-	}
-	baseURL := strings.TrimSpace(stringVal(body["baseUrl"]))
-	endpointURL := strings.TrimSpace(stringVal(body["endpointUrl"]))
-	providerID := strings.TrimSpace(stringVal(body["providerId"]))
-	if providerID == "" {
-		providerID = baseURL
-	}
-	name := strings.TrimSpace(stringVal(body["name"]))
-	if name == "" {
-		name = baseURL
-	}
-	if name == "" {
-		name = providerID
-	}
-	item := map[string]any{
-		"id":           fmt.Sprintf("ucp-%d", s.nextSeq),
-		"provider":     providerID,
-		"providerName": providerName,
-		"providerType": providerType,
-		"baseUrl":      baseURL,
-		"endpointUrl":  endpointURL,
-		"name":         name,
-		"keyDisplay":   keyDisplay,
-		"isActive":     1,
-		"createdAt":    now,
-		"updatedAt":    now,
-	}
-	if ch, ok := body["customHeaders"].(map[string]any); ok {
-		item["customHeaders"] = ch
-	}
-	existing := s.userCustomProviders[userID]
-	s.userCustomProviders[userID] = append([]map[string]any{item}, existing...)
-	return cloneMap(item)
-}
-
-func (s *mockStore) deleteUserCustomProvider(userID, connID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := s.userCustomProviders[userID]
-	next := make([]map[string]any, 0, len(list))
-	for _, item := range list {
-		if stringVal(item["id"]) != connID {
-			next = append(next, item)
-		}
-	}
-	s.userCustomProviders[userID] = next
 }
 
 func (s *mockStore) listCombos() []map[string]any {
@@ -3900,77 +3775,6 @@ func (s *mockStore) updateCombo(id string, body map[string]any) (map[string]any,
 		}
 	}
 	return nil, false
-}
-
-func (s *mockStore) listUserCustomProviders(userID string) []map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneSlice(s.userCustomProviders[userID])
-}
-
-func (s *mockStore) attachUserCustomProvider(userID string, body map[string]any) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextSeq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rawKey := strings.TrimSpace(stringVal(body["apiKey"]))
-	keyDisplay := "(No key)"
-	if rawKey != "" {
-		keyDisplay = maskAPIKey(rawKey)
-	}
-	providerType := stringOrDefault(body["providerType"], "openai")
-	providerName := "OpenAI Compatible"
-	switch providerType {
-	case "anthropic":
-		providerName = "Anthropic"
-	case "gemini":
-		providerName = "Gemini"
-	}
-	baseURL := strings.TrimSpace(stringVal(body["baseUrl"]))
-	endpointURL := strings.TrimSpace(stringVal(body["endpointUrl"]))
-	providerID := strings.TrimSpace(stringVal(body["providerId"]))
-	if providerID == "" {
-		providerID = baseURL
-	}
-	name := strings.TrimSpace(stringVal(body["name"]))
-	if name == "" {
-		name = baseURL
-	}
-	if name == "" {
-		name = providerID
-	}
-	item := map[string]any{
-		"id":           fmt.Sprintf("ucp-%d", s.nextSeq),
-		"provider":     providerID,
-		"providerName": providerName,
-		"providerType": providerType,
-		"baseUrl":      baseURL,
-		"endpointUrl":  endpointURL,
-		"name":         name,
-		"keyDisplay":   keyDisplay,
-		"isActive":     1,
-		"createdAt":    now,
-		"updatedAt":    now,
-	}
-	if ch, ok := body["customHeaders"].(map[string]any); ok {
-		item["customHeaders"] = ch
-	}
-	existing := s.userCustomProviders[userID]
-	s.userCustomProviders[userID] = append([]map[string]any{item}, existing...)
-	return cloneMap(item)
-}
-
-func (s *mockStore) deleteUserCustomProvider(userID, connID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := s.userCustomProviders[userID]
-	next := make([]map[string]any, 0, len(list))
-	for _, item := range list {
-		if stringVal(item["id"]) != connID {
-			next = append(next, item)
-		}
-	}
-	s.userCustomProviders[userID] = next
 }
 
 func (s *mockStore) deleteCombo(id string) bool {
@@ -5251,77 +5055,6 @@ func (s *mockStore) updateUser(body map[string]any) (map[string]any, bool) {
 		}
 	}
 	return nil, false
-}
-
-func (s *mockStore) listUserCustomProviders(userID string) []map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneSlice(s.userCustomProviders[userID])
-}
-
-func (s *mockStore) attachUserCustomProvider(userID string, body map[string]any) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextSeq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rawKey := strings.TrimSpace(stringVal(body["apiKey"]))
-	keyDisplay := "(No key)"
-	if rawKey != "" {
-		keyDisplay = maskAPIKey(rawKey)
-	}
-	providerType := stringOrDefault(body["providerType"], "openai")
-	providerName := "OpenAI Compatible"
-	switch providerType {
-	case "anthropic":
-		providerName = "Anthropic"
-	case "gemini":
-		providerName = "Gemini"
-	}
-	baseURL := strings.TrimSpace(stringVal(body["baseUrl"]))
-	endpointURL := strings.TrimSpace(stringVal(body["endpointUrl"]))
-	providerID := strings.TrimSpace(stringVal(body["providerId"]))
-	if providerID == "" {
-		providerID = baseURL
-	}
-	name := strings.TrimSpace(stringVal(body["name"]))
-	if name == "" {
-		name = baseURL
-	}
-	if name == "" {
-		name = providerID
-	}
-	item := map[string]any{
-		"id":           fmt.Sprintf("ucp-%d", s.nextSeq),
-		"provider":     providerID,
-		"providerName": providerName,
-		"providerType": providerType,
-		"baseUrl":      baseURL,
-		"endpointUrl":  endpointURL,
-		"name":         name,
-		"keyDisplay":   keyDisplay,
-		"isActive":     1,
-		"createdAt":    now,
-		"updatedAt":    now,
-	}
-	if ch, ok := body["customHeaders"].(map[string]any); ok {
-		item["customHeaders"] = ch
-	}
-	existing := s.userCustomProviders[userID]
-	s.userCustomProviders[userID] = append([]map[string]any{item}, existing...)
-	return cloneMap(item)
-}
-
-func (s *mockStore) deleteUserCustomProvider(userID, connID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := s.userCustomProviders[userID]
-	next := make([]map[string]any, 0, len(list))
-	for _, item := range list {
-		if stringVal(item["id"]) != connID {
-			next = append(next, item)
-		}
-	}
-	s.userCustomProviders[userID] = next
 }
 
 func (s *mockStore) deleteUser(id string) {

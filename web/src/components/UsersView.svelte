@@ -109,24 +109,6 @@
   let attaching = $state(false)
   let deletingConnId = $state<string | null>(null)
   let customProvidersAllowed = $state(true)
-  let togglingCustomProviders = $state(false)
-
-  async function toggleGlobalCustomProviders() {
-    if (togglingCustomProviders) return
-    const prev = customProvidersAllowed
-    const next = !prev
-    customProvidersAllowed = next
-    togglingCustomProviders = true
-    try {
-      await api.updateSettings({ customProvidersAllowed: next })
-      notifications.success(next ? 'Custom providers allowed for users' : 'Custom providers disallowed for users')
-    } catch (err) {
-      customProvidersAllowed = prev
-      error = err instanceof Error ? err.message : 'Failed to update custom provider setting'
-    } finally {
-      togglingCustomProviders = false
-    }
-  }
 
   async function openCustomProviderSheet(u: ResellerUser) {
     sheetUser = u
@@ -721,23 +703,6 @@
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <div class="inline-flex items-center gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-1.5">
-        <Server class="h-3.5 w-3.5 {customProvidersAllowed ? 'text-emerald-400' : 'text-zinc-500'}" />
-        <span class="text-xs font-medium text-text-main">Custom Providers</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={customProvidersAllowed}
-          disabled={togglingCustomProviders}
-          onclick={toggleGlobalCustomProviders}
-          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {customProvidersAllowed ? 'bg-emerald-500' : 'bg-zinc-700'}"
-          title={customProvidersAllowed ? 'Custom providers allowed for all users — click to disallow' : 'Custom providers disallowed for all users — click to allow'}
-        >
-          <span
-            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {customProvidersAllowed ? 'translate-x-4' : 'translate-x-0'}"
-          ></span>
-        </button>
-      </div>
       <button
         type="button"
         class="inline-flex items-center gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer"
@@ -1590,13 +1555,6 @@
         {:else}
           <div class="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center justify-between gap-3">
             <span>Custom providers are disallowed for users.</span>
-            <button
-              type="button"
-              onclick={toggleGlobalCustomProviders}
-              class="rounded-[8px] bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer shrink-0"
-            >
-              Allow Now
-            </button>
           </div>
         {/if}
 

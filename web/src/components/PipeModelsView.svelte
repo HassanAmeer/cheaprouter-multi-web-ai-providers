@@ -21,6 +21,8 @@
     ChevronRight,
     ChevronsLeft,
     ChevronsRight,
+    ChevronsUpDown,
+    ChevronsDownUp,
     X,
     AlertCircle,
     ShieldAlert,
@@ -60,6 +62,22 @@
   let saveSuccessKey = $state<string | null>(null)
   let origContextWindows = $state<Record<string, number>>({})
   let customContextInputs = $state<Record<string, string>>({})
+  let customMaxInputInputs = $state<Record<string, string>>({})
+  let customCacheContextInputs = $state<Record<string, string>>({})
+  let customMaxOutputInputs = $state<Record<string, string>>({})
+  let expandedKeys = $state<Record<string, boolean>>({})
+
+  function toggleExpanded(key: string) {
+    expandedKeys = { ...expandedKeys, [key]: !expandedKeys[key] }
+  }
+
+  function handleTileHeaderClick(e: MouseEvent, key: string) {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, a, input, select, textarea, [role="button"]')) {
+      return
+    }
+    toggleExpanded(key)
+  }
   let offerMessages = $state<Record<string, string>>({})
 
   // Limit Bank state merged into PipeModelsView
@@ -97,9 +115,9 @@
 
   interface DraftLimitPolicy {
     id: string
-    totalTokenPoolM: number
+    totalTokenPoolM: number | ''
     consumedTokens: number
-    rpmLimit: number
+    rpmLimit: number | ''
     tpmLimit: number
     resetWindow: 'lifetime' | 'monthly' | 'weekly' | 'daily'
     onExhaustion: 'error' | 'fallback'
@@ -108,39 +126,6 @@
   }
 
   let limitDrafts = $state<Record<string, DraftLimitPolicy>>({})
-  let openGlobalDropdown = $state<'exhaustion' | 'errorStatus' | null>(null)
-  let globalExhaustionDropdownEl: HTMLDivElement | undefined = $state()
-  let globalErrorStatusDropdownEl: HTMLDivElement | undefined = $state()
-  let globalOnExhaustion = $state<'error' | 'fallback'>('error')
-  let globalErrorStatus = $state<ErrorStatusCode>('429')
-  let globalCustomError = $state(ERROR_STATUS_DEFAULTS['429'].message)
-  let globalFallbackTarget = $state('')
-  let applyingGlobalExhaustion = $state(false)
-  let globalExhaustionStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
-
-  $effect(() => {
-    if (!openGlobalDropdown) return
-    function handleOutside(e: MouseEvent) {
-      const target = e.target as HTMLElement
-      if (
-        (openGlobalDropdown === 'exhaustion' && globalExhaustionDropdownEl && !globalExhaustionDropdownEl.contains(target)) ||
-        (openGlobalDropdown === 'errorStatus' && globalErrorStatusDropdownEl && !globalErrorStatusDropdownEl.contains(target))
-      ) {
-        openGlobalDropdown = null
-      }
-    }
-    function handleEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        openGlobalDropdown = null
-      }
-    }
-    document.addEventListener('mousedown', handleOutside)
-    document.addEventListener('keydown', handleEsc)
-    return () => {
-      document.removeEventListener('mousedown', handleOutside)
-      document.removeEventListener('keydown', handleEsc)
-    }
-  })
 
   function formatTokens(n: number): string {
     if (!n || n <= 0) return '0M'
@@ -152,15 +137,6 @@
     if (m >= 1) return `${m.toFixed(m % 1 === 0 ? 0 : 1)}M`
     if (n >= 1000) return `${(n / 1000).toFixed(1)}K`
     return `${n}`
-  }
-
-  function showGlobalStatus(text: string, kind: 'ok' | 'err' = 'ok') {
-    globalExhaustionStatus = { text, kind }
-    setTimeout(() => {
-      if (globalExhaustionStatus?.text === text) {
-        globalExhaustionStatus = null
-      }
-    }, 3000)
   }
 
   // Horizontal scrollable tabs container
@@ -193,6 +169,8 @@
         inputPrice: number
         cachePrice: number
         outputPrice: number
+        priceLabel?: string
+        quotaMultiplier?: number
       }
       const parsePrice = (raw: unknown, perTokenHint = false): number => {
         const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number.parseFloat(raw.trim()) : 0
@@ -224,6 +202,8 @@
             inputPrice: prev.inputPrice > 0 ? prev.inputPrice : incoming.inputPrice || 0,
             cachePrice: prev.cachePrice > 0 ? prev.cachePrice : incoming.cachePrice || 0,
             outputPrice: prev.outputPrice > 0 ? prev.outputPrice : incoming.outputPrice || 0,
+            priceLabel: prev.priceLabel || incoming.priceLabel,
+            quotaMultiplier: prev.quotaMultiplier || incoming.quotaMultiplier,
           })
         }
         if (palias) apply(`${palias}::${mid}`)
@@ -263,7 +243,8 @@
               provider: n.prefix || n.id || n.name,
               res: await api.discoverProviderNodeModels({
                 baseUrl: n.baseUrl,
-                apiKey: '',
+                apiKey: n.apiKey || '',
+                providerId: n.id,
                 type: n.type,
               }),
             }))
@@ -285,19 +266,29 @@
           const inP =
             Number(m.inputPrice || 0) ||
             parsePrice(pricing.prompt, true) ||
+            parsePrice(pricing.promptTextTokens, true) ||
             parsePrice(pricing.input_per_1m, false) ||
             parsePrice(pricing.input, false)
           const cacheP =
             Number(m.cachePrice || 0) ||
             parsePrice(pricing.input_cache_read, true) ||
             parsePrice(pricing.cache_read, true) ||
+            parsePrice(pricing.promptCachedTokens, true) ||
             parsePrice(pricing.cache_per_1m, false) ||
             parsePrice(pricing.cache, false)
           const outP =
             Number(m.outputPrice || 0) ||
             parsePrice(pricing.completion, true) ||
+            parsePrice(pricing.completionTextTokens, true) ||
             parsePrice(pricing.output_per_1m, false) ||
             parsePrice(pricing.output, false)
+          const priceLabel =
+            typeof m.priceLabel === 'string' && m.priceLabel.trim()
+              ? m.priceLabel.trim()
+              : typeof m.price_label === 'string' && m.price_label.trim()
+                ? m.price_label.trim()
+                : undefined
+          const quotaMultiplier = Number(m.quotaMultiplier || m.quota_multiplier || 0) || 0
           mergeMeta(customMetaByKey, pName, mid, {
             contextWindow: ctx,
             maxInputTokens: ctx,
@@ -305,21 +296,49 @@
             inputPrice: inP,
             cachePrice: cacheP,
             outputPrice: outP,
+            priceLabel,
+            quotaMultiplier,
           })
+          if (Array.isArray(m.aliases)) {
+            for (const alias of m.aliases) {
+              if (typeof alias === 'string' && alias.trim()) {
+                mergeMeta(customMetaByKey, pName, alias.trim(), {
+                  contextWindow: ctx,
+                  maxInputTokens: ctx,
+                  maxOutputTokens: maxOut,
+                  inputPrice: inP,
+                  cachePrice: cacheP,
+                  outputPrice: outP,
+                  priceLabel,
+                  quotaMultiplier,
+                })
+              }
+            }
+          }
         }
       }
       for (const settled of nodeProbeResults) {
         if (settled.status !== 'fulfilled') continue
         const pName = settled.value.provider || ''
         for (const d of settled.value.res?.modelDetails || []) {
-          mergeMeta(customMetaByKey, pName, d.id || '', {
+          const info = {
             contextWindow: Number(d.contextWindow) || 0,
             maxInputTokens: Number(d.contextWindow) || 0,
             maxOutputTokens: Number(d.maxOutput) || 0,
             inputPrice: Number(d.inputPrice) || 0,
             cachePrice: Number(d.cachePrice) || 0,
             outputPrice: Number(d.outputPrice) || 0,
-          })
+            priceLabel: d.priceLabel,
+            quotaMultiplier: d.quotaMultiplier,
+          }
+          mergeMeta(customMetaByKey, pName, d.id || '', info)
+          if (Array.isArray(d.aliases)) {
+            for (const alias of d.aliases) {
+              if (typeof alias === 'string' && alias.trim()) {
+                mergeMeta(customMetaByKey, pName, alias.trim(), info)
+              }
+            }
+          }
         }
       }
       const serverMetaRaw = (modelMetaRes?.meta && typeof modelMetaRes.meta === 'object') ? modelMetaRes.meta : {}
@@ -372,7 +391,9 @@
         const inputPrice = (existingInP > 0 ? existingInP : 0) || (customHit?.inputPrice || 0)
         const cachePrice = (existingCacheP > 0 ? existingCacheP : 0) || (customHit?.cachePrice || 0)
         const outputPrice = (existingOutP > 0 ? existingOutP : 0) || (customHit?.outputPrice || 0)
-        return { contextWindow, maxInputTokens, maxOutputTokens, inputPrice, cachePrice, outputPrice }
+        const priceLabel = customHit?.priceLabel
+        const quotaMultiplier = customHit?.quotaMultiplier
+        return { contextWindow, maxInputTokens, maxOutputTokens, inputPrice, cachePrice, outputPrice, priceLabel, quotaMultiplier }
       }
       const savedOffers = (settingsRes as Record<string, unknown> | null)?.modelOffers
       if (savedOffers && typeof savedOffers === 'object' && !Array.isArray(savedOffers)) {
@@ -495,6 +516,8 @@
             origInputPrice: resolved.inputPrice,
             origCachePrice: resolved.cachePrice,
             origOutputPrice: resolved.outputPrice,
+            priceLabel: m.priceLabel || resolved.priceLabel,
+            quotaMultiplier: m.quotaMultiplier || resolved.quotaMultiplier,
           }
         })
       if (allowedProviders) {
@@ -527,6 +550,8 @@
               origInputPrice: resolved.inputPrice,
               origCachePrice: resolved.cachePrice,
               origOutputPrice: resolved.outputPrice,
+              priceLabel: resolved.priceLabel,
+              quotaMultiplier: resolved.quotaMultiplier,
             } as CuratedModelItem)
           }
           const matchedNode = customNodes.find(
@@ -560,6 +585,8 @@
                 origInputPrice: resolved.inputPrice,
                 origCachePrice: resolved.cachePrice,
                 origOutputPrice: resolved.outputPrice,
+                priceLabel: resolved.priceLabel,
+                quotaMultiplier: resolved.quotaMultiplier,
               } as CuratedModelItem)
             }
           }
@@ -591,8 +618,34 @@
           (a.providerId || '').localeCompare(b.providerId || '') ||
           (a.originalModelId || '').localeCompare(b.originalModelId || '')
       )
+      const dedupedMap = new Map<string, CuratedModelItem>()
+      for (const m of rawModels) {
+        const dk = `${(m.providerId || '').toLowerCase()}::${(m.originalModelId || '').toLowerCase()}`
+        const existing = dedupedMap.get(dk)
+        if (!existing) {
+          dedupedMap.set(dk, m)
+        } else {
+          const existingScore =
+            (Number(existing.inputPrice) > 0 ? 1 : 0) +
+            (Number(existing.outputPrice) > 0 ? 1 : 0) +
+            (Number(existing.customContextWindow) > 0 ? 1 : 0) +
+            (existing.customAlias ? 1 : 0)
+          const nextScore =
+            (Number(m.inputPrice) > 0 ? 1 : 0) +
+            (Number(m.outputPrice) > 0 ? 1 : 0) +
+            (Number(m.customContextWindow) > 0 ? 1 : 0) +
+            (m.customAlias ? 1 : 0)
+          if (nextScore >= existingScore) {
+            dedupedMap.set(dk, m)
+          }
+        }
+      }
+      const dedupedModels = Array.from(dedupedMap.values())
       const nextOrigCtx: Record<string, number> = {}
       const nextCustomCtx: Record<string, string> = {}
+      const nextCustomMaxIn: Record<string, string> = {}
+      const nextCustomCacheCtx: Record<string, string> = {}
+      const nextCustomMaxOut: Record<string, string> = {}
       const limitsList = Array.isArray(limitsRes?.limits) ? limitsRes.limits : []
       const limitByKey = new Map<string, ModelLimitPolicy>()
       for (const lim of limitsList) {
@@ -610,10 +663,16 @@
         }
       }
       const nextLimitDrafts: Record<string, DraftLimitPolicy> = {}
-      models = rawModels.map((m) => {
+      models = dedupedModels.map((m) => {
         const k = `${m.providerId}::${m.originalModelId}`
-        nextOrigCtx[k] = Number(m.contextWindow) > 0 ? Number(m.contextWindow) : 0
-        nextCustomCtx[k] = ''
+        nextOrigCtx[k] =
+          Number(m.origContextWindow ?? m.contextWindow) > 0
+            ? Number(m.origContextWindow ?? m.contextWindow)
+            : 0
+        nextCustomCtx[k] = Number(m.customContextWindow) > 0 ? String(Number(m.customContextWindow)) : ''
+        nextCustomMaxIn[k] = Number(m.customMaxInputTokens) > 0 ? String(Number(m.customMaxInputTokens)) : ''
+        nextCustomCacheCtx[k] = Number(m.customCacheContext) > 0 ? String(Number(m.customCacheContext)) : ''
+        nextCustomMaxOut[k] = Number(m.customMaxOutputTokens) > 0 ? String(Number(m.customMaxOutputTokens)) : ''
         const matchedLim =
           m.providerId === 'combo'
             ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
@@ -622,9 +681,12 @@
               (m.customAlias ? limitByKey.get(`model-raw::${m.customAlias.toLowerCase()}`) : undefined)
         nextLimitDrafts[k] = {
           id: matchedLim?.id || '',
-          totalTokenPoolM: Number(((matchedLim?.totalTokenPool || 0) / 1_000_000).toFixed(2)),
+          totalTokenPoolM:
+            matchedLim?.totalTokenPool && matchedLim.totalTokenPool > 0
+              ? Number((matchedLim.totalTokenPool / 1_000_000).toFixed(2))
+              : '',
           consumedTokens: matchedLim?.consumedTokens || 0,
-          rpmLimit: matchedLim?.rpmLimit || 0,
+          rpmLimit: matchedLim?.rpmLimit && matchedLim.rpmLimit > 0 ? matchedLim.rpmLimit : '',
           tpmLimit: matchedLim?.tpmLimit || 0,
           resetWindow: matchedLim?.resetWindow || 'lifetime',
           onExhaustion: matchedLim?.onExhaustion || 'error',
@@ -636,23 +698,17 @@
           origInputPrice: Number(m.origInputPrice ?? m.inputPrice ?? 0) || 0,
           origCachePrice: Number(m.origCachePrice ?? m.cachePrice ?? 0) || 0,
           origOutputPrice: Number(m.origOutputPrice ?? m.outputPrice ?? 0) || 0,
-          inputPrice: m.inputPrice ?? 0,
-          cachePrice: m.cachePrice ?? 0,
-          outputPrice: m.outputPrice ?? 0,
+          inputPrice: (Number(m.inputPrice) || 0) > 0 ? Number(m.inputPrice) : ('' as unknown as number),
+          cachePrice: (Number(m.cachePrice) || 0) > 0 ? Number(m.cachePrice) : ('' as unknown as number),
+          outputPrice: (Number(m.outputPrice) || 0) > 0 ? Number(m.outputPrice) : ('' as unknown as number),
         }
       })
       origContextWindows = nextOrigCtx
       customContextInputs = nextCustomCtx
+      customMaxInputInputs = nextCustomMaxIn
+      customCacheContextInputs = nextCustomCacheCtx
+      customMaxOutputInputs = nextCustomMaxOut
       limitDrafts = nextLimitDrafts
-      if (limitsList.length > 0) {
-        const first = limitsList[0]
-        globalOnExhaustion = first.onExhaustion || 'error'
-        const savedMsg = first.customErrorMessage?.trim() || ''
-        const matchedCode = (['429', '402', '403', '503'] as ErrorStatusCode[]).find((code) => savedMsg.startsWith(code))
-        globalErrorStatus = matchedCode || '429'
-        globalCustomError = savedMsg || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
-        globalFallbackTarget = first.fallbackTarget || ''
-      }
       const rawProviders = allowedProviders
         ? (res.providers || [])
             .filter((p) => allowedProviders!.has(p.toLowerCase()))
@@ -732,6 +788,25 @@
     const start = (page - 1) * pageSize
     return filteredModels.slice(start, start + pageSize)
   })
+  let allExpanded = $derived(
+    paginatedModels.length > 0 &&
+      paginatedModels.every((item) => !!expandedKeys[item.providerId + '::' + item.originalModelId])
+  )
+
+  function toggleAllExpanded() {
+    if (paginatedModels.length === 0) return
+    const next = { ...expandedKeys }
+    const expand = !allExpanded
+    for (const item of paginatedModels) {
+      const key = item.providerId + '::' + item.originalModelId
+      if (expand) {
+        next[key] = true
+      } else {
+        delete next[key]
+      }
+    }
+    expandedKeys = next
+  }
 
   $effect(() => {
     // Reset to page 1 whenever filters change
@@ -755,9 +830,9 @@
       item.outputPrice = (item.origOutputPrice ?? 0) > 0 ? item.origOutputPrice : 3.0
     } else {
       item.isFree = true
-      item.inputPrice = 0
-      item.cachePrice = 0
-      item.outputPrice = 0
+      item.inputPrice = '' as unknown as number
+      item.cachePrice = '' as unknown as number
+      item.outputPrice = '' as unknown as number
     }
     await saveModel(item)
   }
@@ -823,6 +898,19 @@
         delete nextOffers[key]
       }
       offerMessages = nextOffers
+      const rawCustomCtx = String(customContextInputs[key] ?? '').trim()
+      const rawCustomMaxIn = String(customMaxInputInputs[key] ?? '').trim()
+      const rawCustomCacheCtx = String(customCacheContextInputs[key] ?? '').trim()
+      const rawCustomMaxOut = String(customMaxOutputInputs[key] ?? '').trim()
+      const customCtxVal = rawCustomCtx !== '' ? Number(rawCustomCtx) || 0 : 0
+      const customMaxInVal = rawCustomMaxIn !== '' ? Number(rawCustomMaxIn) || 0 : 0
+      const customCacheCtxVal = rawCustomCacheCtx !== '' ? Number(rawCustomCacheCtx) || 0 : 0
+      const customMaxOutVal = rawCustomMaxOut !== '' ? Number(rawCustomMaxOut) || 0 : 0
+      const effectiveCtx = customCtxVal > 0 ? customCtxVal : Number(item.contextWindow) || 0
+      const effectiveMaxIn = customMaxInVal > 0 ? customMaxInVal : Number(item.maxInputTokens) || 0
+      const effectiveCacheCtx = customCacheCtxVal > 0 ? customCacheCtxVal : Number(item.maxCacheTokens) || 0
+      const effectiveMaxOut = customMaxOutVal > 0 ? customMaxOutVal : Number(item.maxOutputTokens) || 0
+
       const [, savedLimitRes] = await Promise.all([
         api.postModelCuration({
           action: 'save',
@@ -830,7 +918,14 @@
           originalModelId: item.originalModelId,
           customName: item.customName || '',
           customAlias: item.customAlias || '',
-          contextWindow: Number(customContextInputs[key]) || 0,
+          contextWindow: effectiveCtx,
+          maxInputTokens: effectiveMaxIn,
+          maxCacheTokens: effectiveCacheCtx,
+          maxOutputTokens: effectiveMaxOut,
+          customContextWindow: customCtxVal,
+          customMaxInputTokens: customMaxInVal,
+          customCacheContext: customCacheCtxVal,
+          customMaxOutputTokens: customMaxOutVal,
           inputPrice: Number(item.inputPrice) || 0,
           cachePrice: Number(item.cachePrice) || 0,
           outputPrice: Number(item.outputPrice) || 0,
@@ -839,6 +934,15 @@
         api.saveLimit(limitPayload),
         api.updateSettings({ modelOffers: nextOffers }).catch(() => null),
       ])
+      item.contextWindow = effectiveCtx
+      item.maxInputTokens = effectiveMaxIn
+      item.maxCacheTokens = effectiveCacheCtx
+      item.maxOutputTokens = effectiveMaxOut
+      item.customContextWindow = customCtxVal
+      item.customMaxInputTokens = customMaxInVal
+      item.customCacheContext = customCacheCtxVal
+      item.customMaxOutputTokens = customMaxOutVal
+      item.isFree = isItemFree(item)
       if (savedLimitRes?.limit?.id && limitDrafts[key]) {
         limitDrafts[key].id = savedLimitRes.limit.id
       }
@@ -850,58 +954,6 @@
       alert('Save failed: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       savingKey = null
-    }
-  }
-
-  async function applyGlobalExhaustion() {
-    if (models.length === 0) return
-    if (globalOnExhaustion === 'fallback' && !globalFallbackTarget.trim()) {
-      showGlobalStatus('Enter a Fallback Target model or combo ID', 'err')
-      return
-    }
-    applyingGlobalExhaustion = true
-    const customMsg = globalCustomError.trim() || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
-    const fallback = globalFallbackTarget.trim()
-    try {
-      const results = await Promise.all(
-        models.map((m) => {
-          const key = `${m.providerId}::${m.originalModelId}`
-          const draft = limitDrafts[key]
-          return api.saveLimit({
-            ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
-            targetType: m.providerId === 'combo' ? 'combo' : 'model',
-            targetId: m.providerId === 'combo' ? m.originalModelId : `${m.providerId}/${m.originalModelId}`,
-            targetName: m.customName || m.displayName || m.originalModelId,
-            providerId: m.providerId,
-            totalTokenPool: Math.floor((Number(draft?.totalTokenPoolM) || 0) * 1_000_000),
-            rpmLimit: Number(draft?.rpmLimit) || 0,
-            tpmLimit: Number(draft?.tpmLimit) || 0,
-            resetWindow: draft?.resetWindow || 'lifetime',
-            onExhaustion: globalOnExhaustion,
-            fallbackTarget: fallback,
-            customErrorMessage: customMsg,
-            isActive: m.isActive,
-            ...(scope.selectedWebsiteId !== 'all' ? { userId: scope.selectedWebsiteId } : {}),
-          })
-        })
-      )
-      models.forEach((m, idx) => {
-        const key = `${m.providerId}::${m.originalModelId}`
-        const draft = limitDrafts[key]
-        if (draft) {
-          draft.onExhaustion = globalOnExhaustion
-          draft.fallbackTarget = fallback
-          draft.customErrorMessage = customMsg
-          if (results[idx]?.limit?.id) {
-            draft.id = results[idx].limit.id
-          }
-        }
-      })
-      showGlobalStatus(`Updated On Exhaustion for ${models.length} models`, 'ok')
-    } catch (err) {
-      showGlobalStatus(err instanceof Error ? err.message : 'Failed to update On Exhaustion', 'err')
-    } finally {
-      applyingGlobalExhaustion = false
     }
   }
 
@@ -949,139 +1001,6 @@
 </script>
 
 <div class="w-full space-y-4">
-  <!-- Global On Exhaustion Bar (applies to all models) -->
-  <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/80 p-3">
-    <div class="flex items-center gap-2 shrink-0 text-xs font-semibold text-zinc-200">
-      <ShieldAlert class="w-4 h-4 text-red-400 shrink-0" />
-      <span>On Exhaustion</span>
-    </div>
-
-    <div bind:this={globalExhaustionDropdownEl} class="relative shrink-0">
-      <button
-        type="button"
-        aria-haspopup="listbox"
-        aria-expanded={openGlobalDropdown === 'exhaustion'}
-        onclick={() => (openGlobalDropdown = openGlobalDropdown === 'exhaustion' ? null : 'exhaustion')}
-        class="h-9 w-full md:w-44 inline-flex items-center justify-between gap-2 rounded-lg border {openGlobalDropdown === 'exhaustion' ? 'border-purple-500 bg-zinc-800/80' : 'border-zinc-800/80 bg-zinc-900/90 hover:bg-zinc-900'} px-3 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
-      >
-        <span class="truncate">{EXHAUSTION_LABELS[globalOnExhaustion]}</span>
-        <span
-          class="material-symbols-outlined text-zinc-400 transition-transform duration-150 {openGlobalDropdown === 'exhaustion' ? 'rotate-180' : ''}"
-          style="font-size: 15px; line-height: 1;"
-        >expand_more</span>
-      </button>
-      {#if openGlobalDropdown === 'exhaustion'}
-        <div
-          role="listbox"
-          class="absolute left-0 top-full z-[90] mt-1.5 min-w-[200px] rounded-xl border border-zinc-800/80 bg-zinc-950/95 backdrop-blur-xl p-1 shadow-2xl"
-        >
-          {#each Object.entries(EXHAUSTION_LABELS) as [val, label] (val)}
-            {@const active = globalOnExhaustion === val}
-            <button
-              type="button"
-              role="option"
-              aria-selected={active}
-              onclick={() => {
-                globalOnExhaustion = val as 'error' | 'fallback'
-                openGlobalDropdown = null
-              }}
-              class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-300 font-semibold' : 'text-zinc-200 hover:bg-zinc-800'}"
-            >
-              <span>{label}</span>
-              {#if active}
-                <Check class="w-3.5 h-3.5 text-purple-400" />
-              {/if}
-            </button>
-          {/each}
-        </div>
-      {/if}
-    </div>
-
-    {#if globalOnExhaustion === 'error'}
-      <div bind:this={globalErrorStatusDropdownEl} class="relative shrink-0">
-        <button
-          type="button"
-          aria-haspopup="listbox"
-          aria-expanded={openGlobalDropdown === 'errorStatus'}
-          onclick={() => (openGlobalDropdown = openGlobalDropdown === 'errorStatus' ? null : 'errorStatus')}
-          class="h-9 w-full md:w-52 inline-flex items-center justify-between gap-2 rounded-lg border {openGlobalDropdown === 'errorStatus' ? 'border-purple-500 bg-zinc-800/80' : 'border-zinc-800/80 bg-zinc-900/90 hover:bg-zinc-900'} px-3 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
-        >
-          <span class="truncate">{ERROR_STATUS_DEFAULTS[globalErrorStatus].label}</span>
-          <span
-            class="material-symbols-outlined text-zinc-400 transition-transform duration-150 {openGlobalDropdown === 'errorStatus' ? 'rotate-180' : ''}"
-            style="font-size: 15px; line-height: 1;"
-          >expand_more</span>
-        </button>
-        {#if openGlobalDropdown === 'errorStatus'}
-          <div
-            role="listbox"
-            class="absolute left-0 top-full z-[90] mt-1.5 min-w-[230px] rounded-xl border border-zinc-800/80 bg-zinc-950/95 backdrop-blur-xl p-1 shadow-2xl"
-          >
-            {#each Object.entries(ERROR_STATUS_DEFAULTS) as [code, cfg] (code)}
-              {@const active = globalErrorStatus === code}
-              <button
-                type="button"
-                role="option"
-                aria-selected={active}
-                onclick={() => {
-                  const nextCode = code as ErrorStatusCode
-                  globalErrorStatus = nextCode
-                  globalCustomError = ERROR_STATUS_DEFAULTS[nextCode].message
-                  openGlobalDropdown = null
-                }}
-                class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-300 font-semibold' : 'text-zinc-200 hover:bg-zinc-800'}"
-              >
-                <span>{cfg.label}</span>
-                {#if active}
-                  <Check class="w-3.5 h-3.5 text-purple-400" />
-                {/if}
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <input
-        type="text"
-        bind:value={globalCustomError}
-        placeholder="Custom error / limit message..."
-        class="h-9 flex-1 min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-900/90 px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
-      />
-    {:else}
-      <input
-        type="text"
-        bind:value={globalFallbackTarget}
-        placeholder="Silent fallback target (e.g. gpt-4o-mini or combo ID)"
-        class="h-9 flex-1 min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-900/90 px-3 text-xs font-mono text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
-      />
-    {/if}
-
-    <button
-      type="button"
-      onclick={applyGlobalExhaustion}
-      disabled={applyingGlobalExhaustion || models.length === 0}
-      class="h-9 px-3.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-500 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 inline-flex items-center justify-center gap-1.5"
-    >
-      <Save class="w-3.5 h-3.5" />
-      <span>{applyingGlobalExhaustion ? 'Updating...' : 'Apply to All'}</span>
-    </button>
-  </div>
-
-  {#if globalExhaustionStatus}
-    <div
-      class="rounded-lg border px-3 py-2 text-xs font-medium flex items-center gap-2 {globalExhaustionStatus.kind === 'err'
-        ? 'border-red-500/40 bg-red-950/60 text-red-200'
-        : 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'}"
-    >
-      {#if globalExhaustionStatus.kind === 'err'}
-        <AlertCircle class="w-3.5 h-3.5 text-red-400 shrink-0" />
-      {:else}
-        <Check class="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-      {/if}
-      <span>{globalExhaustionStatus.text}</span>
-    </div>
-  {/if}
-
   <!-- CheapRouter Style Top Header -->
   <div class="w-full rounded-xl border border-zinc-800/80 bg-zinc-950/80 p-4 shadow-sm">
     <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1240,7 +1159,7 @@
           type="text"
           bind:value={searchQuery}
           placeholder="Search by combo name, original model, or wire alias..."
-          class="w-full h-8.5 pl-9 pr-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-400/30 focus:outline-none focus:ring-0 transition-all"
+          class="w-full h-8.5 pl-9 pr-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-400/25 focus:outline-none focus:ring-0 transition-all"
         />
       </div>
 
@@ -1297,47 +1216,65 @@
         {/if}
       </div>
 
-      <!-- Pagination Buttons -->
-      <div class="flex items-center gap-1">
+      <!-- Pagination Buttons + Expand/Collapse All -->
+      <div class="flex items-center gap-2">
         <button
           type="button"
-          onclick={() => (page = 1)}
-          disabled={page <= 1}
-          class="p-1.5 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-          title="First page"
+          onclick={toggleAllExpanded}
+          disabled={paginatedModels.length === 0}
+          class="p-1.5 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+          title={allExpanded ? 'Collapse all models' : 'Expand all models'}
+          aria-label={allExpanded ? 'Collapse all models' : 'Expand all models'}
+          aria-pressed={allExpanded}
         >
-          <ChevronsLeft class="w-3.5 h-3.5" />
+          {#if allExpanded}
+            <ChevronsDownUp class="w-3.5 h-3.5" />
+          {:else}
+            <ChevronsUpDown class="w-3.5 h-3.5" />
+          {/if}
         </button>
-        <button
-          type="button"
-          onclick={() => (page = Math.max(1, page - 1))}
-          disabled={page <= 1}
-          class="px-2 py-1 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs flex items-center gap-1 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-        >
-          <ChevronLeft class="w-3.5 h-3.5" />
-          <span>Prev</span>
-        </button>
-        <span class="px-2.5 py-1 rounded border border-purple-500/40 bg-purple-950/40 text-purple-400 font-bold text-xs">
-          {page}
-        </span>
-        <button
-          type="button"
-          onclick={() => (page = Math.min(totalPages, page + 1))}
-          disabled={page >= totalPages}
-          class="px-2 py-1 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs flex items-center gap-1 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-        >
-          <span>Next</span>
-          <ChevronRight class="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onclick={() => (page = totalPages)}
-          disabled={page >= totalPages}
-          class="p-1.5 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-          title="Last page"
-        >
-          <ChevronsRight class="w-3.5 h-3.5" />
-        </button>
+
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            onclick={() => (page = 1)}
+            disabled={page <= 1}
+            class="p-1.5 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+            title="First page"
+          >
+            <ChevronsLeft class="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onclick={() => (page = Math.max(1, page - 1))}
+            disabled={page <= 1}
+            class="px-2 py-1 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs flex items-center gap-1 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <ChevronLeft class="w-3.5 h-3.5" />
+            <span>Prev</span>
+          </button>
+          <span class="px-2.5 py-1 rounded border border-purple-500/40 bg-purple-950/40 text-purple-400 font-bold text-xs">
+            {page}
+          </span>
+          <button
+            type="button"
+            onclick={() => (page = Math.min(totalPages, page + 1))}
+            disabled={page >= totalPages}
+            class="px-2 py-1 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs flex items-center gap-1 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <span>Next</span>
+            <ChevronRight class="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onclick={() => (page = totalPages)}
+            disabled={page >= totalPages}
+            class="p-1.5 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+            title="Last page"
+          >
+            <ChevronsRight class="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   {/snippet}
@@ -1386,421 +1323,120 @@
         {@const key = item.providerId + '::' + item.originalModelId}
         {@const testRes = testResults[key]}
         {@const limitDraft = limitDrafts[key]}
-        <div
-          class="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-4 transition-all duration-150 hover:border-zinc-700/80 shadow-sm"
-        >
-          <!-- Top Row: Title, Provider, FREE badge, Save Button -->
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
-              <!-- Bold Title -->
-              <span class="font-bold text-sm text-zinc-100 font-mono truncate" title={item.customName || item.originalModelId}>
-                {item.customName || item.originalModelId}
-              </span>
+        {@const isExpanded = !!expandedKeys[key]}
+        {@const origCtxVal = origContextWindows[key] || item.contextWindow || 0}
+        <div class="rounded-[14px] border border-[#2e2445] bg-[#171124] transition-all duration-150 hover:border-[#3d305c] shadow-sm">
+          <!-- Top Card Header -->
+          <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+          <div
+            onclick={(e) => handleTileHeaderClick(e, key)}
+            class="px-5 py-4 flex items-center justify-between gap-3 flex-wrap cursor-pointer"
+          >
+            <div class="flex items-center gap-3 min-w-0 flex-wrap">
+              <button
+                type="button"
+                onclick={() => toggleExpanded(key)}
+                class="inline-flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                title={isExpanded ? 'Collapse details' : 'Expand details'}
+              >
+                <span class="flex items-center justify-center w-6 h-6 text-[#9b6bff] shrink-0">
+                  <Cpu class="w-5 h-5" />
+                </span>
+                <span class="font-semibold text-[16px] text-white font-mono truncate group-hover:text-purple-200 transition-colors" title={item.customName || item.originalModelId}>
+                  {item.customName || item.originalModelId}
+                </span>
+              </button>
 
-              <span class="h-3.5 w-px bg-zinc-700/80 shrink-0"></span>
-
-              <!-- Provider Name (plain text) -->
-              <span class="text-xs font-medium text-zinc-400">
+              <!-- Provider Pill -->
+              <span class="rounded-full border border-[#32274c] bg-[#241b38] px-2.5 py-0.5 text-[11px] font-medium text-[#a397bf]">
                 {item.providerName || item.providerId}
               </span>
 
-              <span class="h-3.5 w-px bg-zinc-700/80 shrink-0"></span>
+              <!-- Compact Context Window Pill -->
+              <span class="rounded-full border border-[#32274c] bg-[#241b38] px-2.5 py-0.5 text-[11px] font-mono text-[#a397bf]" title="Original Context Window">
+                {origCtxVal > 0 ? origCtxVal.toLocaleString() : 'not found'}
+              </span>
 
-              <!-- Clickable FREE / PAID Toggle (plain text, no badge) -->
+              {#if item.priceLabel}
+                <span class="rounded-full border border-[#5b3b96] bg-[#281b42] px-2.5 py-0.5 text-[11px] font-mono text-[#b794f6]" title="Upstream Price Label">
+                  {item.priceLabel}
+                </span>
+              {/if}
+
+              {#if offerMessages[key]?.trim()}
+                <div
+                  class="flex items-center gap-1.5 text-[11px] text-zinc-400"
+                  title={`offer msg: ${offerMessages[key]}`}
+                >
+                  <span class="shrink-0">offer msg:</span>
+                  <div class="offer-marquee max-w-[14rem] overflow-hidden whitespace-nowrap">
+                    <span class="offer-marquee-track inline-block">
+                      {offerMessages[key].trim().split(/\s+/).slice(0, 15).join(' ')}
+                    </span>
+                  </div>
+                </div>
+              {/if}
+            </div>
+
+            <!-- Right: Active/FREE Toggle, Test, Save, Chevron -->
+            <div class="flex items-center gap-3 shrink-0">
               <button
                 type="button"
                 onclick={() => toggleFreePaid(item)}
                 disabled={savingKey === key}
                 title={isItemFree(item) ? 'Free — click to switch to Paid' : 'Paid — click to switch to Free'}
-                class="inline-flex items-center gap-1 text-[11px] font-semibold font-mono cursor-pointer transition-colors disabled:opacity-50 {isItemFree(item)
-                  ? 'text-emerald-400 hover:text-emerald-300'
-                  : 'text-amber-400 hover:text-amber-300'}"
+                class="inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer transition-colors disabled:opacity-50"
               >
-                {#if isItemFree(item)}
-                  <Check class="w-3 h-3 text-emerald-400" />
-                  <span>FREE</span>
-                {:else}
-                  <span>PAID</span>
-                {/if}
+                <span class="relative inline-flex h-5 w-[38px] items-center rounded-full transition-colors {isItemFree(item) ? 'bg-[#10b981]' : 'bg-zinc-700'}">
+                  <span class="inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform {isItemFree(item) ? 'translate-x-[21px]' : 'translate-x-[3px]'}"></span>
+                </span>
+                <span class="{isItemFree(item) ? 'text-[#c8c1d8]' : 'text-amber-300'} text-xs">
+                  {isItemFree(item) ? 'FREE' : 'PAID'}
+                </span>
               </button>
 
-              {#if offerMessages[key]?.trim()}
-                <span class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  {offerMessages[key]}
-                </span>
-              {/if}
-            </div>
-
-            <!-- Right: Actions (Test, Save) -->
-            <div class="flex items-center gap-2 shrink-0">
               <!-- Live Test Button -->
               <button
                 type="button"
                 onclick={() => runLiveTest(item)}
                 disabled={testingKey === key}
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-zinc-700/70 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition-colors cursor-pointer disabled:opacity-50"
+                class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium rounded-lg border border-[#32274c] bg-[#1f1730] hover:bg-[#281e3d] text-[#d6d0e3] transition-colors cursor-pointer disabled:opacity-50"
                 title="Send a 1-token live ping test"
               >
-                <Play class="w-3 h-3 {testingKey === key ? 'animate-pulse text-amber-400' : 'text-emerald-400'}" />
+                <Play class="w-3 h-3 {testingKey === key ? 'animate-pulse text-amber-400' : 'text-[#d6d0e3]'}" />
                 <span>{testingKey === key ? 'Testing...' : 'Test'}</span>
               </button>
 
-              <!-- Save Button (Theme Purple) -->
+              <!-- Save Button (Solid Purple) -->
               <button
                 type="button"
                 onclick={() => saveModel(item)}
                 disabled={savingKey === key}
-                class="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg border border-purple-500/40 bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 transition-all cursor-pointer disabled:opacity-50"
+                class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium rounded-lg border border-[#8b5cf6] bg-[#8b5cf6] hover:bg-[#7c3aed] text-white transition-all cursor-pointer disabled:opacity-50"
               >
                 {#if saveSuccessKey === key}
-                  <Check class="w-3.5 h-3.5 text-emerald-400" />
-                  <span class="text-emerald-300">Saved</span>
+                  <Check class="w-3.5 h-3.5 text-emerald-200" />
+                  <span>Saved</span>
                 {:else}
-                  <Save class="w-3.5 h-3.5 text-purple-300 {savingKey === key ? 'animate-spin' : ''}" />
+                  <Save class="w-3.5 h-3.5 {savingKey === key ? 'animate-spin' : ''}" />
                   <span>{savingKey === key ? 'Saving...' : 'Save'}</span>
                 {/if}
+              </button>
+
+              <button
+                type="button"
+                onclick={() => toggleExpanded(key)}
+                aria-label={isExpanded ? 'Collapse section' : 'Expand section'}
+                class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-[#a397bf] hover:text-white hover:bg-[#241b38] transition-colors cursor-pointer"
+              >
+                <ChevronDown class="w-4 h-4 transition-transform duration-150 {isExpanded ? 'rotate-180 text-[#b794f6]' : ''}" />
               </button>
             </div>
           </div>
 
-          <!-- 6-Column Grid Layout (Exact CheapRouter Architecture) -->
-          <div class="w-full grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mt-3 pt-3 border-t border-zinc-800/50">
-            <!-- Column 1: Model Name -->
-            <div>
-              <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1.5">
-                <GitFork class="w-3.5 h-3.5 text-zinc-400" />
-                <span>Model Name</span>
-              </div>
-              <div class="space-y-1.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
-                    <span>•</span><span>ORIGINAL</span>
-                  </div>
-                  <div class="text-xs font-mono text-zinc-400 truncate py-1" title={item.originalModelId}>
-                    {item.originalModelId}
-                  </div>
-                </div>
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-purple-400/80 tracking-wider mb-0.5">
-                    <span>•</span><span>CUSTOM</span>
-                  </div>
-                  <input
-                    type="text"
-                    bind:value={item.customName}
-                    placeholder={item.originalModelId}
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <!-- Column 2: Model ID -->
-            <div>
-              <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1.5">
-                <Layers class="w-3.5 h-3.5 text-zinc-400" />
-                <span>Model ID</span>
-              </div>
-              <div class="space-y-1.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
-                    <span>•</span><span>ORIGINAL</span>
-                  </div>
-                  <div class="text-xs font-mono text-zinc-400 truncate py-1" title={item.providerId + '/' + item.originalModelId}>
-                    {item.providerId}/{item.originalModelId}
-                  </div>
-                </div>
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-purple-400/80 tracking-wider mb-0.5">
-                    <span>•</span><span>CUSTOM</span>
-                  </div>
-                  <input
-                    type="text"
-                    bind:value={item.customAlias}
-                    placeholder={item.originalModelId}
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <!-- Column 3: Context Window -->
-            <div>
-              <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1.5">
-                <Cpu class="w-3.5 h-3.5 text-zinc-400" />
-                <span>Context Window</span>
-              </div>
-              <div class="space-y-1.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
-                    <span>•</span><span>ORIGINAL</span>
-                  </div>
-                  {#if (origContextWindows[key] || item.contextWindow || 0) > 0}
-                    <div
-                      class="text-xs font-mono text-zinc-400 truncate py-1"
-                      title={`Inherited / ${(origContextWindows[key] || item.contextWindow || 0).toLocaleString()}`}
-                    >
-                      Inherited / {(origContextWindows[key] || item.contextWindow || 0).toLocaleString()}
-                    </div>
-                  {:else}
-                    <div class="text-xs font-mono text-zinc-500 italic truncate py-1" title="not found">
-                      not found
-                    </div>
-                  {/if}
-                </div>
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-purple-400/80 tracking-wider mb-0.5">
-                    <span>•</span><span>CUSTOM</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    bind:value={customContextInputs[key]}
-                    placeholder="Inherit (empty)"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <!-- Column 4: Input ($/1M) -->
-            <div>
-              <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1.5">
-                <ArrowDown class="w-3.5 h-3.5 text-zinc-400" />
-                <span>Input ($/1M)</span>
-              </div>
-              <div class="space-y-1.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
-                    <span>•</span><span>ORIGINAL</span>
-                  </div>
-                  <div class="text-xs font-mono text-zinc-400 truncate py-1">
-                    ${(Number(item.origInputPrice) || 0).toFixed(2)}
-                  </div>
-                </div>
-                <div>
-                  <div class="flex items-center justify-between text-[9px] font-mono font-medium mb-0.5">
-                    <div class="flex items-center gap-1 text-purple-400/80 tracking-wider">
-                      <span>•</span><span>CUSTOM</span>
-                    </div>
-                    <span class="text-emerald-400/80 font-semibold">$0 FREE</span>
-                  </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    bind:value={item.inputPrice}
-                    placeholder="0"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <!-- Column 5: Cache ($/1M) -->
-            <div>
-              <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1.5">
-                <RotateCw class="w-3.5 h-3.5 text-zinc-400" />
-                <span>Cache ($/1M)</span>
-              </div>
-              <div class="space-y-1.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
-                    <span>•</span><span>ORIGINAL</span>
-                  </div>
-                  <div class="text-xs font-mono text-zinc-400 truncate py-1">
-                    ${(Number(item.origCachePrice) || 0).toFixed(2)}
-                  </div>
-                </div>
-                <div>
-                  <div class="flex items-center justify-between text-[9px] font-mono font-medium mb-0.5">
-                    <div class="flex items-center gap-1 text-purple-400/80 tracking-wider">
-                      <span>•</span><span>CUSTOM</span>
-                    </div>
-                    <span class="text-emerald-400/80 font-semibold">$0 FREE</span>
-                  </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    bind:value={item.cachePrice}
-                    placeholder="0"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <!-- Column 6: Output ($/1M) -->
-            <div>
-              <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1.5">
-                <ArrowUp class="w-3.5 h-3.5 text-zinc-400" />
-                <span>Output ($/1M)</span>
-              </div>
-              <div class="space-y-1.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-500 tracking-wider mb-0.5">
-                    <span>•</span><span>ORIGINAL</span>
-                  </div>
-                  <div class="text-xs font-mono text-zinc-400 truncate py-1">
-                    ${(Number(item.origOutputPrice) || 0).toFixed(2)}
-                  </div>
-                </div>
-                <div>
-                  <div class="flex items-center justify-between text-[9px] font-mono font-medium mb-0.5">
-                    <div class="flex items-center gap-1 text-purple-400/80 tracking-wider">
-                      <span>•</span><span>CUSTOM</span>
-                    </div>
-                    <span class="text-emerald-400/80 font-semibold">$0 FREE</span>
-                  </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    bind:value={item.outputPrice}
-                    placeholder="0"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Compact Limit Policy Section -->
-          {#if limitDraft}
-            {@const poolTokens = Math.floor((Number(limitDraft.totalTokenPoolM) || 0) * 1_000_000)}
-            {@const usagePct = poolTokens > 0 ? Math.min(100, Math.round((limitDraft.consumedTokens / poolTokens) * 100)) : 0}
-            <div class="mt-3 pt-3 border-t border-zinc-800/50 space-y-2">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
-                  <Wallet class="w-3.5 h-3.5 text-purple-400" />
-                  <span>Limit Policy</span>
-                </div>
-                <div class="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
-                  <span class="inline-flex items-center gap-1">
-                    <TrendingUp class="w-3 h-3 text-amber-400" />
-                    Consumed: <strong class="text-zinc-200">{formatTokens(limitDraft.consumedTokens)}</strong>
-                  </span>
-                  {#if poolTokens > 0}
-                    <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-semibold {usagePct >= 90 ? 'text-red-400' : usagePct >= 75 ? 'text-amber-400' : 'text-emerald-400'}">
-                      {usagePct}%
-                    </span>
-                  {/if}
-                </div>
-              </div>
-
-              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
-                    <Wallet class="w-3 h-3 text-purple-400" />
-                    <span>TOKEN POOL (M)</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    bind:value={limitDraft.totalTokenPoolM}
-                    placeholder="0 = Unlimited"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
-                    <Zap class="w-3 h-3 text-purple-400" />
-                    <span>RPM LIMIT</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    bind:value={limitDraft.rpmLimit}
-                    placeholder="0 = Unlimited"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
-                    <Zap class="w-3 h-3 text-amber-400" />
-                    <span>TPM LIMIT</span>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    bind:value={limitDraft.tpmLimit}
-                    placeholder="0 = Unlimited"
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                  />
-                </div>
-
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
-                    <Clock class="w-3 h-3 text-blue-400" />
-                    <span>RESET WINDOW</span>
-                  </div>
-                  <CustomSelect
-                    bind:value={limitDraft.resetWindow}
-                    ariaLabel="Reset window"
-                    options={Object.entries(RESET_LABELS).map(([val, label]) => ({ value: val, label }))}
-                  />
-                </div>
-
-                <div>
-                  <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
-                    <ShieldAlert class="w-3 h-3 text-red-400" />
-                    <span>ON EXHAUSTION</span>
-                  </div>
-                  <CustomSelect
-                    bind:value={limitDraft.onExhaustion}
-                    ariaLabel="On exhaustion"
-                    options={Object.entries(EXHAUSTION_LABELS).map(([val, label]) => ({ value: val, label }))}
-                  />
-                </div>
-
-                <div>
-                  {#if limitDraft.onExhaustion === 'fallback'}
-                    <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-purple-400 tracking-wider mb-1">
-                      <span>FALLBACK TARGET</span>
-                    </div>
-                    <input
-                      type="text"
-                      bind:value={limitDraft.fallbackTarget}
-                      placeholder="e.g. gpt-4o-mini or combo"
-                      class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                    />
-                  {:else}
-                    <div class="flex items-center gap-1 text-[9px] font-mono font-medium text-zinc-400 tracking-wider mb-1">
-                      <span>ERROR MESSAGE</span>
-                    </div>
-                    <input
-                      type="text"
-                      bind:value={limitDraft.customErrorMessage}
-                      placeholder="Custom error message..."
-                      class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-                    />
-                  {/if}
-                </div>
-              </div>
-            </div>
-          {/if}
-
-          <!-- Offer / Promotional Message -->
-          <div class="mt-3 pt-3 border-t border-zinc-800/50 flex flex-col sm:flex-row sm:items-center gap-2">
-            <label
-              for={`offer-${key}`}
-              class="shrink-0 text-[10px] font-mono font-semibold uppercase tracking-wider text-amber-400/90"
-            >
-              Offer Message
-            </label>
-            <input
-              id={`offer-${key}`}
-              type="text"
-              bind:value={offerMessages[key]}
-              placeholder="Promotional or offer message (e.g. 50% OFF, Free this week...)"
-              class="flex-1 bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2.5 py-1 text-xs font-mono text-zinc-200 placeholder:text-zinc-600"
-            />
-          </div>
-
-          <!-- Live Test Result Banner -->
-          {#if testRes}
+          {#if !isExpanded && testRes}
             <div
-              class="mt-3 pt-2.5 border-t border-zinc-800/50 flex items-center justify-between text-xs font-mono {testRes.ok
+              class="mx-5 mb-3 pt-2 border-t border-[#271f3b] flex items-center justify-between text-xs font-mono {testRes.ok
                 ? 'text-emerald-400'
                 : 'text-red-400'}"
             >
@@ -1813,9 +1449,346 @@
               {/if}
             </div>
           {/if}
+
+          {#if isExpanded}
+            <div class="border-t border-[#271f3b] px-5 py-5">
+              <!-- Middle Curved Split Box -->
+              <div class="flex flex-col lg:flex-row items-stretch relative">
+                <!-- Left Panel: Model Identity & Context Windows -->
+                <div class="flex-1 min-w-0 p-5 sm:p-6 bg-black/40 border border-[#2b2240] rounded-[12px] lg:rounded-r-none lg:border-r-0">
+                  <div class="flex items-center gap-2 text-[15px] font-semibold text-white mb-4">
+                    <span>Model Identity &amp; Context Windows</span>
+                    <span class="text-[11px] text-[#7d7296] border border-[#32274c] rounded-full w-4 h-4 inline-flex items-center justify-center" title="Original values come from upstream /models; enter Custom values to override.">i</span>
+                  </div>
+
+                  <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center mb-3.5 text-[11px] uppercase tracking-[0.6px] text-[#7d7296]">
+                    <div></div>
+                    <div>Original</div>
+                    <div>Custom</div>
+                  </div>
+
+                  <div class="space-y-3">
+                    <!-- Model Name -->
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                      <div class="text-[12.5px] text-[#9e94b5]">Model Name</div>
+                      <div class="text-[12px] text-[#887da1] font-mono truncate" title={item.originalModelId}>{item.originalModelId}</div>
+                      <input
+                        type="text"
+                        bind:value={item.customName}
+                        placeholder={item.originalModelId}
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                      />
+                    </div>
+
+                    <!-- Model ID -->
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                      <div class="text-[12.5px] text-[#9e94b5]">Model ID</div>
+                      <div class="text-[12px] text-[#887da1] font-mono truncate" title={item.providerId + '/' + item.originalModelId}>{item.providerId}/{item.originalModelId}</div>
+                      <input
+                        type="text"
+                        bind:value={item.customAlias}
+                        placeholder={item.originalModelId}
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                      />
+                    </div>
+
+                    <!-- Context Window -->
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                      <div class="text-[12.5px] text-[#9e94b5]">Context Window</div>
+                      <div class="text-[12px] font-mono truncate {origCtxVal > 0 ? 'text-[#887da1]' : 'text-[#6a5f82] italic'}">
+                        {origCtxVal > 0 ? origCtxVal.toLocaleString() : 'not found'}
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        bind:value={customContextInputs[key]}
+                        placeholder={origCtxVal > 0 ? origCtxVal.toLocaleString() : 'Inherit (empty)'}
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                      />
+                    </div>
+
+                    <!-- Input Context -->
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                      <div class="text-[12.5px] text-[#9e94b5]">Input Context</div>
+                      <div class="text-[12px] font-mono truncate {(item.maxInputTokens || 0) > 0 ? 'text-[#887da1]' : 'text-[#6a5f82] italic'}">
+                        {(item.maxInputTokens || 0) > 0 ? Number(item.maxInputTokens).toLocaleString() : 'not found'}
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        bind:value={customMaxInputInputs[key]}
+                        placeholder={(item.maxInputTokens || 0) > 0 ? Number(item.maxInputTokens).toLocaleString() : 'Inherit (empty)'}
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                      />
+                    </div>
+
+                    <!-- Cache Context -->
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                      <div class="text-[12.5px] text-[#9e94b5]">Cache Context</div>
+                      <div class="text-[12px] font-mono truncate {origCtxVal > 0 ? 'text-[#887da1]' : 'text-[#6a5f82] italic'}">
+                        {origCtxVal > 0 ? origCtxVal.toLocaleString() : 'not found'}
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        bind:value={customCacheContextInputs[key]}
+                        placeholder={origCtxVal > 0 ? origCtxVal.toLocaleString() : 'Inherit (empty)'}
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                      />
+                    </div>
+
+                    <!-- Output Context -->
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                      <div class="text-[12.5px] text-[#9e94b5]">Output Context</div>
+                      <div class="text-[12px] font-mono truncate {(item.maxOutputTokens || 0) > 0 ? 'text-[#887da1]' : 'text-[#6a5f82] italic'}">
+                        {(item.maxOutputTokens || 0) > 0 ? Number(item.maxOutputTokens).toLocaleString() : 'not found'}
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        bind:value={customMaxOutputInputs[key]}
+                        placeholder={(item.maxOutputTokens || 0) > 0 ? Number(item.maxOutputTokens).toLocaleString() : 'Inherit (empty)'}
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Center S-Curve Divider (SVG) -->
+                <div class="hidden lg:block w-[54px] shrink-0 relative" aria-hidden="true">
+                  <svg viewBox="0 0 60 320" preserveAspectRatio="none" class="w-full h-full block">
+                    <!-- Left panel extension up to left S-curve -->
+                    <path
+                      d="M 0 0 L 4 0 Q 26 2, 26 28 L 26 118 Q 26 142, 12 158 Q 0 172, 0 198 L 0 292 Q 0 318, 22 320 L 0 320 Z"
+                      fill="rgba(0, 0, 0, 0.4)"
+                    />
+                    <line x1="0" y1="0.5" x2="4" y2="0.5" stroke="#2b2240" stroke-width="1" vector-effect="non-scaling-stroke" />
+                    <line x1="0" y1="319.5" x2="22" y2="319.5" stroke="#2b2240" stroke-width="1" vector-effect="non-scaling-stroke" />
+                    <path
+                      d="M 4 0 Q 26 2, 26 28 L 26 118 Q 26 142, 12 158 Q 0 172, 0 198 L 0 292 Q 0 318, 22 320"
+                      fill="none"
+                      stroke="#2b2240"
+                      stroke-width="1.25"
+                      vector-effect="non-scaling-stroke"
+                    />
+                    <!-- Right panel extension from right S-curve -->
+                    <path
+                      d="M 60 0 L 56 0 Q 34 2, 34 28 L 34 118 Q 34 142, 20 158 Q 8 172, 8 198 L 8 292 Q 8 318, 30 320 L 60 320 Z"
+                      fill="rgba(0, 0, 0, 0.4)"
+                    />
+                    <line x1="56" y1="0.5" x2="60" y2="0.5" stroke="#2b2240" stroke-width="1" vector-effect="non-scaling-stroke" />
+                    <line x1="30" y1="319.5" x2="60" y2="319.5" stroke="#2b2240" stroke-width="1" vector-effect="non-scaling-stroke" />
+                    <path
+                      d="M 56 0 Q 34 2, 34 28 L 34 118 Q 34 142, 20 158 Q 8 172, 8 198 L 8 292 Q 8 318, 30 320"
+                      fill="none"
+                      stroke="#2b2240"
+                      stroke-width="1.25"
+                      vector-effect="non-scaling-stroke"
+                    />
+                  </svg>
+                </div>
+
+                <!-- Right Panel: Pricing ($/1M) & Limit Policy -->
+                <div class="flex-1 min-w-0 p-5 sm:p-6 mt-3 lg:mt-0 bg-black/40 border border-[#2b2240] rounded-[12px] lg:rounded-l-none lg:border-l-0 flex flex-col justify-between gap-5">
+                  <div>
+                    <div class="flex items-center justify-between text-[15px] font-semibold text-white mb-4">
+                      <span>Pricing ($/1M)</span>
+                      {#if isItemFree(item)}
+                        <span class="text-[10px] font-mono text-[#10b981]">$0 = FREE</span>
+                      {:else}
+                        <span class="text-[10px] font-mono text-amber-300">PAID</span>
+                      {/if}
+                    </div>
+
+                    <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center mb-3.5 text-[11px] uppercase tracking-[0.6px] text-[#7d7296]">
+                      <div></div>
+                      <div>Original</div>
+                      <div>Custom</div>
+                    </div>
+
+                    <div class="space-y-3">
+                      <!-- Input $/1M -->
+                      <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                        <div class="text-[12.5px] text-[#9e94b5]">Input $/1M</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.origInputPrice) || 0).toFixed(2)}</div>
+                        <input
+                          type="number"
+                          step="0.01"
+                          bind:value={item.inputPrice}
+                          placeholder="0.00"
+                          class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                        />
+                      </div>
+
+                      <!-- Cache $/1M -->
+                      <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                        <div class="text-[12.5px] text-[#9e94b5]">Cache $/1M</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.origCachePrice) || 0).toFixed(2)}</div>
+                        <input
+                          type="number"
+                          step="0.01"
+                          bind:value={item.cachePrice}
+                          placeholder="0.00"
+                          class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                        />
+                      </div>
+
+                      <!-- Output $/1M -->
+                      <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
+                        <div class="text-[12.5px] text-[#9e94b5]">Output $/1M</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.origOutputPrice) || 0).toFixed(2)}</div>
+                        <input
+                          type="number"
+                          step="0.01"
+                          bind:value={item.outputPrice}
+                          placeholder="0.00"
+                          class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Limit Policy (POOL / RPM / TPM inside Right Panel) -->
+                  {#if limitDraft}
+                    {@const poolTokens = Math.floor((Number(limitDraft.totalTokenPoolM) || 0) * 1_000_000)}
+                    {@const usagePct = poolTokens > 0 ? Math.min(100, Math.round((limitDraft.consumedTokens / poolTokens) * 100)) : 0}
+                    <div class="pt-3 border-t border-[#2b2240]">
+                      <div class="grid grid-cols-[1fr_1fr_auto] gap-3 items-start">
+                        <div class="min-w-0">
+                          <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">POOL BALANCE (M)</div>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.1"
+                            bind:value={limitDraft.totalTokenPoolM}
+                            placeholder="0 (unlimited)"
+                            title="0 for unlimited"
+                            class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2 py-1 text-xs font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
+                          />
+                        </div>
+                        <div class="min-w-0">
+                          <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">RPM</div>
+                          <input
+                            type="number"
+                            min="0"
+                            bind:value={limitDraft.rpmLimit}
+                            placeholder="0 (unlimited)"
+                            title="0 for unlimited"
+                            class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2 py-1 text-xs font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
+                          />
+                        </div>
+                        <div class="shrink-0 pl-1 text-right">
+                          <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">CONSUMED</div>
+                          <div class="border border-transparent py-1 text-xs font-mono text-[#ece9f2] flex items-center justify-end gap-1.5">
+                            <span>{formatTokens(limitDraft.consumedTokens)}</span>
+                            {#if poolTokens > 0}
+                              <span class="text-[10px] font-semibold {usagePct >= 90 ? 'text-red-400' : usagePct >= 75 ? 'text-amber-400' : 'text-[#10b981]'}">
+                                ({usagePct}%)
+                              </span>
+                            {/if}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+
+              <!-- Reset, On Exhaustion, Error Msg & Offer (Bottom outside split-container) -->
+              {#if limitDraft}
+                <div class="mt-4 pt-3.5 border-t border-[#271f3b] grid grid-cols-1 sm:grid-cols-[auto_auto_minmax(0,1fr)] gap-2.5">
+                  <div>
+                    <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">RESET</div>
+                    <CustomSelect
+                      bind:value={limitDraft.resetWindow}
+                      ariaLabel="Reset window"
+                      class="w-full sm:w-auto"
+                      options={Object.entries(RESET_LABELS).map(([val, label]) => ({ value: val, label }))}
+                    />
+                  </div>
+                  <div>
+                    <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">ON EXHAUSTION</div>
+                    <CustomSelect
+                      bind:value={limitDraft.onExhaustion}
+                      ariaLabel="On exhaustion"
+                      class="w-full sm:w-auto"
+                      options={Object.entries(EXHAUSTION_LABELS).map(([val, label]) => ({ value: val, label }))}
+                    />
+                  </div>
+                  <div class="min-w-0">
+                    {#if limitDraft.onExhaustion === 'fallback'}
+                      <div class="text-[9px] font-mono text-[#b794f6] tracking-wider mb-1">FALLBACK</div>
+                      <input
+                        type="text"
+                        bind:value={limitDraft.fallbackTarget}
+                        placeholder="model or combo"
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-1.5 text-xs font-mono text-[#ece9f2] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
+                      />
+                    {:else}
+                      <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">ERROR MSG</div>
+                      <input
+                        type="text"
+                        bind:value={limitDraft.customErrorMessage}
+                        placeholder="Custom error..."
+                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-1.5 text-xs font-mono text-[#ece9f2] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
+                      />
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+
+              <!-- Offer Message (Bottom outside split-container) -->
+              <div class="mt-3 pt-3 border-t border-[#271f3b] flex items-center gap-2.5">
+                <label for={`offer-${key}`} class="shrink-0 text-[10px] font-mono font-semibold uppercase tracking-wider text-amber-400/90">
+                  Offer Message
+                </label>
+                <input
+                  id={`offer-${key}`}
+                  type="text"
+                  bind:value={offerMessages[key]}
+                  placeholder="e.g. 50% OFF, Free this week..."
+                  class="flex-1 rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-1.5 text-xs font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
+                />
+              </div>
+
+              {#if testRes}
+                <div
+                  class="mt-3 pt-2.5 border-t border-[#271f3b] flex items-center justify-between text-xs font-mono {testRes.ok
+                    ? 'text-emerald-400'
+                    : 'text-red-400'}"
+                >
+                  <div class="flex items-center gap-2 truncate">
+                    <span class="material-symbols-outlined text-sm">{testRes.ok ? 'check_circle' : 'error'}</span>
+                    <span class="truncate">{testRes.ok ? testRes.response : testRes.error}</span>
+                  </div>
+                  {#if testRes.latencyMs}
+                    <span class="text-zinc-500 shrink-0 ml-2">{testRes.latencyMs}ms</span>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
       {/each}
     </div>
     {@render paginationBar()}
   {/if}
 </div>
+
+<style>
+  .offer-marquee-track {
+    padding-left: 100%;
+    animation: offer-marquee-scroll 10s linear infinite;
+  }
+  .offer-marquee:hover .offer-marquee-track {
+    animation-play-state: paused;
+  }
+  @keyframes offer-marquee-scroll {
+    0% {
+      transform: translateX(0%);
+    }
+    100% {
+      transform: translateX(-100%);
+    }
+  }
+</style>

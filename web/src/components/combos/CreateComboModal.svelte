@@ -17,6 +17,7 @@
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
+  import Toggle from '../../lib/ui/Toggle.svelte'
   import {
     COMBO_SORT_OPTIONS,
     COMBO_STRATEGIES,
@@ -61,7 +62,8 @@
       graceMs: number | undefined,
       customPrompt: string,
       strategy: string,
-      limits: { contextWindow: number; maxInputTokens: number; maxOutputTokens: number }
+      limits?: { contextWindow: number; maxInputTokens: number; maxOutputTokens: number },
+      isActive?: boolean
     ) => Promise<void> | void
     onOpenModelPicker: () => void
     onUpdateModels: (models: string[]) => void
@@ -90,6 +92,7 @@
   const scope = getWebsiteScope()
   let modalName = $state(editingCombo?.name || '')
   let modalNameError = $state('')
+  let isActive = $state(editingCombo ? editingCombo.isActive !== false : true)
   // Seeded once per open: the modal is remounted by the {#key} in CombosView.
   let comboStrategy = $state(strategy)
 
@@ -398,7 +401,7 @@
   function handleSave() {
     if (!validateModalName(modalName)) return
     if (timeoutMs === null || graceMs === null) return
-    onSave(modalName.trim(), models, rules, timeoutMs, graceMs, customPrompt.trim(), comboStrategy)
+    onSave(modalName.trim(), models, rules, timeoutMs, graceMs, customPrompt.trim(), comboStrategy, undefined, isActive)
   }
 
   function moveModel(idx: number, delta: number) {
@@ -456,6 +459,19 @@
       <p class="text-[10px] text-text-muted mt-0.5">
         Only letters, numbers, -, _ and . allowed
       </p>
+    </div>
+
+    <!-- Enable / Disable switch -->
+    <div class="flex items-center gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2.5">
+      <Toggle
+        checked={isActive}
+        label="Enable combo"
+        onChange={(val) => (isActive = val)}
+      />
+      <div>
+        <div class="text-sm font-medium text-text-main">Enabled</div>
+        <p class="text-[11px] text-text-muted">Allow requests to route through this combo</p>
+      </div>
     </div>
 
     <!-- Routing strategy — cheaprouter-parity segmented control -->

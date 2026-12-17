@@ -3,7 +3,6 @@ import { mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const PORT = Number(process.env.SQLITE_PORT || 20131)
-const UPSTREAM_URL = process.env.UPSTREAM_URL || 'http://localhost:20130'
 const DB_DIR = path.resolve(process.cwd(), 'data')
 const DB_PATH = path.join(DB_DIR, 'finalrouter.db')
 
@@ -206,40 +205,11 @@ function getAllSettings(): Record<string, unknown> {
   return out
 }
 
-async function ensureSeeded(collection: string, upstreamPath: string, extractKey?: string): Promise<Array<Record<string, unknown>>> {
+async function ensureSeeded(collection: string, _upstreamPath?: string, _extractKey?: string): Promise<Array<Record<string, unknown>>> {
   const existing = db
     .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
     .all(collection) as Array<{ data: string }>
-  if (existing.length > 0) {
-    return existing.map((r) => JSON.parse(r.data) as Record<string, unknown>)
-  }
-
-  try {
-    const res = await fetch(`${UPSTREAM_URL}${upstreamPath}`)
-    if (res.ok) {
-      const payload = (await res.json()) as unknown
-      const items = Array.isArray(payload)
-        ? payload
-        : extractKey && payload && typeof payload === 'object'
-          ? (payload as Record<string, unknown>)[extractKey]
-          : []
-      if (Array.isArray(items) && items.length > 0) {
-        const insert = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
-        const now = new Date().toISOString()
-        items.forEach((item, idx) => {
-          if (item && typeof item === 'object') {
-            const obj = item as Record<string, unknown>
-            const id = String(obj.id || `${collection}-${idx + 1}`)
-            insert.run(collection, id, JSON.stringify({ ...obj, id }), idx, now)
-          }
-        })
-        return items as Array<Record<string, unknown>>
-      }
-    }
-  } catch {
-    // Upstream optional; empty collection is fine
-  }
-  return []
+  return existing.map((r) => JSON.parse(r.data) as Record<string, unknown>)
 }
 
 async function handleCollection(
@@ -313,29 +283,6 @@ async function handleCollection(
   return null
 }
 
-async function proxyUpstream(req: Request, url: URL): Promise<Response> {
-  try {
-    const target = `${UPSTREAM_URL}${url.pathname}${url.search}`
-    const headers = new Headers(req.headers)
-    headers.delete('host')
-    const init: RequestInit = {
-      method: req.method,
-      headers,
-    }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      init.body = await req.arrayBuffer()
-    }
-    const res = await fetch(target, init)
-    return new Response(res.body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: res.headers,
-    })
-  } catch {
-    return json({ error: 'Upstream server unavailable' }, 502)
-  }
-}
-
 Bun.serve({
   port: PORT,
   async fetch(req) {
@@ -385,7 +332,7 @@ Bun.serve({
           providerNodes: counts['provider-nodes'] || 0,
           combos: counts.combos || 0,
           limits: counts.limits || 0,
-          pipeModels: counts['custom-models'] || 0,
+          pipeModels: (counts['custom-models'] || 0) + (counts['curation-models'] || 0),
           users: counts.users || 0,
           apiKeys: counts.apiKeys || 0,
           plans: counts.plans || 0,
@@ -594,7 +541,9 @@ Bun.serve({
           providers: ['connections', 'provider-nodes'],
           combos: ['combos'],
           limits: ['limits'],
-          pipeModels: ['custom-models'],
+          pipeModels: ['custom-models', 'curation-models'],
+          guardrails: ['guardrail-policies'],
+          jailbreak: ['jailbreak-presets'],
           plans: ['plans'],
           proxyPools: ['proxy-pools'],
         }
@@ -849,19 +798,14 @@ Bun.serve({
       }
     }
 
-    // Settings (including apiKeyExpiries)
+    // Settings (SQLite only)
     if (pathname === '/api/settings') {
       if (method === 'GET') {
-        const upstreamRes = await proxyUpstream(req, url)
-        let base: Record<string, unknown> = {}
-        if (upstreamRes.ok) {
-          try {
-            base = (await upstreamRes.json()) as Record<string, unknown>
-          } catch {
-            base = {}
-          }
-        }
-        return json({ ...base, ...getAllSettings() })
+        return json({
+          customProvidersAllowed: true,
+          requireLogin: false,
+          ...getAllSettings(),
+        })
       }
       if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
         const body = await readBody(req)
@@ -910,6 +854,628 @@ Bun.serve({
       }
     }
 
+    // Live /models probing for provider-nodes & connections using SQLite credentials
+    if (pathname === '/api/provider-nodes/discover-models' && method === 'POST') {
+      const body = await readBody(req)
+      let baseUrl = String(body.baseUrl || '').trim()
+      let apiKey = String(body.apiKey || '').trim()
+      const providerId = String(body.providerId || '').trim()
+      const nodes = getCollection('provider-nodes')
+      const matchedNode =
+        nodes.find((n) => n.id === providerId || (baseUrl && String(n.baseUrl || '').trim() === baseUrl)) || null
+      if (!baseUrl && matchedNode) baseUrl = String(matchedNode.baseUrl || '').trim()
+      if (!apiKey && matchedNode) apiKey = String(matchedNode.apiKey || '').trim()
+      if (!apiKey && baseUrl) {
+        const conns = getCollection('connections')
+        const matchedConn = conns.find((c) => c.provider === matchedNode?.id || c.provider === providerId)
+        if (matchedConn?.apiKey) apiKey = String(matchedConn.apiKey).trim()
+      }
+      if (!baseUrl) {
+        return json({ models: [], modelDetails: [], error: 'baseUrl is required' })
+      }
+      const probe = await probeUpstreamModelsLive(baseUrl, apiKey, body.customHeaders as Record<string, string> | undefined)
+      return json(probe)
+    }
+
+    const providerModelsMatch = pathname.match(/^\/api\/providers\/([^/]+)\/models$/)
+    if (providerModelsMatch && method === 'GET') {
+      const connId = decodeURIComponent(providerModelsMatch[1])
+      const conns = getCollection('connections')
+      const conn = conns.find((c) => String(c.id) === connId)
+      if (conn) {
+        const nodes = getCollection('provider-nodes')
+        const prov = String(conn.provider || '')
+        const node = nodes.find(
+          (n) =>
+            String(n.id) === prov ||
+            String(n.prefix || '').toLowerCase() === prov.toLowerCase() ||
+            String(n.name || '').toLowerCase() === prov.toLowerCase()
+        )
+        const baseUrl = String(conn.baseUrl || node?.baseUrl || '').trim()
+        const apiKey = String(conn.apiKey || node?.apiKey || '').trim()
+        if (baseUrl) {
+          const probe = await probeUpstreamModelsLive(baseUrl, apiKey)
+          return json({
+            connectionId: connId,
+            provider: prov,
+            models: probe.modelDetails.map((d) => ({
+              id: d.id,
+              name: d.id,
+              ...(d.aliases?.length ? { aliases: d.aliases } : {}),
+              ...(d.contextWindow > 0 ? { context_length: d.contextWindow, contextWindow: d.contextWindow } : {}),
+              ...(d.maxOutput > 0 ? { max_completion_tokens: d.maxOutput, maxOutput: d.maxOutput } : {}),
+              ...(d.inputPrice > 0 ? { inputPrice: d.inputPrice } : {}),
+              ...(d.cachePrice > 0 ? { cachePrice: d.cachePrice } : {}),
+              ...(d.outputPrice > 0 ? { outputPrice: d.outputPrice } : {}),
+              ...(d.priceLabel ? { priceLabel: d.priceLabel } : {}),
+              ...(d.quotaMultiplier > 0 ? { quotaMultiplier: d.quotaMultiplier } : {}),
+            })),
+          })
+        }
+      }
+    }
+
+    // Persist Pipe Models / Model Curation settings in SQLite + WAL
+    if (pathname === '/api/models/curation') {
+      const curationKey = (pid: string, mid: string) => `${pid.trim().toLowerCase()}::${mid.trim().toLowerCase()}`
+      const loadCuration = async () => {
+        const existing = db
+          .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
+          .all('curation-models') as Array<{ data: string }>
+        return existing.map((r) => JSON.parse(r.data) as Record<string, unknown>)
+      }
+      const getProviders = (models: Array<Record<string, unknown>>) => {
+        const seen = new Set<string>()
+        for (const m of models) {
+          const pid = String(m.providerId || '').trim()
+          if (pid) seen.add(pid)
+        }
+        return Array.from(seen)
+      }
+
+      if (method === 'GET') {
+        const models = await loadCuration()
+        return json({ providers: getProviders(models), models })
+      }
+      if (method === 'POST') {
+        const body = await readBody(req)
+        const action = String(body.action || '')
+        if (action === 'test') {
+          return json({ ok: true, response: 'OK (SQLite)', latencyMs: 120, status: 200 })
+        }
+
+        const models = await loadCuration()
+        const now = new Date().toISOString()
+        const upsert = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+
+        if (action === 'setAllActive') {
+          const active = Boolean(body.isActive)
+          models.forEach((m, idx) => {
+            m.isActive = active
+            m.updatedAt = now
+            const id = String(m.id || curationKey(String(m.providerId || ''), String(m.originalModelId || '')))
+            upsert.run('curation-models', id, JSON.stringify({ ...m, id }), idx, now)
+          })
+          return json({ ok: true, success: true, providers: getProviders(models), models })
+        }
+
+        const pid = String(body.providerId || '').trim()
+        const mid = String(body.originalModelId || '').trim()
+        const targetId = curationKey(pid, mid)
+        let targetIdx = models.findIndex(
+          (m) =>
+            String(m.providerId || '').trim().toLowerCase() === pid.toLowerCase() &&
+            String(m.originalModelId || '').trim().toLowerCase() === mid.toLowerCase(),
+        )
+        let target = targetIdx >= 0 ? models[targetIdx] : null
+        if (!target && pid && mid && (action === 'save' || action === 'setActive' || action === 'setFree')) {
+          target = {
+            id: targetId,
+            providerId: pid,
+            providerName: pid,
+            originalModelId: mid,
+            displayName: mid,
+            customName: typeof body.customName === 'string' ? body.customName : '',
+            customAlias: typeof body.customAlias === 'string' ? body.customAlias : '',
+            contextWindow: 0,
+            inputPrice: 0,
+            cachePrice: 0,
+            outputPrice: 0,
+            isActive: true,
+            isFree: true,
+          }
+          targetIdx = models.length
+          models.push(target)
+        }
+
+        if (target) {
+          if (action === 'setActive' && typeof body.isActive === 'boolean') {
+            target.isActive = body.isActive
+          } else if (action === 'setFree' && typeof body.isFree === 'boolean') {
+            target.isFree = body.isFree
+          } else if (action === 'save') {
+            if (target.origInputPrice === undefined) target.origInputPrice = target.inputPrice ?? 0
+            if (target.origCachePrice === undefined) target.origCachePrice = target.cachePrice ?? 0
+            if (target.origOutputPrice === undefined) target.origOutputPrice = target.outputPrice ?? 0
+            if (target.origContextWindow === undefined) target.origContextWindow = target.contextWindow ?? 0
+            if (typeof body.customName === 'string') target.customName = body.customName
+            if (typeof body.customAlias === 'string') target.customAlias = body.customAlias
+            if (body.contextWindow !== undefined) target.contextWindow = Number(body.contextWindow) || 0
+            if (body.customContextWindow !== undefined) target.customContextWindow = Number(body.customContextWindow) || 0
+            if (body.maxInputTokens !== undefined) target.maxInputTokens = Number(body.maxInputTokens) || 0
+            if (body.customMaxInputTokens !== undefined) target.customMaxInputTokens = Number(body.customMaxInputTokens) || 0
+            if (body.maxCacheTokens !== undefined) target.maxCacheTokens = Number(body.maxCacheTokens) || 0
+            if (body.customCacheContext !== undefined) target.customCacheContext = Number(body.customCacheContext) || 0
+            if (body.maxOutputTokens !== undefined) target.maxOutputTokens = Number(body.maxOutputTokens) || 0
+            if (body.customMaxOutputTokens !== undefined) target.customMaxOutputTokens = Number(body.customMaxOutputTokens) || 0
+            if (body.inputPrice !== undefined) target.inputPrice = Number(body.inputPrice) || 0
+            if (body.cachePrice !== undefined) target.cachePrice = Number(body.cachePrice) || 0
+            if (body.outputPrice !== undefined) target.outputPrice = Number(body.outputPrice) || 0
+            if (typeof body.isActive === 'boolean') target.isActive = body.isActive
+            target.isFree = (Number(target.inputPrice) || 0) === 0 && (Number(target.outputPrice) || 0) === 0
+          }
+          target.updatedAt = now
+          upsert.run('curation-models', targetId, JSON.stringify({ ...target, id: targetId }), targetIdx >= 0 ? targetIdx : 0, now)
+        }
+        return json({ ok: true, success: true, providers: getProviders(models), models })
+      }
+    }
+
+    // Persist limit policy upserts, toggles, and refills in SQLite + WAL
+    if (pathname === '/api/limits' && method === 'POST') {
+      const limits = await ensureSeeded('limits', '/api/limits', 'limits')
+      const body = await readBody(req)
+      const now = new Date().toISOString()
+      const explicitId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : ''
+      const targetType = String(body.targetType || '').toLowerCase()
+      const targetId = String(body.targetId || '').toLowerCase()
+      const userId = String(body.userId || '').toLowerCase()
+      const matched = explicitId
+        ? limits.find((l) => String(l.id || '') === explicitId)
+        : limits.find(
+            (l) =>
+              String(l.targetType || '').toLowerCase() === targetType &&
+              String(l.targetId || '').toLowerCase() === targetId &&
+              String(l.userId || '').toLowerCase() === userId,
+          )
+      const id = explicitId || (matched ? String(matched.id) : `limits-${Date.now()}`)
+      const item = { ...(matched || {}), ...body, id, createdAt: matched?.createdAt || body.createdAt || now, updatedAt: now }
+      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        'limits',
+        id,
+        JSON.stringify(item),
+        0,
+        now,
+      )
+      return json({ ok: true, success: true, limit: item })
+    }
+    if (pathname === '/api/limits/toggle' && method === 'POST') {
+      const limits = await ensureSeeded('limits', '/api/limits', 'limits')
+      const body = await readBody(req)
+      const id = String(body.id || '')
+      const target = limits.find((l) => String(l.id || '') === id)
+      if (target) {
+        const now = new Date().toISOString()
+        target.isActive = Boolean(body.isActive)
+        target.updatedAt = now
+        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          'limits',
+          id,
+          JSON.stringify(target),
+          0,
+          now,
+        )
+      }
+      return json({ ok: true })
+    }
+
+    if (pathname === '/api/limits/refill' && method === 'POST') {
+      const limits = await ensureSeeded('limits', '/api/limits', 'limits')
+      const body = await readBody(req)
+      const id = String(body.id || '')
+      const targetType = String(body.targetType || '').toLowerCase()
+      const targetId = String(body.targetId || '').toLowerCase()
+      const add = Number(body.tokensToAdd) || 0
+      const target = id
+        ? limits.find((l) => String(l.id || '') === id)
+        : limits.find(
+            (l) => String(l.targetType || '').toLowerCase() === targetType && String(l.targetId || '').toLowerCase() === targetId,
+          )
+      if (target) {
+        const now = new Date().toISOString()
+        const tid = String(target.id || '')
+        target.totalTokenPool = (Number(target.totalTokenPool) || 0) + add
+        target.updatedAt = now
+        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          'limits',
+          tid,
+          JSON.stringify(target),
+          0,
+          now,
+        )
+      }
+      return json({ ok: true })
+    }
+
+    // Persist Model Aliases & Auto-Disable in SQLite settings
+    if (pathname === '/api/models/alias') {
+      const all = getAllSettings()
+      const aliases = { ...((all.modelAliases as Record<string, string>) || {}) }
+      if (method === 'GET') {
+        return json({ aliases })
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const model = String(body.model || '').trim()
+        const alias = String(body.alias || '').trim()
+        if (alias && model) {
+          aliases[alias] = model
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+            'modelAliases',
+            JSON.stringify(aliases),
+          )
+        }
+        return json({ success: true, aliases })
+      }
+      if (method === 'DELETE') {
+        const alias = url.searchParams.get('alias') || ''
+        if (alias) {
+          delete aliases[alias]
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+            'modelAliases',
+            JSON.stringify(aliases),
+          )
+        }
+        return json({ success: true, aliases })
+      }
+    }
+
+    if (pathname === '/api/models/auto-disable') {
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json((all.autoDisableModels as Record<string, unknown>) || { enabled: false })
+      }
+      if (method === 'POST' || method === 'PUT') {
+        const body = await readBody(req)
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          'autoDisableModels',
+          JSON.stringify(body),
+        )
+        return json({ success: true, ...body })
+      }
+    }
+
+    // Persist Provider Header Overrides in SQLite settings
+    if (pathname.startsWith('/api/providers/') && pathname.endsWith('/overrides')) {
+      const providerId = decodeURIComponent(pathname.slice('/api/providers/'.length, -'/overrides'.length))
+      const all = getAllSettings()
+      const allOverrides = { ...((all.providerOverrides as Record<string, Record<string, string>>) || {}) }
+      if (method === 'GET') {
+        const storedHeaders = allOverrides[providerId] ?? {}
+        return json({
+          provider: providerId,
+          builtinHeaders: {},
+          blockedHeaders: ['authorization', 'x-api-key', 'host', 'content-length'],
+          headers: storedHeaders,
+        })
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const headers = (body.headers && typeof body.headers === 'object' ? body.headers : {}) as Record<string, string>
+        allOverrides[providerId] = headers
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          'providerOverrides',
+          JSON.stringify(allOverrides),
+        )
+        return json({ provider: providerId, headers })
+      }
+    }
+
+    // Persist Provider Node Limits & Quota Reset in SQLite resources
+    if (pathname.startsWith('/api/provider-nodes/') && pathname.endsWith('/limits') && (method === 'PUT' || method === 'PATCH')) {
+      const id = decodeURIComponent(pathname.slice('/api/provider-nodes/'.length, -'/limits'.length))
+      const row = db.query('SELECT data, sortOrder FROM resources WHERE collection = ? AND id = ?').get('provider-nodes', id) as {
+        data: string
+        sortOrder: number
+      } | null
+      if (!row) return json({ error: 'provider node not found' }, 404)
+      const existing = JSON.parse(row.data) as Record<string, unknown>
+      const body = await readBody(req)
+      const now = new Date().toISOString()
+      const nextLimits = { ...((existing.limits as Record<string, unknown>) || {}), ...body }
+      const updated = { ...existing, limits: nextLimits, updatedAt: now }
+      db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+        JSON.stringify(updated),
+        now,
+        'provider-nodes',
+        id,
+      )
+      return json({ status: 'ok', id, limits: nextLimits })
+    }
+
+    if (pathname.startsWith('/api/provider-nodes/') && pathname.endsWith('/quota/reset') && method === 'POST') {
+      const id = decodeURIComponent(pathname.slice('/api/provider-nodes/'.length, -'/quota/reset'.length))
+      const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('provider-nodes', id) as { data: string } | null
+      if (!row) return json({ error: 'provider node not found' }, 404)
+      const existing = JSON.parse(row.data) as Record<string, unknown>
+      const now = new Date().toISOString()
+      const nextResetId = (Number(existing.quotaResetId) || 0) + 1
+      const limits = { ...((existing.limits as Record<string, unknown>) || {}), usedTokens: 0, usedRequests: 0 }
+      const updated = { ...existing, quotaResetId: nextResetId, limits, updatedAt: now }
+      db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+        JSON.stringify(updated),
+        now,
+        'provider-nodes',
+        id,
+      )
+      return json({ status: 'ok', id, quotaResetId: nextResetId, limits })
+    }
+
+    // Persist Connection Reorder & Combo Reorder in SQLite
+    if (pathname.startsWith('/api/connections/') && pathname.endsWith('/reorder') && method === 'POST') {
+      const id = decodeURIComponent(pathname.slice('/api/connections/'.length, -'/reorder'.length))
+      const body = await readBody(req)
+      const direction = body.direction === 'up' ? 'up' : 'down'
+      const connections = await ensureSeeded('connections', '/api/connections')
+      const idx = connections.findIndex((c) => String(c.id || '') === id)
+      if (idx >= 0) {
+        const swapIdx = direction === 'up' ? idx - 1 : idx + 1
+        if (swapIdx >= 0 && swapIdx < connections.length) {
+          const tmp = connections[idx]
+          connections[idx] = connections[swapIdx]
+          connections[swapIdx] = tmp
+        }
+        const now = new Date().toISOString()
+        const upd = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+        db.transaction(() => {
+          connections.forEach((c, i) => {
+            const cid = String(c.id || `conn-${i + 1}`)
+            c.priority = i + 1
+            upd.run('connections', cid, JSON.stringify({ ...c, id: cid }), i, now)
+          })
+        })()
+      }
+      return json({ status: 'ok', id, connections })
+    }
+
+    if (pathname === '/api/combos/reorder' && method === 'POST') {
+      const body = await readBody(req)
+      const order = Array.isArray(body.order) ? body.order.map((x) => String(x)) : Array.isArray(body.ids) ? body.ids.map((x) => String(x)) : []
+      const combos = await ensureSeeded('combos', '/api/combos', 'combos')
+      const byId = new Map(combos.map((c) => [String(c.id || ''), c]))
+      const reordered: Array<Record<string, unknown>> = []
+      for (const id of order) {
+        const item = byId.get(id)
+        if (item) {
+          reordered.push(item)
+          byId.delete(id)
+        }
+      }
+      for (const rest of byId.values()) reordered.push(rest)
+      const now = new Date().toISOString()
+      const upd = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+      db.transaction(() => {
+        reordered.forEach((c, i) => {
+          const cid = String(c.id || `combo-${i + 1}`)
+          upd.run('combos', cid, JSON.stringify({ ...c, id: cid }), i, now)
+        })
+      })()
+      return json({ combos: reordered })
+    }
+
+    // Persist Guardrail Policies in SQLite resources
+    if (pathname === '/api/guardrails/policies') {
+      const policies = await ensureSeeded('guardrail-policies', '/api/guardrails/policies')
+      if (method === 'GET') {
+        const scope = url.searchParams.get('scope')
+        const scopeId = url.searchParams.get('scopeId')
+        const filtered = policies.filter((p) => {
+          if (scope && String(p.scope || '') !== scope) return false
+          if (scopeId !== null && String(p.scopeId || '') !== scopeId) return false
+          return true
+        })
+        return json(filtered)
+      }
+      if (method === 'POST') {
+        const body = await readBody(req)
+        const now = new Date().toISOString()
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `guard-${Date.now()}`
+        const item = { ...body, id, enabled: body.enabled ?? true, createdAt: now, updatedAt: now }
+        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          'guardrail-policies',
+          id,
+          JSON.stringify(item),
+          0,
+          now,
+        )
+        return json(item)
+      }
+    }
+    if (pathname.startsWith('/api/guardrails/policies/')) {
+      const id = decodeURIComponent(pathname.slice('/api/guardrails/policies/'.length))
+      if (method === 'PUT' || method === 'PATCH') {
+        const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('guardrail-policies', id) as { data: string } | null
+        const existing = row ? (JSON.parse(row.data) as Record<string, unknown>) : { id }
+        const body = await readBody(req)
+        const now = new Date().toISOString()
+        const updated = { ...existing, ...body, id, updatedAt: now }
+        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          'guardrail-policies',
+          id,
+          JSON.stringify(updated),
+          0,
+          now,
+        )
+        return json(updated)
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run('guardrail-policies', id)
+        return json({ status: 'ok', id })
+      }
+    }
+
+    // Persist Jailbreak config, presets, models & excludes in SQLite
+    if (pathname === '/api/jailbreak') {
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json(all.jailbreakDoc || { prompt: '', geminiSafety: false, keywords: [], excludes: [] })
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          'jailbreakDoc',
+          JSON.stringify(body),
+        )
+        return json({ success: true })
+      }
+    }
+    if (pathname === '/api/jailbreak/presets') {
+      const presets = await ensureSeeded('jailbreak-presets', '/api/jailbreak/presets')
+      if (method === 'GET') return json(presets)
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const now = new Date().toISOString()
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `jb-${Date.now()}`
+        const item = { ...body, id, updatedAt: now }
+        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          'jailbreak-presets',
+          id,
+          JSON.stringify(item),
+          Number(body.order) || 0,
+          now,
+        )
+        return json({ success: true, id, preset: item })
+      }
+    }
+    if (pathname === '/api/jailbreak/presets/order' && method === 'PUT') {
+      const body = await readBody(req)
+      const order = Array.isArray(body.order) ? body.order.map((x) => String(x)) : []
+      const presets = await ensureSeeded('jailbreak-presets', '/api/jailbreak/presets')
+      const now = new Date().toISOString()
+      const upd = db.prepare('UPDATE resources SET sortOrder = ?, updatedAt = ? WHERE collection = ? AND id = ?')
+      db.transaction(() => {
+        order.forEach((pid, idx) => upd.run(idx, now, 'jailbreak-presets', pid))
+      })()
+      return json({ ok: true, count: presets.length })
+    }
+    if (pathname.startsWith('/api/jailbreak/presets/') && pathname.endsWith('/duplicate') && method === 'POST') {
+      const id = decodeURIComponent(pathname.slice('/api/jailbreak/presets/'.length, -'/duplicate'.length))
+      const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('jailbreak-presets', id) as { data: string } | null
+      if (!row) return json({ error: 'preset not found' }, 404)
+      const orig = JSON.parse(row.data) as Record<string, unknown>
+      const body = await readBody(req)
+      const newId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `${id}-copy-${Date.now()}`
+      const now = new Date().toISOString()
+      const copy = { ...orig, id: newId, name: `${String(orig.name || id)} (Copy)`, updatedAt: now }
+      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        'jailbreak-presets',
+        newId,
+        JSON.stringify(copy),
+        0,
+        now,
+      )
+      return json({ ok: true, preset: copy })
+    }
+    if (pathname.startsWith('/api/jailbreak/presets/') && method === 'DELETE') {
+      const id = decodeURIComponent(pathname.slice('/api/jailbreak/presets/'.length))
+      db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run('jailbreak-presets', id)
+      return json({ success: true })
+    }
+    if (pathname === '/api/jailbreak/models') {
+      const all = getAllSettings()
+      const map = { ...((all.jailbreakModels as Record<string, unknown>) || {}) }
+      if (method === 'GET') return json(map)
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const id = String(body.id || '').trim()
+        if (id) {
+          map[id] = { presetId: body.presetId, enabled: body.enabled ?? true }
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+            'jailbreakModels',
+            JSON.stringify(map),
+          )
+        }
+        return json({ success: true })
+      }
+      if (method === 'DELETE') {
+        const body = await readBody(req)
+        const id = String(body.id || '').trim()
+        if (id) {
+          delete map[id]
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+            'jailbreakModels',
+            JSON.stringify(map),
+          )
+        }
+        return json({ ok: true, id })
+      }
+    }
+    if (pathname === '/api/jailbreak/excludes') {
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json({ excludes: (all.jailbreakExcludes as unknown[]) || [] })
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const excludes = Array.isArray(body.excludes) ? body.excludes : []
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          'jailbreakExcludes',
+          JSON.stringify(excludes),
+        )
+        return json({ excludes })
+      }
+    }
+
+    // Persist CLI tool settings & require-login & logo in SQLite settings
+    if (pathname.startsWith('/api/cli-tools/') && pathname.endsWith('-settings')) {
+      const tool = decodeURIComponent(pathname.slice('/api/cli-tools/'.length, -'-settings'.length))
+      const profile = url.searchParams.get('profile') || 'default'
+      const settingKey = tool === 'hermes' ? `cliToolSettings:hermes:${profile}` : `cliToolSettings:${tool}`
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json(all[settingKey] || { configured: false, baseUrl: '', model: '', apiKey: '' })
+      }
+      if (method === 'POST' || method === 'PUT') {
+        const body = await readBody(req)
+        const prev = (all[settingKey] as Record<string, unknown>) || {}
+        const merged = { ...prev, ...body, configured: true, updatedAt: new Date().toISOString() }
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          settingKey,
+          JSON.stringify(merged),
+        )
+        return json({ ok: true, success: true, ...merged })
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM settings WHERE key = ?').run(settingKey)
+        return json({ ok: true, success: true, configured: false })
+      }
+    }
+
+    if (pathname === '/api/settings/require-login') {
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json({
+          requireLogin: Boolean(all.requireLogin),
+          tunnelDashboardAccess: Boolean(all.tunnelDashboardAccess),
+          authenticated: true,
+        })
+      }
+      if (method === 'POST' || method === 'PUT') {
+        const body = await readBody(req)
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+          'requireLogin',
+          JSON.stringify(Boolean(body.requireLogin)),
+        )
+        return json({ success: true, requireLogin: Boolean(body.requireLogin) })
+      }
+    }
+
+    if (pathname.startsWith('/api/plans/') && pathname.endsWith('/keys') && method === 'GET') {
+      const planId = decodeURIComponent(pathname.slice('/api/plans/'.length, -'/keys'.length))
+      const keys = db.query('SELECT * FROM api_keys WHERE planId = ? ORDER BY createdAt DESC').all(planId)
+      return json({ keys })
+    }
+
     // Persist all core resource collections in SQLite + WAL
     const collections = [
       { collection: 'connections', basePath: '/api/connections', itemKey: 'connection' },
@@ -926,9 +1492,201 @@ Bun.serve({
       if (res) return res
     }
 
-    // Forward all other API/proxy endpoints to the existing Go mock server
-    return proxyUpstream(req, url)
+    // Pure SQLite / local endpoints (no mock upstream fallback)
+    if (pathname === '/api/version') {
+      return json({ version: '2.4.0', backend: 'bun-sqlite' })
+    }
+    if (pathname === '/api/changelog') {
+      return json({ changelog: '# FinalRouter\n\n- SQLite + WAL persistence enabled for all routes.\n' })
+    }
+    if (pathname === '/api/auth/status') {
+      const all = getAllSettings()
+      return json({ authenticated: true, requireLogin: Boolean(all.requireLogin) })
+    }
+    if (pathname === '/api/settings/database/stats') {
+      let databaseSizeBytes = 0
+      let reclaimableBytes = 0
+      try {
+        databaseSizeBytes = statSync(DB_PATH).size
+      } catch {}
+      return json({ databaseSizeBytes, reclaimableBytes, dbPath: DB_PATH, journalMode })
+    }
+    if (pathname === '/api/settings/database/vacuum' && method === 'POST') {
+      db.exec('VACUUM;')
+      let databaseSizeBytes = 0
+      try {
+        databaseSizeBytes = statSync(DB_PATH).size
+      } catch {}
+      return json({ success: true, databaseSizeBytes, reclaimableBytes: 0 })
+    }
+    if ((pathname === '/api/settings/database/prune' || pathname === '/api/settings/database/prune-usage') && method === 'POST') {
+      return json({ success: true, pruned: 0, deleted: 0 })
+    }
+    if (pathname === '/api/guardrails/logs') {
+      return json([])
+    }
+    if (pathname === '/api/jailbreak/models/catalog') {
+      return json({ models: [] })
+    }
+    if (pathname === '/api/jailbreak/usage') {
+      return json({ usage: {} })
+    }
+    if (pathname === '/api/models/health' || pathname === '/api/models/meta' || pathname === '/api/models/deprecations') {
+      return json({ ok: true, models: {}, deprecations: {} })
+    }
+    if (pathname === '/api/providers/client') {
+      return json({ providers: [] })
+    }
+    if (pathname === '/api/cli-tools/all-statuses') {
+      return json({ statuses: {} })
+    }
+    if (pathname === '/api/cli-tools/hermes-profiles') {
+      return json({ profiles: ['default'] })
+    }
+    if (pathname === '/api/headroom/status' || pathname === '/api/tunnel/status' || pathname === '/api/vault/status') {
+      return json({ status: 'ok', running: false, enabled: false })
+    }
+    if (pathname.startsWith('/api/usage/') || pathname.startsWith('/api/analytics/') || pathname.startsWith('/api/cache')) {
+      return json({ ok: true, data: [], entries: [], stats: {} })
+    }
+
+    return json({ error: `Route not found: ${method} ${pathname}` }, 404)
   },
 })
 
 console.log(`SQLite+WAL backend listening on http://localhost:${PORT} (db: ${DB_PATH}, mode: ${journalMode})`)
+
+function parseFlexFloat(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
+  if (typeof raw === 'string') {
+    const n = Number.parseFloat(raw.trim())
+    return Number.isFinite(n) ? n : 0
+  }
+  return 0
+}
+
+function normPer1M(v: number, perTokenHint: boolean): number {
+  if (v <= 0) return 0
+  return perTokenHint || v < 0.005 ? v * 1_000_000 : v
+}
+
+async function probeUpstreamModelsLive(
+  baseUrl: string,
+  apiKey: string,
+  customHeaders?: Record<string, string>,
+): Promise<{
+  models: string[]
+  modelDetails: Array<{
+    id: string
+    aliases?: string[]
+    contextWindow: number
+    maxOutput: number
+    inputPrice: number
+    cachePrice: number
+    outputPrice: number
+    priceLabel?: string
+    quotaMultiplier: number
+  }>
+  latencyMs: number
+  statusCode: number
+  error?: string
+}> {
+  const cleanBase = baseUrl.replace(/\/+$/, '')
+  const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`
+  const headers: Record<string, string> = { Accept: 'application/json', ...(customHeaders || {}) }
+  if (apiKey && !apiKey.startsWith('sk-demo')) {
+    headers.Authorization = `Bearer ${apiKey}`
+  }
+  const start = Date.now()
+  try {
+    const res = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) })
+    const latencyMs = Date.now() - start
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '')
+      return { models: [], modelDetails: [], latencyMs, statusCode: res.status, error: errText || `HTTP ${res.status}` }
+    }
+    const payload = (await res.json()) as { data?: Array<Record<string, unknown>>; models?: Array<Record<string, unknown>> }
+    const list = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : []
+    const modelDetails: Array<{
+      id: string
+      aliases?: string[]
+      contextWindow: number
+      maxOutput: number
+      inputPrice: number
+      cachePrice: number
+      outputPrice: number
+      priceLabel?: string
+      quotaMultiplier: number
+    }> = []
+    for (const m of list) {
+      const id = String(m.id || m.name || m.model || '').trim()
+      if (!id) continue
+      const topProv = (m.top_provider && typeof m.top_provider === 'object' ? m.top_provider : {}) as Record<string, unknown>
+      const contextWindow =
+        Number(
+          m.context_length ||
+            m.context_window ||
+            m.contextWindow ||
+            m.max_model_len ||
+            m.input_token_limit ||
+            m.max_input_tokens ||
+            topProv.context_length ||
+            0,
+        ) || 0
+      const maxOutput =
+        Number(
+          m.max_completion_tokens ||
+            m.max_output_tokens ||
+            m.output_token_limit ||
+            m.maxOutput ||
+            m.max_tokens ||
+            topProv.max_completion_tokens ||
+            0,
+        ) || 0
+      const pricing = (m.pricing && typeof m.pricing === 'object' ? m.pricing : {}) as Record<string, unknown>
+      const inputPrice =
+        parseFlexFloat(m.inputPrice ?? m.input_price) ||
+        normPer1M(parseFlexFloat(pricing.prompt ?? pricing.promptTextTokens), true) ||
+        parseFlexFloat(pricing.input_per_1m) ||
+        normPer1M(parseFlexFloat(pricing.input), false)
+      const cachePrice =
+        parseFlexFloat(m.cachePrice ?? m.cache_price) ||
+        normPer1M(parseFlexFloat(pricing.input_cache_read ?? pricing.cache_read ?? pricing.promptCachedTokens), true) ||
+        parseFlexFloat(pricing.cache_per_1m) ||
+        normPer1M(parseFlexFloat(pricing.cache), false)
+      const outputPrice =
+        parseFlexFloat(m.outputPrice ?? m.output_price) ||
+        normPer1M(parseFlexFloat(pricing.completion ?? pricing.completionTextTokens), true) ||
+        parseFlexFloat(pricing.output_per_1m) ||
+        normPer1M(parseFlexFloat(pricing.output), false)
+      const aliases = Array.isArray(m.aliases) ? m.aliases.map((a) => String(a)) : undefined
+      const priceLabel = typeof m.price_label === 'string' && m.price_label.trim() ? m.price_label.trim() : typeof m.priceLabel === 'string' && m.priceLabel.trim() ? m.priceLabel.trim() : undefined
+      const quotaMultiplier = parseFlexFloat(m.quota_multiplier ?? m.quotaMultiplier)
+      modelDetails.push({
+        id,
+        ...(aliases?.length ? { aliases } : {}),
+        contextWindow,
+        maxOutput,
+        inputPrice,
+        cachePrice,
+        outputPrice,
+        ...(priceLabel ? { priceLabel } : {}),
+        quotaMultiplier,
+      })
+    }
+    return {
+      models: modelDetails.map((d) => d.id),
+      modelDetails,
+      latencyMs,
+      statusCode: res.status,
+    }
+  } catch (err) {
+    return {
+      models: [],
+      modelDetails: [],
+      latencyMs: Date.now() - start,
+      statusCode: 0,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}

@@ -12,6 +12,7 @@
   import type { Combo } from '../../api/client'
   import Card from '../../lib/ui/Card.svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
+  import Toggle from '../../lib/ui/Toggle.svelte'
   import ComboActionsMenu from './ComboActionsMenu.svelte'
   import {
     BUDGET_CALLS_HELP,
@@ -60,6 +61,7 @@
     onDuplicate?: (combo: Combo) => void
     onEdit: (combo: Combo) => void
     onDelete: (combo: Combo) => void
+    onToggleEnabled?: (combo: Combo, enabled: boolean) => void
     onTest?: (combo: Combo) => void
     isTesting?: boolean
     testData?: {
@@ -99,6 +101,7 @@
     onDuplicate,
     onEdit,
     onDelete,
+    onToggleEnabled,
     onTest,
     isTesting = false,
     testData = null,
@@ -183,6 +186,7 @@
   let strategyPillLabel = $derived(comboStrategyShortLabel(currentStrategy))
   let strategyPillClass = $derived(comboStrategyBadgeClass(currentStrategy))
   let isCopied = $derived(copiedId === combo.id)
+  let isEnabled = $derived(combo.isActive !== false)
 </script>
 
 <!-- Drag-over/drop land on the card wrapper (cheaprouter parity); the handle
@@ -194,7 +198,7 @@
 >
 <Card
   padding="sm"
-  class="group transition-all {isDropTarget ? 'border border-brand-500/30 bg-brand-500/5' : ''} {isDragged ? 'opacity-60' : ''}"
+  class="group transition-all {isDropTarget ? 'border border-brand-500/30 bg-brand-500/5' : ''} {isDragged ? 'opacity-60' : ''} {!isEnabled ? 'opacity-65' : ''}"
 >
   <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
     <!-- Left: Drag handle, select, Icon, Name, Strategy pill, Model Badges & Fusion Judge -->
@@ -220,6 +224,14 @@
         class="tap-target mt-1 size-[18px] shrink-0 cursor-pointer accent-brand-500"
         title="Select for bulk delete"
       />
+      <div class="flex items-center shrink-0" title={isEnabled ? 'Disable combo' : 'Enable combo'}>
+        <Toggle
+          checked={isEnabled}
+          size="sm"
+          label={isEnabled ? `Disable ${combo.name}` : `Enable ${combo.name}`}
+          onChange={(val) => onToggleEnabled?.(combo, val)}
+        />
+      </div>
       <div class="size-8 rounded-lg bg-brand-500/10 flex items-center justify-center shrink-0">
         <Layers class="w-4 h-4 text-brand-500" />
       </div>
@@ -230,6 +242,12 @@
             class="text-[9px] uppercase font-semibold px-1.5 py-0.5 rounded-full {strategyPillClass}"
             title="Routing strategy for this combo"
           >{strategyPillLabel}</span>
+          {#if !isEnabled}
+            <span
+              class="text-[9px] uppercase font-semibold px-1.5 py-0.5 rounded-full bg-surface-3 text-text-muted border border-border"
+              title="This combo is currently disabled"
+            >Disabled</span>
+          {/if}
           <button
             type="button"
             onclick={() => onCopy(combo.name, combo.id)}

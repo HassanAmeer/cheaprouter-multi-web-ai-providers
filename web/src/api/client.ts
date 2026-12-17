@@ -27,6 +27,14 @@ export interface CurationModelItem {
   customName: string
   customAlias: string
   contextWindow: number
+  maxInputTokens?: number
+  maxCacheTokens?: number
+  maxOutputTokens?: number
+  customContextWindow?: number
+  customMaxInputTokens?: number
+  customCacheContext?: number
+  customMaxOutputTokens?: number
+  origContextWindow?: number
   inputPrice?: number
   cachePrice?: number
   outputPrice?: number
@@ -35,6 +43,8 @@ export interface CurationModelItem {
   origOutputPrice?: number
   isActive: boolean
   isFree: boolean
+  priceLabel?: string
+  quotaMultiplier?: number
 }
 
 export interface ModelLimitPolicy {
@@ -165,6 +175,8 @@ export interface Combo {
   /** Derived server-side: the members the rules currently own. */
   autoMembers?: string[]
   userId?: string
+  /** Whether this combo is enabled (default true when omitted). */
+  isActive?: boolean
 }
 
 /** One smart-select rule: a pattern plus the membership it currently owns. */
@@ -1776,6 +1788,7 @@ export const api = {
   discoverProviderNodeModels: (payload: {
     baseUrl: string
     apiKey: string
+    providerId?: string
     type?: string
     customHeaders?: Record<string, string>
     opencode?: boolean
@@ -1785,11 +1798,14 @@ export const api = {
       models: string[]
       modelDetails?: Array<{
         id: string
+        aliases?: string[]
         contextWindow?: number
         maxOutput?: number
         inputPrice?: number
         cachePrice?: number
         outputPrice?: number
+        priceLabel?: string
+        quotaMultiplier?: number
       }>
     }>('/api/provider-nodes/discover-models', {
       method: 'POST',
@@ -1817,6 +1833,10 @@ export const api = {
             inputPrice?: number
             cachePrice?: number
             outputPrice?: number
+            priceLabel?: string
+            price_label?: string
+            quotaMultiplier?: number
+            quota_multiplier?: number
             pricing?: Record<string, unknown>
           }
         | string
@@ -1831,7 +1851,7 @@ export const api = {
     const res = await request<any>(`/api/combos${qs}`)
     return Array.isArray(res) ? res : (res.combos || [])
   },
-  createCombo: (payload: { id?: string; name: string; kind?: string; models: string | string[]; strategy?: string; matchRules?: SmartRule[]; customPrompt?: string; userId?: string }) =>
+  createCombo: (payload: { id?: string; name: string; kind?: string; models: string | string[]; strategy?: string; matchRules?: SmartRule[]; customPrompt?: string; userId?: string; isActive?: boolean }) =>
     request<{ success: boolean; id: string }>('/api/combos', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -3154,6 +3174,16 @@ export const api = {
     customName?: string
     customAlias?: string
     contextWindow?: number
+    maxInputTokens?: number
+    maxCacheTokens?: number
+    maxOutputTokens?: number
+    customContextWindow?: number
+    customMaxInputTokens?: number
+    customCacheContext?: number
+    customMaxOutputTokens?: number
+    inputPrice?: number
+    cachePrice?: number
+    outputPrice?: number
     isActive?: boolean
     prompt?: string
   }) =>

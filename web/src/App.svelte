@@ -362,9 +362,6 @@
   ])
 
   $effect(() => {
-    if (activeTab === 'projects' && websiteScope.selectedWebsiteId !== 'all') {
-      websiteScope.selectedWebsiteId = 'all'
-    }
     if (!websiteScope.isLoading && websiteScope.activeWebsite === null && !GLOBAL_TABS.has(activeTab)) {
       navigate('projects', true)
     }
@@ -622,7 +619,7 @@
       <main
         class="flex-1 overflow-y-auto custom-scrollbar pb-safe {activeTab === 'connections' && selectedProviderId ? 'px-6 py-6 sm:px-10 sm:py-8' : activeTab === 'combos' ? 'px-3 py-4 sm:px-5 sm:py-6 lg:px-6' : activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' ? 'px-4 py-4 sm:px-6 sm:py-6 lg:py-8' : 'px-4 py-4 sm:p-6 lg:p-8'}"
       >
-        <div class={activeTab === 'combos' || activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : 'max-w-7xl mx-auto'}>
+        <div class={activeTab === 'combos' || activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : activeTab === 'projects' ? 'max-w-[92rem] mx-auto' : 'max-w-7xl mx-auto'}>
           {#if isLoading}
             <div class="space-y-6 py-2" role="status" aria-label="Loading dashboard">
               <div class="flex flex-wrap items-center justify-between gap-4">

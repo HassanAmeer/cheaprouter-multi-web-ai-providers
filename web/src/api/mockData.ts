@@ -2571,6 +2571,7 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
         kind: typeof parsedBody.kind === 'string' ? parsedBody.kind : 'chat',
         models: modelsStr,
         strategy: String(parsedBody.strategy || 'priority'),
+        isActive: typeof parsedBody.isActive === 'boolean' ? parsedBody.isActive : true,
         createdAt: now,
         updatedAt: now,
         ...(matchRulesStr !== undefined ? { matchRules: matchRulesStr } : {}),
@@ -2637,6 +2638,7 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
           ...(typeof parsedBody.name === 'string' ? { name: parsedBody.name } : {}),
           ...(parsedBody.kind !== undefined ? { kind: parsedBody.kind as string | null } : {}),
           ...(typeof parsedBody.strategy === 'string' ? { strategy: parsedBody.strategy } : {}),
+          ...(typeof parsedBody.isActive === 'boolean' ? { isActive: parsedBody.isActive } : {}),
           models: modelsStr,
           ...(matchRulesStr !== undefined ? { matchRules: matchRulesStr } : {}),
           updatedAt: new Date().toISOString(),
@@ -2862,6 +2864,50 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
   if (pathname === '/api/models/curation') {
     if (upperMethod === 'GET') {
       return { models: DEMO_CURATION_MODELS, providers: ['claude', 'openai', 'gemini', 'deepseek'] }
+    }
+    const action = typeof parsedBody.action === 'string' ? parsedBody.action : ''
+    const pid = typeof parsedBody.providerId === 'string' ? parsedBody.providerId : ''
+    const mid = typeof parsedBody.originalModelId === 'string' ? parsedBody.originalModelId : ''
+    let target = DEMO_CURATION_MODELS.find(
+      (m) => m.providerId.toLowerCase() === pid.toLowerCase() && m.originalModelId.toLowerCase() === mid.toLowerCase()
+    )
+    if (!target && pid && mid && (action === 'save' || action === 'setActive' || action === 'setFree')) {
+      target = {
+        providerId: pid,
+        providerName: pid,
+        originalModelId: mid,
+        displayName: mid,
+        customName: typeof parsedBody.customName === 'string' ? parsedBody.customName : mid,
+        customAlias: typeof parsedBody.customAlias === 'string' ? parsedBody.customAlias : '',
+        contextWindow: 0,
+        inputPrice: 0,
+        cachePrice: 0,
+        outputPrice: 0,
+        isActive: true,
+        isFree: true,
+      }
+      DEMO_CURATION_MODELS.push(target)
+    }
+    if (target && action === 'save') {
+      if (typeof parsedBody.customName === 'string') target.customName = parsedBody.customName
+      if (typeof parsedBody.customAlias === 'string') target.customAlias = parsedBody.customAlias
+      if (typeof parsedBody.contextWindow === 'number') target.contextWindow = parsedBody.contextWindow
+      if (typeof parsedBody.maxInputTokens === 'number') target.maxInputTokens = parsedBody.maxInputTokens
+      if (typeof parsedBody.maxCacheTokens === 'number') target.maxCacheTokens = parsedBody.maxCacheTokens
+      if (typeof parsedBody.maxOutputTokens === 'number') target.maxOutputTokens = parsedBody.maxOutputTokens
+      if (typeof parsedBody.customContextWindow === 'number') target.customContextWindow = parsedBody.customContextWindow
+      if (typeof parsedBody.customMaxInputTokens === 'number') target.customMaxInputTokens = parsedBody.customMaxInputTokens
+      if (typeof parsedBody.customCacheContext === 'number') target.customCacheContext = parsedBody.customCacheContext
+      if (typeof parsedBody.customMaxOutputTokens === 'number') target.customMaxOutputTokens = parsedBody.customMaxOutputTokens
+      if (typeof parsedBody.inputPrice === 'number') target.inputPrice = parsedBody.inputPrice
+      if (typeof parsedBody.cachePrice === 'number') target.cachePrice = parsedBody.cachePrice
+      if (typeof parsedBody.outputPrice === 'number') target.outputPrice = parsedBody.outputPrice
+      if (typeof parsedBody.isActive === 'boolean') target.isActive = parsedBody.isActive
+      target.isFree = (Number(target.inputPrice) || 0) === 0 && (Number(target.outputPrice) || 0) === 0
+    } else if (target && action === 'setActive' && typeof parsedBody.isActive === 'boolean') {
+      target.isActive = parsedBody.isActive
+    } else if (target && action === 'setFree' && typeof parsedBody.isFree === 'boolean') {
+      target.isFree = parsedBody.isFree
     }
     return { ok: true, response: 'Demo model curation test succeeded.', latencyMs: 280, status: 200 }
   }

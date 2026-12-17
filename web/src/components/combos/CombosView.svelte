@@ -542,14 +542,15 @@
     graceMs: number | undefined,
     customPrompt: string,
     strategy: string,
-    limits?: { contextWindow: number; maxInputTokens: number; maxOutputTokens: number }
+    limits?: { contextWindow: number; maxInputTokens: number; maxOutputTokens: number },
+    isActive: boolean = true
   ) {
     isSavingCombo = true
     comboSaveError = ''
     try {
       const userId = scope.selectedWebsiteId !== 'all' ? scope.selectedWebsiteId : undefined
       if (editingCombo) {
-        await api.updateCombo(editingCombo.id, { name, models, matchRules, customPrompt, ...(userId ? { userId } : {}) })
+        await api.updateCombo(editingCombo.id, { name, models, matchRules, customPrompt, isActive, ...(userId ? { userId } : {}) })
         if (strategy !== INHERIT_STRATEGY) {
           await api.updateCombo(editingCombo.id, { strategy, ...(userId ? { userId } : {}) })
         }
@@ -562,6 +563,7 @@
           strategy: strategy === INHERIT_STRATEGY ? 'fallback' : strategy,
           matchRules,
           customPrompt,
+          isActive,
           ...(userId ? { userId } : {}),
         })
         if (created?.id && strategy !== INHERIT_STRATEGY) {
@@ -607,6 +609,20 @@
       console.error('Failed to save combo:', e)
     } finally {
       isSavingCombo = false
+    }
+  }
+
+  async function handleToggleEnabled(combo: Combo, enabled: boolean) {
+    const previous = loadedCombos
+    if (loadedCombos) {
+      loadedCombos = loadedCombos.map((c) => (c.id === combo.id ? { ...c, isActive: enabled } : c))
+    }
+    try {
+      await api.updateCombo(combo.id, { isActive: enabled })
+      refreshCombos()
+    } catch (e) {
+      loadedCombos = previous
+      console.error('Failed to toggle combo enabled state:', e)
     }
   }
 
@@ -955,6 +971,7 @@
             onDuplicate={handleDuplicateCombo}
             onEdit={openEditModal}
             onDelete={(c) => (confirmState = { name: c.name, ids: [c.id] })}
+            onToggleEnabled={handleToggleEnabled}
             onTest={handleTestCombo}
             isTesting={!!testingCombos[combo.id]}
             testData={comboTestResults[combo.id]}

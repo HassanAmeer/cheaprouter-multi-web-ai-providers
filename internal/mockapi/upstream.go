@@ -184,12 +184,14 @@ func callUpstreamChatTest(ctx context.Context, baseURL, chatPath, apiKey, modelI
 }
 
 type UpstreamModelInfo struct {
-	ID            string  `json:"id"`
-	ContextWindow int     `json:"contextWindow,omitempty"`
-	MaxOutput     int     `json:"maxOutput,omitempty"`
-	InputPrice    float64 `json:"inputPrice,omitempty"`
-	CachePrice    float64 `json:"cachePrice,omitempty"`
-	OutputPrice   float64 `json:"outputPrice,omitempty"`
+	ID              string  `json:"id"`
+	ContextWindow   int     `json:"contextWindow,omitempty"`
+	MaxOutput       int     `json:"maxOutput,omitempty"`
+	InputPrice      float64 `json:"inputPrice,omitempty"`
+	CachePrice      float64 `json:"cachePrice,omitempty"`
+	OutputPrice     float64 `json:"outputPrice,omitempty"`
+	PriceLabel      string  `json:"priceLabel,omitempty"`
+	QuotaMultiplier float64 `json:"quotaMultiplier,omitempty"`
 }
 
 func firstPositiveInt(vals ...int) int {
@@ -261,6 +263,7 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 
 	type rawUpstreamModel struct {
 		ID                  string         `json:"id"`
+		Aliases             []string       `json:"aliases"`
 		ContextLength       int            `json:"context_length"`
 		ContextWindow       int            `json:"context_window"`
 		ContextWindowCamel  int            `json:"contextWindow"`
@@ -279,6 +282,9 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 		CachePriceSnake     float64        `json:"cache_price"`
 		OutputPriceSnake    float64        `json:"output_price"`
 		Pricing             map[string]any `json:"pricing"`
+		TopProvider         map[string]any `json:"top_provider"`
+		PriceLabel          string         `json:"price_label"`
+		QuotaMultiplier     float64        `json:"quota_multiplier"`
 	}
 	var parsed struct {
 		Data   []rawUpstreamModel `json:"data"`
@@ -310,6 +316,8 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 				if inP <= 0 {
 					if v := parseFlexibleFloat(m.Pricing["prompt"]); v > 0 {
 						inP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["promptTextTokens"]); v > 0 {
+						inP = normalizePricePer1M(v, true)
 					} else if v := parseFlexibleFloat(m.Pricing["input_per_1m"]); v > 0 {
 						inP = v
 					} else if v := parseFlexibleFloat(m.Pricing["input"]); v > 0 {
@@ -321,6 +329,8 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 						cacheP = normalizePricePer1M(v, true)
 					} else if v := parseFlexibleFloat(m.Pricing["cache_read"]); v > 0 {
 						cacheP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["promptCachedTokens"]); v > 0 {
+						cacheP = normalizePricePer1M(v, true)
 					} else if v := parseFlexibleFloat(m.Pricing["cache_per_1m"]); v > 0 {
 						cacheP = v
 					} else if v := parseFlexibleFloat(m.Pricing["cache"]); v > 0 {
@@ -330,12 +340,20 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 				if outP <= 0 {
 					if v := parseFlexibleFloat(m.Pricing["completion"]); v > 0 {
 						outP = normalizePricePer1M(v, true)
+					} else if v := parseFlexibleFloat(m.Pricing["completionTextTokens"]); v > 0 {
+						outP = normalizePricePer1M(v, true)
 					} else if v := parseFlexibleFloat(m.Pricing["output_per_1m"]); v > 0 {
 						outP = v
 					} else if v := parseFlexibleFloat(m.Pricing["output"]); v > 0 {
 						outP = normalizePricePer1M(v, false)
 					}
 				}
+			}
+			topCtx := 0
+			topOut := 0
+			if m.TopProvider != nil {
+				topCtx = int(parseFlexibleFloat(m.TopProvider["context_length"]))
+				topOut = int(parseFlexibleFloat(m.TopProvider["max_completion_tokens"]))
 			}
 			out = append(out, UpstreamModelInfo{
 				ID: m.ID,
@@ -346,6 +364,7 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 					m.MaxModelLen,
 					m.InputTokenLimit,
 					m.MaxInputTokens,
+					topCtx,
 				),
 				MaxOutput: firstPositiveInt(
 					m.MaxCompletionTokens,
@@ -353,10 +372,13 @@ func callUpstreamModelsProbeWithMeta(ctx context.Context, baseURL, apiKey string
 					m.OutputTokenLimit,
 					m.MaxOutputCamel,
 					m.MaxTokens,
+					topOut,
 				),
-				InputPrice:  inP,
-				CachePrice:  cacheP,
-				OutputPrice: outP,
+				InputPrice:      inP,
+				CachePrice:      cacheP,
+				OutputPrice:     outP,
+				PriceLabel:      strings.TrimSpace(m.PriceLabel),
+				QuotaMultiplier: m.QuotaMultiplier,
 			})
 		}
 	}
