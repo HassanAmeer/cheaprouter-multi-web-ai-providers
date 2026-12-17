@@ -1,5 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 
 const PORT = Number(process.env.SQLITE_PORT || 20131)
@@ -1976,20 +1978,29 @@ Bun.serve({
               })
           : [],
         rotationStrategy:
-          current.rotationStrategy === 'random' || current.rotationStrategy === 'failover'
+          current.rotationStrategy === 'round-robin' || current.rotationStrategy === 'random'
             ? current.rotationStrategy
-            : 'round-robin',
+            : 'failover',
+        rotationTrigger: current.rotationTrigger === 'every_request' ? 'every_request' : 'on_limit',
+        rotationOrder:
+          current.rotationOrder === 'sequential' || current.rotationOrder === 'random'
+            ? current.rotationOrder
+            : 'loop',
+        fallbackConditions: Array.isArray(current.fallbackConditions)
+          ? current.fallbackConditions.map(String)
+          : ['429', '403', '401', '5xx', 'network'],
         proxyProviders: Array.isArray(current.proxyProviders) ? current.proxyProviders.map(String) : [],
         autoFallbackOnLimit: current.autoFallbackOnLimit !== false,
         autoRotateKeylessOn429: current.autoRotateKeylessOn429 !== false,
         keylessRouteTarget:
-          current.keylessRouteTarget === 'proxy' || current.keylessRouteTarget === 'warp'
+          current.keylessRouteTarget === 'both' || current.keylessRouteTarget === 'warp'
             ? current.keylessRouteTarget
-            : 'both',
+            : 'proxy',
         warpEnabled: Boolean(current.warpEnabled),
         warpMode: typeof current.warpMode === 'string' ? current.warpMode : 'proxy',
         warpSocksUrl: typeof current.warpSocksUrl === 'string' ? current.warpSocksUrl : 'socks5://127.0.0.1:40000',
         warpLicenseKey: typeof current.warpLicenseKey === 'string' ? current.warpLicenseKey : '',
+        warpAcceptTos: Boolean(current.warpAcceptTos),
         warpProviders: Array.isArray(current.warpProviders) ? current.warpProviders.map(String) : [],
       }
       if (method === 'GET') {
@@ -2018,6 +2029,17 @@ Bun.serve({
             body.rotationStrategy === 'random' || body.rotationStrategy === 'failover' || body.rotationStrategy === 'round-robin'
               ? body.rotationStrategy
               : defaultConfig.rotationStrategy,
+          rotationTrigger:
+            body.rotationTrigger === 'every_request' || body.rotationTrigger === 'on_limit'
+              ? body.rotationTrigger
+              : defaultConfig.rotationTrigger,
+          rotationOrder:
+            body.rotationOrder === 'loop' || body.rotationOrder === 'sequential' || body.rotationOrder === 'random'
+              ? body.rotationOrder
+              : defaultConfig.rotationOrder,
+          fallbackConditions: Array.isArray(body.fallbackConditions)
+            ? body.fallbackConditions.map(String)
+            : defaultConfig.fallbackConditions,
           proxyProviders: Array.isArray(body.proxyProviders) ? body.proxyProviders.map(String) : defaultConfig.proxyProviders,
           autoFallbackOnLimit:
             body.autoFallbackOnLimit !== undefined ? Boolean(body.autoFallbackOnLimit) : defaultConfig.autoFallbackOnLimit,
@@ -2033,6 +2055,7 @@ Bun.serve({
           warpMode: typeof body.warpMode === 'string' ? body.warpMode : defaultConfig.warpMode,
           warpSocksUrl: typeof body.warpSocksUrl === 'string' ? body.warpSocksUrl.trim() : defaultConfig.warpSocksUrl,
           warpLicenseKey: typeof body.warpLicenseKey === 'string' ? body.warpLicenseKey.trim() : defaultConfig.warpLicenseKey,
+          warpAcceptTos: body.warpAcceptTos !== undefined ? Boolean(body.warpAcceptTos) : defaultConfig.warpAcceptTos,
           warpProviders: Array.isArray(body.warpProviders) ? body.warpProviders.map(String) : defaultConfig.warpProviders,
         }
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
@@ -2098,8 +2121,38 @@ Bun.serve({
       const all = getAllSettings()
       const cfg = (all.proxyIpConfig && typeof all.proxyIpConfig === 'object' ? all.proxyIpConfig : {}) as Record<string, unknown>
       const mode = typeof cfg.warpMode === 'string' && cfg.warpMode ? cfg.warpMode : 'proxy'
-      Bun.spawnSync([status.path, 'registration', 'new'], { stdout: 'pipe', stderr: 'pipe' })
+      const acceptTos = Boolean(cfg.warpAcceptTos)
+      const regShow = Bun.spawnSync([status.path, 'registration', 'show'], { stdout: 'pipe', stderr: 'pipe' })
+      if (regShow.exitCode !== 0) {
+        if (!acceptTos) {
+          return json({
+            ok: false,
+            error: 'Please accept Cloudflare WARP Terms of Service & Policy in the UI before connecting.',
+            ...status,
+          })
+        }
+        const regNew = Bun.spawnSync([status.path, '--accept-tos', 'registration', 'new'], { stdout: 'pipe', stderr: 'pipe' })
+        if (regNew.exitCode !== 0) {
+          return json({
+            ok: false,
+            error: new TextDecoder().decode(regNew.stderr).trim() || 'WARP registration failed',
+            ...getWarpCliStatus(),
+          })
+        }
+      }
+      if (typeof cfg.warpLicenseKey === 'string' && cfg.warpLicenseKey.trim()) {
+        Bun.spawnSync([status.path, 'registration', 'license', cfg.warpLicenseKey.trim()], { stdout: 'pipe', stderr: 'pipe' })
+      }
       Bun.spawnSync([status.path, 'mode', mode], { stdout: 'pipe', stderr: 'pipe' })
+      if (mode === 'proxy' && typeof cfg.warpSocksUrl === 'string' && cfg.warpSocksUrl.trim()) {
+        try {
+          const parsedWarpUrl = new URL(cfg.warpSocksUrl.trim())
+          const port = parsedWarpUrl.port ? Number(parsedWarpUrl.port) : 0
+          if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+            Bun.spawnSync([status.path, 'proxy', 'port', String(port)], { stdout: 'pipe', stderr: 'pipe' })
+          }
+        } catch {}
+      }
       const conn = Bun.spawnSync([status.path, 'connect'], { stdout: 'pipe', stderr: 'pipe' })
       const next = getWarpCliStatus()
       return json({
@@ -2587,6 +2640,8 @@ function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
   fallbackProxyUrls: string[]
   autoFallbackOnLimit: boolean
   rotationStrategy: string
+  rotationTrigger: 'on_limit' | 'every_request'
+  rotationOrder: 'loop' | 'sequential' | 'random'
   source: 'proxy' | 'warp' | 'none'
 } {
   const all = getAllSettings()
@@ -2596,9 +2651,16 @@ function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
   const autoFallbackOnLimit = cfg.autoFallbackOnLimit !== false
   const autoRotateKeylessOn429 = cfg.autoRotateKeylessOn429 !== false
   const keylessRouteTarget =
-    cfg.keylessRouteTarget === 'proxy' || cfg.keylessRouteTarget === 'warp' ? cfg.keylessRouteTarget : 'both'
+    cfg.keylessRouteTarget === 'both' || cfg.keylessRouteTarget === 'warp' ? cfg.keylessRouteTarget : 'proxy'
   const rotationStrategy =
-    cfg.rotationStrategy === 'random' || cfg.rotationStrategy === 'failover' ? cfg.rotationStrategy : 'round-robin'
+    cfg.rotationStrategy === 'round-robin' || cfg.rotationStrategy === 'random' ? cfg.rotationStrategy : 'failover'
+  const rotationTrigger: 'on_limit' | 'every_request' =
+    cfg.rotationTrigger === 'every_request' ? 'every_request' : 'on_limit'
+  const rotationOrder: 'loop' | 'sequential' | 'random' =
+    cfg.rotationOrder === 'sequential' || cfg.rotationOrder === 'random' ? cfg.rotationOrder : 'loop'
+  const fallbackConditions = Array.isArray(cfg.fallbackConditions)
+    ? cfg.fallbackConditions.map(String)
+    : ['429', '403', '401', '5xx', 'network']
   const proxyProviders = Array.isArray(cfg.proxyProviders) ? cfg.proxyProviders.map(String) : []
   const warpProviders = Array.isArray(cfg.warpProviders) ? cfg.warpProviders.map(String) : []
 
@@ -2637,10 +2699,10 @@ function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
 
   let rotatedProxies: string[] = []
   if (hasProxy) {
-    if (rotationStrategy === 'random' && proxyCandidates.length > 1) {
+    if (rotationOrder === 'random' && proxyCandidates.length > 1) {
       const startIdx = Math.floor(Math.random() * proxyCandidates.length)
       rotatedProxies = [...proxyCandidates.slice(startIdx), ...proxyCandidates.slice(0, startIdx)]
-    } else if (rotationStrategy === 'round-robin' && proxyCandidates.length > 1) {
+    } else if (rotationOrder === 'loop' && proxyCandidates.length > 1) {
       const key = pid || '__global__'
       const idx = (providerRotationIdx.get(key) ?? 0) % proxyCandidates.length
       providerRotationIdx.set(key, (idx + 1) % proxyCandidates.length)
@@ -2656,12 +2718,339 @@ function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
   }
 
   if (rotatedProxies.length > 0) {
-    return { primaryProxyUrl: rotatedProxies[0], fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, source: 'proxy' }
+    return { primaryProxyUrl: rotatedProxies[0], fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, rotationTrigger, rotationOrder, fallbackConditions, source: 'proxy' }
   }
   if (hasWarp && warpUrl) {
-    return { primaryProxyUrl: warpUrl, fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, source: 'warp' }
+    return { primaryProxyUrl: warpUrl, fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, rotationTrigger, rotationOrder, fallbackConditions, source: 'warp' }
   }
-  return { primaryProxyUrl: null, fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, source: 'none' }
+  return { primaryProxyUrl: null, fallbackProxyUrls, autoFallbackOnLimit, rotationStrategy, rotationTrigger, rotationOrder, fallbackConditions, source: 'none' }
+}
+
+function shouldRotateOnStatus(status: number, conditions: string[]): boolean {
+  if (status === 429 && conditions.includes('429')) return true
+  if (status === 403 && conditions.includes('403')) return true
+  if (status === 401 && conditions.includes('401')) return true
+  if (status >= 500 && status <= 599 && conditions.includes('5xx')) return true
+  return false
+}
+
+const socksBridgeCache = new Map<string, Promise<string>>()
+
+function isSocksProxyUrl(proxyUrl: string): boolean {
+  return /^socks5h?:\/\//i.test(proxyUrl)
+}
+
+function parseHostPort(authority: string, defaultPort: number): { host: string; port: number } {
+  if (authority.startsWith('[')) {
+    const endIdx = authority.indexOf(']')
+    if (endIdx !== -1) {
+      const host = authority.slice(1, endIdx)
+      const rest = authority.slice(endIdx + 1)
+      const port = rest.startsWith(':') ? Number(rest.slice(1)) : defaultPort
+      return { host, port: Number.isInteger(port) && port > 0 ? port : defaultPort }
+    }
+  }
+  const colonIdx = authority.lastIndexOf(':')
+  if (colonIdx !== -1) {
+    const host = authority.slice(0, colonIdx)
+    const port = Number(authority.slice(colonIdx + 1))
+    return { host, port: Number.isInteger(port) && port > 0 ? port : defaultPort }
+  }
+  return { host: authority, port: defaultPort }
+}
+
+function openSocks5Tunnel(
+  socksHost: string,
+  socksPort: number,
+  targetHost: string,
+  targetPort: number,
+  username?: string,
+  password?: string,
+): Promise<{ socket: net.Socket; initialData: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: socksHost, port: socksPort })
+    let buf = Buffer.alloc(0)
+    let settled = false
+    let waitingNeed = 0
+    let waitingResolve: (() => void) | null = null
+    let waitingReject: ((err: Error) => void) | null = null
+
+    const fail = (err: Error) => {
+      if (settled) return
+      settled = true
+      if (waitingReject) {
+        const rej = waitingReject
+        waitingResolve = null
+        waitingReject = null
+        rej(err)
+      }
+      socket.destroy()
+      reject(err)
+    }
+
+    const onData = (chunk: Buffer) => {
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk])
+      if (waitingResolve && buf.length >= waitingNeed) {
+        const res = waitingResolve
+        waitingResolve = null
+        waitingReject = null
+        waitingNeed = 0
+        res()
+      }
+    }
+
+    const onError = (err: Error) => fail(err)
+    const onClose = () => fail(new Error('SOCKS5 socket closed before handshake completed'))
+
+    socket.on('data', onData)
+    socket.once('error', onError)
+    socket.once('close', onClose)
+
+    const readBytes = (n: number): Promise<Buffer> => {
+      if (buf.length >= n) {
+        const out = buf.subarray(0, n)
+        buf = buf.subarray(n)
+        return Promise.resolve(out)
+      }
+      return new Promise((res, rej) => {
+        waitingNeed = n
+        waitingResolve = () => {
+          const out = buf.subarray(0, n)
+          buf = buf.subarray(n)
+          res(out)
+        }
+        waitingReject = rej
+      })
+    }
+
+    socket.once('connect', async () => {
+      try {
+        const hasAuth = Boolean(username || password)
+        const greeting = hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00])
+        socket.write(greeting)
+
+        const methodReply = await readBytes(2)
+        if (methodReply[0] !== 0x05) {
+          throw new Error(`Invalid SOCKS5 version: ${methodReply[0]}`)
+        }
+        const method = methodReply[1]
+        if (method === 0xff) {
+          throw new Error('SOCKS5 proxy rejected all authentication methods')
+        }
+        if (method === 0x02) {
+          if (!hasAuth) {
+            throw new Error('SOCKS5 proxy requested username/password authentication')
+          }
+          const userBuf = Buffer.from(username || '', 'utf8')
+          const passBuf = Buffer.from(password || '', 'utf8')
+          if (userBuf.length > 255 || passBuf.length > 255) {
+            throw new Error('SOCKS5 credentials exceed 255 bytes')
+          }
+          const authReq = Buffer.concat([
+            Buffer.from([0x01, userBuf.length]),
+            userBuf,
+            Buffer.from([passBuf.length]),
+            passBuf,
+          ])
+          socket.write(authReq)
+          const authReply = await readBytes(2)
+          if (authReply[1] !== 0x00) {
+            throw new Error(`SOCKS5 authentication failed with status ${authReply[1]}`)
+          }
+        } else if (method !== 0x00) {
+          throw new Error(`Unsupported SOCKS5 auth method: ${method}`)
+        }
+
+        let addrBytes: Buffer
+        if (net.isIPv4(targetHost)) {
+          addrBytes = Buffer.from([0x01, ...targetHost.split('.').map((part) => Number(part))])
+        } else {
+          const hostBuf = Buffer.from(targetHost, 'utf8')
+          if (hostBuf.length > 255) {
+            throw new Error('SOCKS5 target hostname exceeds 255 bytes')
+          }
+          addrBytes = Buffer.concat([Buffer.from([0x03, hostBuf.length]), hostBuf])
+        }
+        const portBuf = Buffer.alloc(2)
+        portBuf.writeUInt16BE(targetPort, 0)
+        const connectReq = Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), addrBytes, portBuf])
+        socket.write(connectReq)
+
+        const connectHead = await readBytes(4)
+        if (connectHead[0] !== 0x05) {
+          throw new Error(`Invalid SOCKS5 connect reply version: ${connectHead[0]}`)
+        }
+        if (connectHead[1] !== 0x00) {
+          throw new Error(`SOCKS5 CONNECT failed with reply code ${connectHead[1]}`)
+        }
+        const atyp = connectHead[3]
+        if (atyp === 0x01) {
+          await readBytes(6)
+        } else if (atyp === 0x04) {
+          await readBytes(18)
+        } else if (atyp === 0x03) {
+          const lenBuf = await readBytes(1)
+          await readBytes(lenBuf[0] + 2)
+        } else {
+          throw new Error(`Unsupported SOCKS5 ATYP in reply: ${atyp}`)
+        }
+
+        if (settled) return
+        settled = true
+        socket.off('data', onData)
+        socket.off('error', onError)
+        socket.off('close', onClose)
+        const initialData = buf
+        buf = Buffer.alloc(0)
+        resolve({ socket, initialData })
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  })
+}
+
+function pipeSockets(a: net.Socket, b: net.Socket, initialBToA?: Buffer): void {
+  if (initialBToA && initialBToA.length > 0 && a.writable) {
+    a.write(initialBToA)
+  }
+  a.pipe(b)
+  b.pipe(a)
+  const cleanup = () => {
+    if (!a.destroyed) a.destroy()
+    if (!b.destroyed) b.destroy()
+  }
+  a.on('error', cleanup)
+  b.on('error', cleanup)
+  a.on('close', cleanup)
+  b.on('close', cleanup)
+}
+
+function getHttpBridgeForSocksProxy(socksUrl: string): Promise<string> {
+  const cached = socksBridgeCache.get(socksUrl)
+  if (cached) return cached
+
+  const promise = new Promise<string>((resolve, reject) => {
+    let parsed: URL
+    try {
+      parsed = new URL(socksUrl)
+    } catch (err) {
+      socksBridgeCache.delete(socksUrl)
+      reject(err instanceof Error ? err : new Error('Invalid SOCKS5 URL'))
+      return
+    }
+
+    const socksHost = parsed.hostname.replace(/^\[|\]$/g, '')
+    const socksPort = parsed.port ? Number(parsed.port) : 1080
+    const username = parsed.username ? decodeURIComponent(parsed.username) : undefined
+    const password = parsed.password ? decodeURIComponent(parsed.password) : undefined
+
+    const server = http.createServer(async (req, res) => {
+      try {
+        const targetUrl = new URL(req.url || '/', req.headers.host ? `http://${req.headers.host}` : undefined)
+        const targetHost = targetUrl.hostname.replace(/^\[|\]$/g, '')
+        const targetPort = targetUrl.port ? Number(targetUrl.port) : 80
+        const { socket: socksSocket } = await openSocks5Tunnel(
+          socksHost,
+          socksPort,
+          targetHost,
+          targetPort,
+          username,
+          password,
+        )
+
+        const forwardHeaders: Record<string, string | string[] | undefined> = { ...req.headers }
+        delete forwardHeaders['proxy-connection']
+        delete forwardHeaders['proxy-authorization']
+        if (!forwardHeaders.host) {
+          forwardHeaders.host = targetUrl.host
+        }
+
+        const proxyReq = http.request(
+          {
+            hostname: targetHost,
+            port: targetPort,
+            path: `${targetUrl.pathname}${targetUrl.search}`,
+            method: req.method || 'GET',
+            headers: forwardHeaders,
+            agent: false,
+            createConnection: () => socksSocket,
+          } as http.RequestOptions,
+          (proxyRes) => {
+            res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
+            proxyRes.pipe(res)
+          },
+        )
+        proxyReq.on('error', () => {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'text/plain' })
+          }
+          res.end('Bad Gateway')
+        })
+        req.pipe(proxyReq)
+      } catch {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'text/plain' })
+        }
+        res.end('Bad Gateway')
+      }
+    })
+
+    server.on('connect', async (req, clientSocket, head) => {
+      try {
+        const { host, port } = parseHostPort(req.url || '', 443)
+        const { socket: socksSocket, initialData } = await openSocks5Tunnel(
+          socksHost,
+          socksPort,
+          host,
+          port,
+          username,
+          password,
+        )
+        if (!clientSocket.writable) {
+          socksSocket.destroy()
+          return
+        }
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head && head.length > 0) {
+          socksSocket.write(head)
+        }
+        pipeSockets(clientSocket as net.Socket, socksSocket, initialData)
+      } catch {
+        if (clientSocket.writable) {
+          clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+        }
+        clientSocket.destroy()
+      }
+    })
+
+    server.once('error', (err) => {
+      socksBridgeCache.delete(socksUrl)
+      reject(err)
+    })
+
+    server.listen(0, '127.0.0.1', () => {
+      server.unref()
+      const addr = server.address()
+      if (!addr || typeof addr === 'string') {
+        socksBridgeCache.delete(socksUrl)
+        reject(new Error('Failed to bind local SOCKS5 HTTP bridge'))
+        return
+      }
+      resolve(`http://127.0.0.1:${addr.port}`)
+    })
+  })
+
+  socksBridgeCache.set(socksUrl, promise)
+  return promise
+}
+
+async function resolveFetchProxyUrl(proxyUrl: string | null): Promise<string | null> {
+  if (!proxyUrl) return null
+  if (isSocksProxyUrl(proxyUrl)) {
+    return getHttpBridgeForSocksProxy(proxyUrl)
+  }
+  return proxyUrl
 }
 
 async function fetchWithProviderProxy(
@@ -2670,23 +3059,27 @@ async function fetchWithProviderProxy(
   init: RequestInit,
   isKeyless = false,
 ): Promise<Response> {
-  const { primaryProxyUrl, fallbackProxyUrls, autoFallbackOnLimit } = resolveProviderProxyUrls(providerId, isKeyless)
-  const shouldRotate = autoFallbackOnLimit || isKeyless
+  const { primaryProxyUrl, fallbackProxyUrls, autoFallbackOnLimit, rotationTrigger, fallbackConditions } =
+    resolveProviderProxyUrls(providerId, isKeyless)
+  const shouldRotate = autoFallbackOnLimit || isKeyless || rotationTrigger === 'on_limit'
+  const startProxy = rotationTrigger === 'every_request' ? primaryProxyUrl : null
   let res: Response | null = null
   try {
-    const firstOpts = primaryProxyUrl ? ({ ...init, proxy: primaryProxyUrl } as RequestInit) : init
+    const resolvedStartProxy = await resolveFetchProxyUrl(startProxy)
+    const firstOpts = resolvedStartProxy ? ({ ...init, proxy: resolvedStartProxy } as RequestInit) : init
     res = await fetch(targetUrl, firstOpts)
-    if (!shouldRotate || (res.status !== 429 && res.status !== 403 && res.status !== 401)) {
+    if (!shouldRotate || !shouldRotateOnStatus(res.status, fallbackConditions)) {
       return res
     }
   } catch (err) {
-    if (!shouldRotate || fallbackProxyUrls.length === 0) throw err
+    if (!shouldRotate || !fallbackConditions.includes('network') || fallbackProxyUrls.length === 0) throw err
   }
   for (const altProxy of fallbackProxyUrls) {
-    if (!altProxy || altProxy === primaryProxyUrl) continue
+    if (!altProxy || altProxy === startProxy) continue
     try {
-      const retryRes = await fetch(targetUrl, { ...init, proxy: altProxy } as RequestInit)
-      if (retryRes.ok || (retryRes.status !== 429 && retryRes.status !== 403)) {
+      const resolvedAltProxy = await resolveFetchProxyUrl(altProxy)
+      const retryRes = await fetch(targetUrl, { ...init, proxy: resolvedAltProxy } as RequestInit)
+      if (retryRes.ok || !shouldRotateOnStatus(retryRes.status, fallbackConditions)) {
         return retryRes
       }
       res = retryRes

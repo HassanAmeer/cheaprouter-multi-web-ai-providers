@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api, type Connection, type ProxyPool } from '../api/client'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import { Check, Copy, Download, Globe, Loader2, Plus, RefreshCw, Save, Search, Shield, Terminal, Trash2, Wifi } from 'lucide-svelte'
 
   interface Props {
@@ -23,16 +24,28 @@
   let proxyUrl = $state('')
   let proxyList = $state<Array<{ url: string; label?: string; enabled: boolean }>>([])
   let newProxyInput = $state('')
-  let rotationStrategy = $state<'round-robin' | 'random' | 'failover'>('round-robin')
+  let rotationStrategy = $state<'round-robin' | 'random' | 'failover'>('failover')
+  let rotationTrigger = $state<'on_limit' | 'every_request'>('on_limit')
+  let rotationOrder = $state<'loop' | 'sequential' | 'random'>('loop')
+  let fallbackConditions = $state<string[]>(['429', '403', '401', '5xx', 'network'])
+
+  const ROTATION_CONDITIONS = [
+    { id: '429', label: '429 Rate Limit' },
+    { id: '403', label: '403 IP Ban / CF Block' },
+    { id: '401', label: '401 Unauthorized' },
+    { id: '5xx', label: '5xx Server Error (500-504)' },
+    { id: 'network', label: 'Timeout / Network Error' },
+  ]
   let proxyProviders = $state<string[]>([])
   let autoFallbackOnLimit = $state(true)
   let autoRotateKeylessOn429 = $state(true)
-  let keylessRouteTarget = $state<'proxy' | 'warp' | 'both'>('both')
+  let keylessRouteTarget = $state<'proxy' | 'warp' | 'both'>('proxy')
 
   let warpEnabled = $state(false)
   let warpMode = $state('proxy')
   let warpSocksUrl = $state('socks5://127.0.0.1:40000')
   let warpLicenseKey = $state('')
+  let warpAcceptTos = $state(false)
   let warpProviders = $state<string[]>([])
 
   let warpStatus = $state<{
@@ -106,15 +119,21 @@
         proxyPoolId = cfg.proxyPoolId || ''
         proxyUrl = cfg.proxyUrl || ''
         proxyList = Array.isArray(cfg.proxyList) ? cfg.proxyList : []
-        rotationStrategy = cfg.rotationStrategy || 'round-robin'
+        rotationStrategy = cfg.rotationStrategy || 'failover'
+        rotationTrigger = cfg.rotationTrigger || 'on_limit'
+        rotationOrder = cfg.rotationOrder || 'loop'
+        fallbackConditions = Array.isArray(cfg.fallbackConditions)
+          ? cfg.fallbackConditions
+          : ['429', '403', '401', '5xx', 'network']
         proxyProviders = Array.isArray(cfg.proxyProviders) ? cfg.proxyProviders : []
         autoFallbackOnLimit = cfg.autoFallbackOnLimit !== false
         autoRotateKeylessOn429 = cfg.autoRotateKeylessOn429 !== false
-        keylessRouteTarget = cfg.keylessRouteTarget || 'both'
+        keylessRouteTarget = cfg.keylessRouteTarget || 'proxy'
         warpEnabled = Boolean(cfg.warpEnabled)
         warpMode = cfg.warpMode || 'proxy'
         warpSocksUrl = cfg.warpSocksUrl || 'socks5://127.0.0.1:40000'
         warpLicenseKey = cfg.warpLicenseKey || ''
+        warpAcceptTos = Boolean(cfg.warpAcceptTos)
         warpProviders = Array.isArray(cfg.warpProviders) ? cfg.warpProviders : []
       }
     } finally {
@@ -132,6 +151,9 @@
         proxyUrl: proxyUrl.trim(),
         proxyList,
         rotationStrategy,
+        rotationTrigger,
+        rotationOrder,
+        fallbackConditions,
         proxyProviders,
         autoFallbackOnLimit,
         autoRotateKeylessOn429,
@@ -140,6 +162,7 @@
         warpMode,
         warpSocksUrl: warpSocksUrl.trim(),
         warpLicenseKey: warpLicenseKey.trim(),
+        warpAcceptTos,
         warpProviders,
       })
       if (showToast) {
@@ -279,6 +302,7 @@
         statusText: res.statusText,
       }
       if (!res.ok && res.error) {
+        warpFeedback = { kind: 'err', text: res.error }
         statusMsg = { kind: 'err', text: res.error }
       }
     } catch (err) {
@@ -391,71 +415,109 @@
         </button>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <label class="flex flex-col gap-1">
-          <span class="text-xs font-medium text-text-muted">IP Rotation Strategy</span>
-          <select
-            bind:value={rotationStrategy}
-            onchange={() => void saveConfig(false)}
-            class="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text-main"
-          >
-            <option value="round-robin">Round-Robin (Rotate every request)</option>
-            <option value="random">Random IP per request</option>
-            <option value="failover">Failover only on Limit / Ban</option>
-          </select>
-        </label>
+      <div class="space-y-2.5">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1">
+            <span class="text-xs font-medium text-text-muted">IP Rotation Condition</span>
+            <CustomSelect
+              bind:value={rotationTrigger}
+              ariaLabel="IP Rotation Condition"
+              size="md"
+              options={[
+                { value: 'on_limit', label: 'On Limit / Error Conditions' },
+                { value: 'every_request', label: 'Every Request' },
+              ]}
+              onChange={() => void saveConfig(false)}
+            />
+          </div>
 
-        <label class="flex flex-col gap-1">
-          <span class="text-xs font-medium text-text-muted">Proxy Pool (optional)</span>
-          <select
-            bind:value={proxyPoolId}
-            class="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text-main"
-          >
-            <option value="">Use Rotating Proxy List / URL</option>
-            {#each proxyPools as pool (pool.id)}
-              <option value={pool.id}>{pool.name} ({pool.proxyUrl})</option>
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-text-muted">Auto-Rotate Keyless / Free Providers on 429</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoRotateKeylessOn429}
+                aria-label="Auto-Rotate Keyless / Free Providers on 429"
+                onclick={() => {
+                  autoRotateKeylessOn429 = !autoRotateKeylessOn429
+                  void saveConfig(false)
+                }}
+                class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {autoRotateKeylessOn429 ? 'bg-emerald-500' : 'bg-zinc-700'}"
+              >
+                <span
+                  class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {autoRotateKeylessOn429 ? 'translate-x-4' : 'translate-x-0'}"
+                ></span>
+              </button>
+            </div>
+            <CustomSelect
+              bind:value={keylessRouteTarget}
+              ariaLabel="Keyless 429 rotation target"
+              disabled={!autoRotateKeylessOn429}
+              size="md"
+              align="right"
+              options={[
+                { value: 'proxy', label: 'Proxy IP Only' },
+                { value: 'warp', label: 'Cloudflare WARP Only' },
+                { value: 'both', label: 'Proxy IP + Cloudflare WARP' },
+              ]}
+              onChange={() => void saveConfig(false)}
+            />
+          </div>
+        </div>
+
+        {#if rotationTrigger === 'on_limit'}
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#each ROTATION_CONDITIONS as cond (cond.id)}
+              {@const active = fallbackConditions.includes(cond.id)}
+              <button
+                type="button"
+                onclick={() => {
+                  fallbackConditions = active
+                    ? fallbackConditions.filter((c) => c !== cond.id)
+                    : [...fallbackConditions, cond.id]
+                  void saveConfig(false)
+                }}
+                class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer {active
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-border bg-surface text-text-muted hover:text-text-main'}"
+              >
+                <Check class="w-3 h-3 {active ? 'opacity-100' : 'opacity-25'}" />
+                <span>{cond.label}</span>
+              </button>
             {/each}
-          </select>
-        </label>
-
-        <label class="flex flex-col gap-1">
-          <span class="text-xs font-medium text-text-muted">Single Fallback Proxy URL (optional)</span>
-          <input
-            bind:value={proxyUrl}
-            placeholder="http://user:pass@host:port or socks5://127.0.0.1:1080"
-            class="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text-main"
-          />
-        </label>
+          </div>
+        {/if}
       </div>
 
-      <!-- Multi-Proxy IP Rotation List -->
+      <!-- List of Proxies -->
       <div class="rounded-xl border border-border/80 bg-surface p-3.5 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
           <div>
             <div class="text-xs font-semibold text-text-main">
-              Rotating Proxy IPs ({proxyList.filter((p) => p.enabled).length} active / {proxyList.length} total)
+              List of Proxies ({proxyList.filter((p) => p.enabled).length} active / {proxyList.length} total)
             </div>
             <div class="text-[11px] text-text-muted">
               Add one or more HTTP/HTTPS/SOCKS5 proxies (one per line) to rotate IPs for checked providers.
             </div>
           </div>
-        </div>
-
-        <div class="flex flex-col sm:flex-row gap-2">
-          <textarea
-            bind:value={newProxyInput}
-            rows="2"
-            placeholder="http://user:pass@ip1:port&#10;socks5://user:pass@ip2:port"
-            class="flex-1 min-w-0 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs font-mono text-text-main"
-          ></textarea>
           <button
             type="button"
             onclick={addProxiesFromInput}
-            class="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer shrink-0 self-start sm:self-stretch"
+            class="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer shrink-0"
           >
             <Plus class="w-3.5 h-3.5" />
             <span>Add Proxies</span>
           </button>
+        </div>
+
+        <div>
+          <textarea
+            bind:value={newProxyInput}
+            rows="2"
+            placeholder="http://user:pass@ip1:port&#10;socks5://user:pass@ip2:port"
+            class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs font-mono text-text-main"
+          ></textarea>
         </div>
 
         {#if proxyList.length > 0}
@@ -494,63 +556,32 @@
         {/if}
       </div>
 
-      <div class="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-surface px-3 py-2.5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-border/70 bg-surface px-3 py-2.5">
         <div>
           <div class="text-xs font-semibold text-text-main">Auto-Fallback on Limit / Ban (429 / 403)</div>
           <div class="text-[11px] text-text-muted">
             Automatically switch to the provider's configured Proxy / WARP IP when a rate limit or IP ban occurs.
           </div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={autoFallbackOnLimit}
-          aria-label="Toggle auto-fallback on limit or ban"
-          onclick={() => {
-            autoFallbackOnLimit = !autoFallbackOnLimit
-            void saveConfig(false)
-          }}
-          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {autoFallbackOnLimit ? 'bg-emerald-500' : 'bg-zinc-700'}"
-        >
-          <span
-            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {autoFallbackOnLimit ? 'translate-x-4' : 'translate-x-0'}"
-          ></span>
-        </button>
-      </div>
-
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-border/70 bg-surface px-3 py-2.5">
-        <div>
-          <div class="text-xs font-semibold text-text-main">Auto-Rotate Keyless / Free Providers on 429</div>
-          <div class="text-[11px] text-text-muted">
-            For providers without an API key, automatically rotate IP on 429 using your chosen target below.
-          </div>
-        </div>
-        <div class="flex items-center gap-2.5 shrink-0">
-          <select
-            bind:value={keylessRouteTarget}
-            onchange={() => void saveConfig(false)}
-            disabled={!autoRotateKeylessOn429}
-            class="rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main disabled:opacity-50"
-          >
-            <option value="both">Proxy IP + Cloudflare WARP</option>
-            <option value="proxy">Proxy IP Only</option>
-            <option value="warp">Cloudflare WARP Only</option>
-          </select>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoRotateKeylessOn429}
-            aria-label="Toggle auto-rotate keyless providers on 429"
-            onclick={() => {
-              autoRotateKeylessOn429 = !autoRotateKeylessOn429
-              void saveConfig(false)
-            }}
-            class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {autoRotateKeylessOn429 ? 'bg-emerald-500' : 'bg-zinc-700'}"
-          >
-            <span
-              class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {autoRotateKeylessOn429 ? 'translate-x-4' : 'translate-x-0'}"
-            ></span>
-          </button>
+        <div class="inline-flex rounded-lg border border-border bg-surface-2 p-0.5 gap-0.5 shrink-0">
+          {#each [
+            { value: 'loop', label: 'Loop' },
+            { value: 'sequential', label: 'Sequential' },
+            { value: 'random', label: 'Random' },
+          ] as btn (btn.value)}
+            <button
+              type="button"
+              onclick={() => {
+                rotationOrder = btn.value as 'loop' | 'sequential' | 'random'
+                void saveConfig(false)
+              }}
+              class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer {rotationOrder === btn.value
+                ? 'bg-brand-600 text-white'
+                : 'text-text-muted hover:text-text-main'}"
+            >
+              {btn.label}
+            </button>
+          {/each}
         </div>
       </div>
     </div>
@@ -685,22 +716,26 @@
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <label class="flex flex-col gap-1">
+        <div class="flex flex-col gap-1">
           <span class="text-xs font-medium text-text-muted">WARP Mode</span>
-          <select
+          <CustomSelect
             bind:value={warpMode}
-            class="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text-main"
-          >
-            <option value="proxy">SOCKS5 Proxy (warp-cli proxy)</option>
-            <option value="warp">WARP Tunnel</option>
-            <option value="warp+doh">WARP + DoH</option>
-          </select>
-        </label>
+            ariaLabel="WARP Mode"
+            size="md"
+            options={[
+              { value: 'proxy', label: 'SOCKS5 Proxy (warp-cli proxy)' },
+              { value: 'warp', label: 'WARP Tunnel' },
+              { value: 'warp+doh', label: 'WARP + DoH' },
+            ]}
+            onChange={() => void saveConfig(false)}
+          />
+        </div>
 
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium text-text-muted">WARP SOCKS5 Endpoint</span>
           <input
             bind:value={warpSocksUrl}
+            onchange={() => void saveConfig(false)}
             placeholder="socks5://127.0.0.1:40000"
             class="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text-main"
           />
@@ -710,10 +745,35 @@
           <span class="text-xs font-medium text-text-muted">WARP+ License Key (optional)</span>
           <input
             bind:value={warpLicenseKey}
+            onchange={() => void saveConfig(false)}
             placeholder="Optional WARP+ key"
             class="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text-main"
           />
         </label>
+      </div>
+
+      <div class="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/60 px-3 py-2.5">
+        <div>
+          <div class="text-xs font-medium text-text-main">Accept Cloudflare WARP Terms of Service & Policy</div>
+          <p class="text-[11px] text-text-muted">
+            Required for first-time warp-cli registration (--accept-tos) from the UI without terminal prompts.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={warpAcceptTos}
+          aria-label="Accept Cloudflare WARP Terms of Service & Policy"
+          onclick={() => {
+            warpAcceptTos = !warpAcceptTos
+            void saveConfig(false)
+          }}
+          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {warpAcceptTos ? 'bg-emerald-500' : 'bg-zinc-700'}"
+        >
+          <span
+            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {warpAcceptTos ? 'translate-x-4' : 'translate-x-0'}"
+          ></span>
+        </button>
       </div>
     </div>
   {/if}

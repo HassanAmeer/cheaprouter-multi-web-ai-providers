@@ -13,8 +13,6 @@
     Key,
     Server,
     Search,
-    Cpu,
-    ExternalLink,
     ChevronDown,
     ChevronRight,
   } from 'lucide-svelte'
@@ -623,13 +621,63 @@
 
   async function resetUserLimits() {
     if (!user || resettingLimit) return
+    const targetPlan =
+      selectedPlan || availablePlans.find((p) => p.id === purchasedPlanId) || null
+    const confirmMsg = targetPlan
+      ? `Reset ${user.name || user.email || 'this user'}'s token usage to 0 and restore default limits for the "${targetPlan.name}" plan?`
+      : `Reset ${user.name || user.email || 'this user'}'s token usage and limits?`
+    if (typeof window !== 'undefined' && !window.confirm(confirmMsg)) {
+      return
+    }
     resettingLimit = true
     try {
-      await api.updateResellerUser({
-        id: user.id,
-        tokensUsed: 0,
-      })
-      notifications.success('User token usage & limits reset')
+      if (targetPlan) {
+        applyPlanPreset(targetPlan.id)
+        const now = new Date()
+        const activatedIso = now.toISOString()
+        const expiresIso =
+          targetPlan.period === 'daily'
+            ? new Date(now.getTime() + 86_400_000).toISOString()
+            : targetPlan.period === 'weekly'
+              ? new Date(now.getTime() + 7 * 86_400_000).toISOString()
+              : targetPlan.period === 'monthly'
+                ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
+                : undefined
+        const resetModelLimits = Object.values(selectedModelMap)
+        const resetBudget = resetModelLimits.reduce(
+          (sum, m) => (m.limitMode === 'limited' && m.tokenLimit > 0 ? sum + m.tokenLimit : sum),
+          0,
+        )
+        const resetMode: 'limited' | 'unlimited' = resetBudget > 0 ? 'limited' : 'unlimited'
+        const resetAllowed =
+          resetMode === 'unlimited' && resetModelLimits.length === 0
+            ? '*'
+            : resetModelLimits.map((m) => m.targetId).join(', ')
+        await api.updateResellerUser({
+          id: user.id,
+          planTier: targetPlan.name,
+          planMode: resetMode,
+          planActivatedAt: activatedIso,
+          planExpiresAt: expiresIso,
+          tokenBudget: resetBudget,
+          tokensUsed: 0,
+          allowedModels: resetAllowed,
+          modelLimits: resetModelLimits,
+        })
+        notifications.success(`Usage & limits reset to ${targetPlan.name} plan defaults`)
+      } else {
+        selectedModelMap = {}
+        formPlanMode = 'unlimited'
+        await api.updateResellerUser({
+          id: user.id,
+          planMode: 'unlimited',
+          tokenBudget: 0,
+          tokensUsed: 0,
+          allowedModels: '*',
+          modelLimits: [],
+        })
+        notifications.success('User token usage & limits reset')
+      }
       await loadDetail()
       await scope.loadWebsites()
     } catch (err) {
@@ -957,7 +1005,7 @@
     </div>
   {:else if user}
     <!-- Overview KPI Row -->
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
         <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Plan Mode</div>
         <div class="mt-1.5 flex items-center gap-2">
@@ -992,20 +1040,6 @@
           {formatNumber(user.tokensUsed)}
           <span class="text-xs font-normal text-text-muted">
             / {computedTokenBudget === 0 ? 'Unlimited' : formatTokensCompact(computedTokenBudget)}
-          </span>
-        </div>
-      </div>
-
-      <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
-        <div class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Pipe Models</div>
-        <div class="mt-1.5 flex items-center gap-2">
-          <Cpu class="h-4 w-4 text-brand-400" />
-          <span class="text-base font-bold text-text-main">
-            {effectivePlanMode === 'unlimited'
-              ? 'All Models (*)'
-              : limitedModelsCount > 0
-                ? `${limitedModelsCount} Limited · ${Math.max(0, bankLimits.length - limitedModelsCount)} Unlimited`
-                : `${bankLimits.length} Unlimited`}
           </span>
         </div>
       </div>
@@ -1090,7 +1124,7 @@
       </div>
 
       {#if profileExpanded}
-      <div class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label class="block space-y-1.5">
           <span class="text-xs font-medium text-text-muted">Name</span>
           <input
@@ -1110,101 +1144,8 @@
             class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>
-
-        <label class="block space-y-1.5">
-          <span class="text-xs font-medium text-text-muted">Subdomain / Endpoint</span>
-          <input
-            type="text"
-            bind:value={formSubdomain}
-            placeholder="https://api.example.com/v1"
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
-          />
-        </label>
-
-        <div class="block space-y-1.5">
-          <span class="text-xs font-medium text-text-muted">Plan Tier</span>
-          <CustomSelect
-            bind:value={formPlanTier}
-            ariaLabel="Plan Tier"
-            size="md"
-            options={[
-              { value: 'Free', label: 'Free' },
-              { value: 'starter', label: 'Starter' },
-              { value: 'pro', label: 'Pro' },
-              { value: 'enterprise', label: 'Enterprise' },
-            ]}
-          />
-        </div>
-
-        <label class="block space-y-1.5">
-          <span class="text-xs font-medium text-text-muted">RPM Limit (requests/min)</span>
-          <input
-            type="number"
-            min="0"
-            bind:value={formRpmLimit}
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
-          />
-        </label>
-
-        <div class="grid grid-cols-2 gap-2">
-          <label class="block space-y-1.5">
-            <span class="text-xs font-medium text-text-muted">Activated</span>
-            <input
-              type="date"
-              bind:value={formPlanActivatedAt}
-              class="w-full rounded-[9px] border border-border bg-surface-2 px-2.5 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
-            />
-          </label>
-          <label class="block space-y-1.5">
-            <span class="text-xs font-medium text-text-muted">Expires</span>
-            <input
-              type="date"
-              bind:value={formPlanExpiresAt}
-              class="w-full rounded-[9px] border border-border bg-surface-2 px-2.5 py-2 font-code text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
-            />
-          </label>
-        </div>
       </div>
       {/if}
-    </div>
-
-    <!-- Quick Sheet Triggers: API Keys & Custom Providers -->
-    <div class="flex flex-wrap items-center gap-3">
-      <button
-        type="button"
-        onclick={() => (showKeySheet = true)}
-        class="inline-flex items-center gap-2.5 rounded-[11px] border border-border-subtle bg-surface px-4 py-2.5 text-left hover:border-brand-500/40 hover:bg-surface-2/60 transition-colors cursor-pointer"
-        title="Open API Keys sheet"
-      >
-        <span class="rounded-lg bg-brand-500/15 p-1.5 text-brand-400">
-          <Key class="h-4 w-4" />
-        </span>
-        <span class="text-xs font-semibold text-text-main">API Keys</span>
-        <span class="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 px-2 py-0.5 font-code text-[11px]">
-          <span class="font-semibold text-emerald-400">{userApiKeys.filter((k) => k.isActive !== 0).length}</span>
-          <span class="text-text-subtle">/</span>
-          <span class="text-zinc-400">{userApiKeys.filter((k) => k.isActive === 0).length}</span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        onclick={() => (showCustomProviderSheet = true)}
-        class="inline-flex items-center gap-2.5 rounded-[11px] border border-border-subtle bg-surface px-4 py-2.5 text-left hover:border-sky-500/40 hover:bg-surface-2/60 transition-colors cursor-pointer"
-        title="Open Custom Providers sheet"
-      >
-        <span class="rounded-lg bg-sky-500/15 p-1.5 text-sky-400">
-          <Server class="h-4 w-4" />
-        </span>
-        <span class="text-xs font-semibold text-text-main">Custom Providers</span>
-        <span
-          class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-code text-[11px] font-semibold {userCustomProviders.length > 0
-            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-            : 'border-border bg-surface-2 text-text-muted'}"
-        >
-          {userCustomProviders.length > 0 ? `Connected · ${userCustomProviders.length}` : '0'}
-        </span>
-      </button>
     </div>
 
     <!-- Plan Mode & AI Model Limits -->
@@ -1277,23 +1218,20 @@
         </div>
       </div>
 
-        <!-- Choose from Pipe Models -->
+        <!-- Plan AI Models -->
         <div class="space-y-4 rounded-[11px] border border-border bg-surface-2/40 p-4">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="flex items-center gap-2">
               <h3 class="text-xs font-semibold uppercase tracking-wide text-text-main">
-                Choose from Pipe Models
+                Plan AI Models
               </h3>
-              <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold text-brand-400">
-                AI Models for Limited
-              </span>
 
               <!-- Info Icon with Tooltip -->
               <div class="relative inline-flex items-center">
                 <button
                   type="button"
-                  aria-label="Pipe Models info"
-                  title="Only AI models configured and active in Pipe Models can be chosen here."
+                  aria-label="Plan models info"
+                  title="AI models and limits loaded from the selected plan."
                   onmouseenter={() => (showBankTooltip = true)}
                   onmouseleave={() => (showBankTooltip = false)}
                   onfocus={() => (showBankTooltip = true)}
@@ -1308,9 +1246,9 @@
                     role="tooltip"
                     class="absolute left-0 top-7 z-30 w-72 rounded-[10px] border border-border bg-surface p-3 text-[11px] leading-relaxed text-text-main shadow-xl"
                   >
-                    <p class="font-semibold text-brand-400">Limited Bank Models Only</p>
+                    <p class="font-semibold text-brand-400">Plan Models</p>
                     <p class="mt-1 text-text-muted">
-                      Only AI models that are configured and passed through the <span class="text-text-main font-medium">Limited Bank</span> are available to choose from for Limited plans.
+                      Only AI models configured inside the selected plan are shown here. Adjust Tokens (M) or RPM for this user anytime.
                     </p>
                   </div>
                 {/if}
@@ -1323,29 +1261,14 @@
                 <input
                   type="text"
                   bind:value={bankSearch}
-                  placeholder="Filter Pipe Models..."
+                  placeholder="Filter plan models..."
                   class="w-52 rounded-[8px] border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
                 />
               </div>
-              {#if onNavigate}
-                <button
-                  type="button"
-                  onclick={() => onNavigate?.('pipe-models')}
-                  class="inline-flex items-center gap-1 rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-[11px] font-medium text-text-muted hover:text-text-main cursor-pointer"
-                  title="Manage models in Pipe Models"
-                >
-                  <span>Pipe Models</span>
-                  <ExternalLink class="h-3 w-3" />
-                </button>
-              {/if}
             </div>
           </div>
 
-          {#if bankLimits.length === 0}
-            <div class="rounded-[10px] border border-dashed border-border bg-surface p-6 text-center text-xs text-text-muted">
-              No AI models are currently configured in Pipe Models. Add or enable models in Pipe Models first to assign them here.
-            </div>
-          {:else if planScopedBankLimits.length === 0}
+          {#if planScopedBankLimits.length === 0}
             <div class="rounded-[10px] border border-dashed border-border bg-surface p-6 text-center text-xs text-text-muted">
               No AI models are assigned to this plan.
             </div>

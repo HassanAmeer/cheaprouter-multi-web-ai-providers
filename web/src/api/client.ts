@@ -2931,6 +2931,9 @@ export const api = {
       proxyUrl: string
       proxyList: Array<{ url: string; label?: string; enabled: boolean }>
       rotationStrategy: 'round-robin' | 'random' | 'failover'
+      rotationTrigger: 'on_limit' | 'every_request'
+      rotationOrder: 'loop' | 'sequential' | 'random'
+      fallbackConditions: string[]
       proxyProviders: string[]
       autoFallbackOnLimit: boolean
       autoRotateKeylessOn429: boolean
@@ -2939,6 +2942,7 @@ export const api = {
       warpMode: string
       warpSocksUrl: string
       warpLicenseKey: string
+      warpAcceptTos: boolean
       warpProviders: string[]
     }>('/api/proxy-ip/config'),
   updateProxyIpConfig: (payload: {
@@ -2947,6 +2951,9 @@ export const api = {
     proxyUrl?: string
     proxyList?: Array<{ url: string; label?: string; enabled: boolean }>
     rotationStrategy?: 'round-robin' | 'random' | 'failover'
+    rotationTrigger?: 'on_limit' | 'every_request'
+    rotationOrder?: 'loop' | 'sequential' | 'random'
+    fallbackConditions?: string[]
     proxyProviders?: string[]
     autoFallbackOnLimit?: boolean
     autoRotateKeylessOn429?: boolean
@@ -2955,6 +2962,7 @@ export const api = {
     warpMode?: string
     warpSocksUrl?: string
     warpLicenseKey?: string
+    warpAcceptTos?: boolean
     warpProviders?: string[]
   }) =>
     request<{ ok: boolean }>('/api/proxy-ip/config', {

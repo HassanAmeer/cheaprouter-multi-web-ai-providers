@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertCircle, Check, ChevronDown, Eye, EyeOff, Pause, Play, Plus, Server, Trash2, X } from 'lucide-svelte'
+  import { AlertCircle, Check, ChevronDown, Copy, Eye, EyeOff, Pause, Play, Plus, Server, Trash2, X } from 'lucide-svelte'
   import { api, type ProviderNode, type ResellerUser, type UserCustomProviderKey } from '../../api/client'
   import { notifications } from '../../lib/notifications'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
@@ -53,8 +53,38 @@
   let attaching = $state(false)
   let deletingConnId = $state<string | null>(null)
   let togglingConnId = $state<string | null>(null)
+  let revealedIds = $state<Record<string, boolean>>({})
+  let copiedId = $state<string | null>(null)
   let customProvidersAllowed = $state(true)
   let togglingCustomProviders = $state(false)
+
+  function toggleReveal(id: string) {
+    revealedIds = { ...revealedIds, [id]: !revealedIds[id] }
+  }
+
+  async function copyProviderInfo(item: UserCustomProviderKey) {
+    const lines = [
+      `Name: ${item.name || item.provider}`,
+      `Provider: ${item.providerName || item.provider}`,
+      ...(item.providerType ? [`Type: ${item.providerType}`] : []),
+      ...(item.baseUrl ? [`Base URL: ${item.baseUrl}`] : []),
+      ...(item.endpointUrl ? [`Endpoint: ${item.endpointUrl}`] : []),
+      ...(item.keyDisplay ? [`Key: ${item.keyDisplay}`] : []),
+      ...(item.customHeaders && Object.keys(item.customHeaders).length > 0
+        ? [`Headers: ${JSON.stringify(item.customHeaders)}`]
+        : []),
+    ]
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      copiedId = item.id
+      notifications.success('Custom provider details copied')
+      setTimeout(() => {
+        if (copiedId === item.id) copiedId = null
+      }, 2000)
+    } catch {
+      notifications.error('Failed to copy to clipboard')
+    }
+  }
 
   async function loadSheet(userId: string) {
     sheetLoading = true
@@ -412,51 +442,113 @@
           {:else}
             <div class="space-y-2">
               {#each sheetKeys as item (item.id)}
-                <div class="flex items-start justify-between gap-3 rounded-[10px] border border-border bg-surface-2/60 p-3">
-                  <div class="min-w-0 space-y-1">
-                    <div class="flex items-center gap-2">
-                      <span class="truncate text-xs font-semibold text-text-main">{item.name || item.provider}</span>
-                      <span class="rounded border border-border bg-surface-1 px-1.5 py-0.5 font-code text-[10px] text-text-muted">
-                        {item.providerName || item.provider}
-                      </span>
-                      {#if item.isActive === 0}
-                        <span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                          Paused
+                {@const isRevealed = Boolean(revealedIds[item.id])}
+                <div class="rounded-[10px] border border-border bg-surface-2/60 p-3 space-y-2">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0 space-y-1">
+                      <div class="flex items-center gap-2">
+                        <span class="truncate text-xs font-semibold text-text-main">{item.name || item.provider}</span>
+                        <span class="rounded border border-border bg-surface-1 px-1.5 py-0.5 font-code text-[10px] text-text-muted">
+                          {item.providerName || item.provider}
                         </span>
+                        {#if item.isActive === 0}
+                          <span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            Paused
+                          </span>
+                        {/if}
+                      </div>
+                      <p class="font-code text-[11px] text-brand-300">{item.keyDisplay || '••••'}</p>
+                      {#if item.endpointUrl}
+                        <p class="font-code text-[10px] text-text-muted truncate">{item.endpointUrl}</p>
+                      {/if}
+                      <p class="text-[10px] text-text-subtle">
+                        Updated: {formatUpdatedAt(item.updatedAt || item.createdAt)}
+                      </p>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-brand-500/40 hover:bg-brand-500/10 hover:text-brand-300 cursor-pointer"
+                        onclick={() => toggleReveal(item.id)}
+                        aria-label={isRevealed ? 'Hide custom provider details' : 'View custom provider details'}
+                        title={isRevealed ? 'Hide details' : 'View details'}
+                      >
+                        {#if isRevealed}
+                          <EyeOff class="h-3.5 w-3.5" />
+                        {:else}
+                          <Eye class="h-3.5 w-3.5" />
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-300 cursor-pointer"
+                        onclick={() => void copyProviderInfo(item)}
+                        aria-label="Copy custom provider details"
+                        title="Copy provider details"
+                      >
+                        {#if copiedId === item.id}
+                          <Check class="h-3.5 w-3.5 text-emerald-400" />
+                        {:else}
+                          <Copy class="h-3.5 w-3.5" />
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-300 cursor-pointer disabled:opacity-50"
+                        disabled={togglingConnId === item.id}
+                        onclick={() => handleToggleCustomProviderPause(item)}
+                        title={item.isActive === 0 ? 'Resume custom provider key' : 'Pause custom provider key'}
+                      >
+                        {#if item.isActive === 0}
+                          <Play class="h-3.5 w-3.5" />
+                        {:else}
+                          <Pause class="h-3.5 w-3.5" />
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer disabled:opacity-50"
+                        disabled={deletingConnId === item.id}
+                        onclick={() => handleDeleteCustomProvider(item.id)}
+                        title="Remove custom provider key"
+                      >
+                        <Trash2 class="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {#if isRevealed}
+                    <div class="rounded-[8px] border border-border bg-surface-1/80 p-2.5 space-y-1 text-[11px] font-code">
+                      {#if item.providerType}
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-text-subtle">Format:</span>
+                          <span class="text-text-main">{item.providerType}</span>
+                        </div>
+                      {/if}
+                      {#if item.baseUrl}
+                        <div class="flex items-start justify-between gap-2">
+                          <span class="text-text-subtle shrink-0">Base URL:</span>
+                          <span class="text-text-main break-all text-right">{item.baseUrl}</span>
+                        </div>
+                      {/if}
+                      {#if item.endpointUrl}
+                        <div class="flex items-start justify-between gap-2">
+                          <span class="text-text-subtle shrink-0">Endpoint:</span>
+                          <span class="text-text-main break-all text-right">{item.endpointUrl}</span>
+                        </div>
+                      {/if}
+                      <div class="flex items-start justify-between gap-2">
+                        <span class="text-text-subtle shrink-0">Key:</span>
+                        <span class="text-brand-300 break-all text-right">{item.keyDisplay || '—'}</span>
+                      </div>
+                      {#if item.customHeaders && Object.keys(item.customHeaders).length > 0}
+                        <div class="pt-1 border-t border-border/60">
+                          <span class="text-text-subtle block mb-0.5">Headers:</span>
+                          <pre class="text-[10px] text-text-main whitespace-pre-wrap break-all">{JSON.stringify(item.customHeaders, null, 2)}</pre>
+                        </div>
                       {/if}
                     </div>
-                    <p class="font-code text-[11px] text-brand-300">{item.keyDisplay || '••••'}</p>
-                    {#if item.endpointUrl}
-                      <p class="font-code text-[10px] text-text-muted truncate">{item.endpointUrl}</p>
-                    {/if}
-                    <p class="text-[10px] text-text-subtle">
-                      Updated: {formatUpdatedAt(item.updatedAt || item.createdAt)}
-                    </p>
-                  </div>
-                  <div class="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-300 cursor-pointer disabled:opacity-50"
-                      disabled={togglingConnId === item.id}
-                      onclick={() => handleToggleCustomProviderPause(item)}
-                      title={item.isActive === 0 ? 'Resume custom provider key' : 'Pause custom provider key'}
-                    >
-                      {#if item.isActive === 0}
-                        <Play class="h-3.5 w-3.5" />
-                      {:else}
-                        <Pause class="h-3.5 w-3.5" />
-                      {/if}
-                    </button>
-                    <button
-                      type="button"
-                      class="rounded-[8px] border border-transparent p-1.5 text-text-muted hover:border-red-900/40 hover:bg-red-950/30 hover:text-red-400 cursor-pointer disabled:opacity-50"
-                      disabled={deletingConnId === item.id}
-                      onclick={() => handleDeleteCustomProvider(item.id)}
-                      title="Remove custom provider key"
-                    >
-                      <Trash2 class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  {/if}
                 </div>
               {/each}
             </div>
