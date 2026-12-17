@@ -3,6 +3,7 @@
   import { Loader2, Save, X } from 'lucide-svelte'
   import { isNavEntryHidden } from '../../lib/navVisibility.svelte'
   import { formatTokenAmount, parseTokenAmount } from '../../lib/tokenUnits'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import ModelPickerModal from '../combos/ModelPickerModal.svelte'
 
   interface Props {
@@ -421,16 +422,15 @@
               Choose <span class="font-code">No plan</span> to detach the key.
             </p>
           </div>
-          <select
+          <CustomSelect
             bind:value={planId}
-            aria-label="Plan"
-            class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-xs text-text-main focus:outline-none focus:border-brand-500"
-          >
-            <option value="">No plan — this key's own columns only</option>
-            {#each plans as plan (plan.id)}
-              <option value={plan.id}>{plan.name}</option>
-            {/each}
-          </select>
+            ariaLabel="Plan"
+            size="md"
+            options={[
+              { value: '', label: "No plan — this key's own columns only" },
+              ...plans.map((plan) => ({ value: plan.id, label: plan.name })),
+            ]}
+          />
           {#if isLoadingPlans}
             <p class="text-text-subtle text-[11px]">Loading plans…</p>
           {:else if plans.length === 0}
@@ -573,16 +573,18 @@
               <label for="pol-bud-period" class="block font-semibold text-text-muted mb-1">
                 Period
               </label>
-              <select
+              <CustomSelect
                 id="pol-bud-period"
                 bind:value={budgetPeriod}
-                class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-xs text-text-main focus:outline-none focus:border-brand-500"
-              >
-                <option value="daily">Daily</option>
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
-                <option value="total">Total — never resets</option>
-              </select>
+                ariaLabel="Period"
+                size="md"
+                options={[
+                  { value: 'daily', label: 'Daily' },
+                  { value: 'weekly', label: 'Weekly' },
+                  { value: 'monthly', label: 'Monthly' },
+                  { value: 'total', label: 'Total — never resets' },
+                ]}
+              />
             </div>
             <div>
               <label for="pol-bud-alert" class="block font-semibold text-text-muted mb-1">

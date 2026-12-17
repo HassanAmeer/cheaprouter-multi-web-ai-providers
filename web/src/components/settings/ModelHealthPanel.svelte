@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api } from '../../api/client'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Skeleton from '../../lib/ui/Skeleton.svelte'
 
   interface AuditEntry {
@@ -185,19 +186,22 @@
       </span>
     </label>
 
-    <label class="block">
+    <div class="block">
       <span class="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-text-muted/70">Which models to probe</span>
-      <select
+      <CustomSelect
         bind:value={config.scope}
-        class="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-text-main focus:border-primary focus:outline-none cursor-pointer"
-      >
-        <option value="history">Everything with a verdict</option>
-        <option value="failed">Only the ones already failing</option>
-      </select>
+        ariaLabel="Which models to probe"
+        class="w-full"
+        triggerClass="w-full"
+        options={[
+          { value: 'history', label: 'Everything with a verdict' },
+          { value: 'failed', label: 'Only the ones already failing' },
+        ]}
+      />
       <span class="mt-1 block text-[11px] text-text-muted leading-relaxed">
         "Only failing" is cheaper and re-enables sooner, but a model nobody has probed yet is never watched.
       </span>
-    </label>
+    </div>
 
     <label class="flex items-start gap-2.5 rounded-lg border border-border bg-surface-2/40 p-3 cursor-pointer sm:mt-5">
       <input

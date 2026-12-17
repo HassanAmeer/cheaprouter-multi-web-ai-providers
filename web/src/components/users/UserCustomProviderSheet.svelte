@@ -30,6 +30,7 @@
   let attachApiKey = $state('')
   let showAttachApiKey = $state(false)
   let attachCustomHeaders = $state('')
+  let attachFormExpanded = $state(true)
 
   const PROVIDER_TYPE_OPTIONS: Array<{ value: 'openai' | 'anthropic' | 'gemini'; label: string; placeholder: string }> = [
     { value: 'openai', label: 'OpenAI Compatible', placeholder: '/chat/completions' },
@@ -255,8 +256,18 @@
         {/if}
 
         {#if customProvidersAllowed}
-          <form class="space-y-3 rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
+          <form class="rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
+            <button
+              type="button"
+              onclick={() => (attachFormExpanded = !attachFormExpanded)}
+              aria-expanded={attachFormExpanded}
+              class="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
+              <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {attachFormExpanded ? 'rotate-180' : ''}" />
+            </button>
+            {#if attachFormExpanded}
+              <div class="mt-3 space-y-3">
             <div>
               <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-provider-type">Provider Format Type *</label>
               <div class="relative" bind:this={providerTypeMenuEl}>
@@ -367,6 +378,8 @@
               <Plus class="h-3.5 w-3.5" />
               {attaching ? 'Attaching...' : 'Attach Key'}
             </button>
+              </div>
+            {/if}
           </form>
         {:else}
           <div class="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center justify-between gap-3">

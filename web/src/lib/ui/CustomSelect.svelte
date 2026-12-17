@@ -11,6 +11,7 @@
     value: string
     label: string
     hint?: string
+    disabled?: boolean
   }
 
   interface Props {
@@ -19,20 +20,28 @@
     placeholder?: string
     ariaLabel?: string
     title?: string
+    id?: string
+    disabled?: boolean
+    size?: 'sm' | 'md'
     align?: 'left' | 'right'
     minWidth?: string
+    class?: string
     triggerClass?: string
     onChange?: (value: string) => void
   }
 
   let {
-    value,
+    value = $bindable(''),
     options,
     placeholder = 'Select…',
     ariaLabel = 'Select option',
     title,
+    id,
+    disabled = false,
+    size = 'sm',
     align = 'left',
     minWidth = '11rem',
+    class: wrapperClass = '',
     triggerClass = '',
     onChange = () => {},
   }: Props = $props()
@@ -45,7 +54,10 @@
   const current = $derived(options.find((o) => o.value === value))
 
   function select(next: string) {
-    if (next !== value) onChange(next)
+    if (next !== value) {
+      value = next
+      onChange(next)
+    }
     open = false
   }
 
@@ -99,19 +111,23 @@
   })
 </script>
 
-<div class="relative w-full">
+<div class="relative {wrapperClass || 'w-full'}">
   <button
+    {id}
     bind:this={trigger}
     type="button"
+    {disabled}
     aria-haspopup="listbox"
     aria-expanded={open}
     aria-label={ariaLabel}
     {title}
-    onclick={() => (open = !open)}
+    onclick={() => !disabled && (open = !open)}
     onkeydown={onKeydown}
-    class="flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 {open
-      ? 'border-brand-500/60 bg-surface-3 text-text-main'
-      : 'border-border bg-surface-2 text-text-main hover:border-brand-500/40 hover:bg-surface-3/60'} {triggerClass}"
+    class="flex w-full items-center justify-between gap-2 rounded-[10px] border text-left text-xs transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 {size === 'md' ? 'px-3 py-2' : 'px-2.5 py-1.5'} {disabled
+      ? 'opacity-50 cursor-not-allowed border-border bg-surface-2 text-text-muted'
+      : open
+        ? 'cursor-pointer border-brand-500/60 bg-surface-3 text-text-main'
+        : 'cursor-pointer border-border bg-surface-2 text-text-main hover:border-brand-500/40 hover:bg-surface-3/60'} {triggerClass}"
   >
     <span class="truncate {current ? 'text-text-main' : 'text-text-muted'}">
       {current?.label ?? placeholder}
@@ -139,12 +155,15 @@
         <button
           type="button"
           role="option"
+          disabled={opt.disabled}
           aria-selected={active}
           title={opt.hint}
-          onclick={() => select(opt.value)}
-          class="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 {active
-            ? 'bg-brand-500/15 text-brand-400 font-semibold'
-            : 'text-text-main hover:bg-surface-2'}"
+          onclick={() => !opt.disabled && select(opt.value)}
+          class="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 {opt.disabled
+            ? 'opacity-45 cursor-not-allowed text-text-muted'
+            : active
+              ? 'cursor-pointer bg-brand-500/15 text-brand-400 font-semibold'
+              : 'cursor-pointer text-text-main hover:bg-surface-2'}"
         >
           <span class="truncate">{opt.label}</span>
           {#if active}

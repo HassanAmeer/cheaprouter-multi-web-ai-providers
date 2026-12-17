@@ -20,6 +20,7 @@
   import { notifications } from '../../lib/notifications'
   import { copyToClipboard } from '../../lib/clipboard'
   import Card from '../../lib/ui/Card.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Menu from '../../lib/ui/Menu.svelte'
   import MenuItem from '../../lib/ui/MenuItem.svelte'
   import ApiKeyPolicyModal from './ApiKeyPolicyModal.svelte'
@@ -636,16 +637,19 @@
       </div>
       <label class="flex items-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 py-1.5 text-xs shrink-0">
         <span class="text-text-subtle">Sort</span>
-        <select
+        <CustomSelect
           value={sortKey}
-          onchange={(e) => (sortKey = e.currentTarget.value as 'newest' | 'name' | 'requests')}
-          aria-label="Sort keys"
-          class="bg-transparent border-0 p-0 text-xs font-medium text-text-main focus:outline-none cursor-pointer"
-        >
-          <option value="newest">Newest</option>
-          <option value="name">Name</option>
-          <option value="requests">Requests</option>
-        </select>
+          onChange={(v) => (sortKey = v as 'newest' | 'name' | 'requests')}
+          options={[
+            { value: 'newest', label: 'Newest' },
+            { value: 'name', label: 'Name' },
+            { value: 'requests', label: 'Requests' },
+          ]}
+          ariaLabel="Sort keys"
+          class="w-auto"
+          triggerClass="!border-0 !bg-transparent !p-0 font-medium hover:!bg-transparent"
+          minWidth="8rem"
+        />
       </label>
       {#if isFiltered}
         <button

@@ -4,6 +4,7 @@
   // Priority + Proxy Pool, provider-specific sub-forms (Azure, Cloudflare
   // Workers AI, Ollama host, Region) and Save/Cancel footer.
   import Button from '../../lib/ui/Button.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import { api, type CreateConnectionPayload, type ProxyPool } from '../../api/client'
   import { PROVIDER_CATALOG } from '../../lib/providers'
   import { planBulkAdd } from '../../lib/bulk-add'
@@ -46,9 +47,6 @@
   const labelCls = 'block text-sm font-medium text-text-main mb-1.5'
   const inputCls =
     'w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500/40 transition-all duration-150 ease-out'
-  const selectWrapCls = 'relative'
-  const selectCls =
-    'w-full py-2.5 px-3 pr-10 text-sm text-text-main bg-surface-2 border border-transparent rounded-[10px] appearance-none focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500/40 transition-all duration-150'
 
   // Provider-specific branches (upstream AddApiKeyModal).
   let catalogItem = $derived(PROVIDER_CATALOG.find((p) => p.id === providerId))
@@ -898,20 +896,13 @@
             {#if providerRegions}
               <div>
                 <label for="connRegion" class={labelCls}>Region</label>
-                <div class={selectWrapCls}>
-                  <select
-                    id="connRegion"
-                    bind:value={region}
-                    class={selectCls}
-                  >
-                    {#each providerRegions as r (r.id)}
-                      <option value={r.id}>{r.label}</option>
-                    {/each}
-                  </select>
-                  <div class="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-text-muted">
-                    <span class="material-symbols-outlined text-[20px]">expand_more</span>
-                  </div>
-                </div>
+                <CustomSelect
+                  id="connRegion"
+                  bind:value={region}
+                  ariaLabel="Region"
+                  size="md"
+                  options={providerRegions.map((r) => ({ value: r.id, label: r.label }))}
+                />
               </div>
             {/if}
 
@@ -1030,21 +1021,16 @@
 
             <div>
               <label for="connProxyPool" class={labelCls}>Proxy Pool</label>
-              <div class={selectWrapCls}>
-                <select
-                  id="connProxyPool"
-                  bind:value={formProxyPoolId}
-                  class={selectCls}
-                >
-                  <option value={NONE_PROXY_POOL_VALUE}>None</option>
-                  {#each proxyPools as pool (pool.id)}
-                    <option value={pool.id}>{pool.name}</option>
-                  {/each}
-                </select>
-                <div class="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-text-muted">
-                  <span class="material-symbols-outlined text-[20px]">expand_more</span>
-                </div>
-              </div>
+              <CustomSelect
+                id="connProxyPool"
+                bind:value={formProxyPoolId}
+                ariaLabel="Proxy Pool"
+                size="md"
+                options={[
+                  { value: NONE_PROXY_POOL_VALUE, label: 'None' },
+                  ...proxyPools.map((pool) => ({ value: pool.id, label: pool.name })),
+                ]}
+              />
             </div>
 
             {#if proxyPools.length === 0}

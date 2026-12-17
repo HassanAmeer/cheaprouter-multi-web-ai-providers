@@ -2,6 +2,7 @@
   // Port of upstream EditCompatibleNodeModal.js (dashboard/providers/[id]).
   import Badge from '../../lib/ui/Badge.svelte'
   import Button from '../../lib/ui/Button.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
   import { api, type ProviderNode, type ProviderNodeLimits, type ProviderNodeLimitsPatch } from '../../api/client'
@@ -169,14 +170,17 @@
     {#if !isAnthropic}
       <div>
         <label for="edit-node-api-type" class="text-sm font-medium text-text-main mb-1.5 block">API Type</label>
-        <select
+        <CustomSelect
           id="edit-node-api-type"
-          bind:value={formApiType}
-          class="w-full cursor-pointer appearance-none rounded-[10px] border border-brand-500/40 bg-linear-to-br from-brand-500/8 to-surface-2 py-2.5 pl-3 pr-10 text-sm font-medium text-text-main shadow-[0_2px_10px_-4px_rgba(168,85,247,0.25)] outline-none transition-all duration-150 hover:border-brand-400 hover:bg-brand-500/12 focus:border-brand-400 focus:ring-2 focus:ring-brand-500/25"
-        >
-          <option value="chat" class="bg-surface-2 text-text-main">Chat Completions</option>
-          <option value="responses" class="bg-surface-2 text-text-main">Responses API</option>
-        </select>
+          value={formApiType}
+          onChange={(v) => (formApiType = v as 'chat' | 'responses')}
+          ariaLabel="API Type"
+          size="md"
+          options={[
+            { value: 'chat', label: 'Chat Completions' },
+            { value: 'responses', label: 'Responses API' },
+          ]}
+        />
       </div>
     {/if}
     <Input

@@ -5,6 +5,7 @@
   import { getModelKind, getModelsByProviderId } from '../../lib/models'
   import { TTS_PROVIDER_CONFIG } from '../../lib/ttsProviders'
   import Card from '../../lib/ui/Card.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
 
   interface Props {
     providerId: string
@@ -282,14 +283,13 @@
       <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span class="w-full text-xs font-medium text-text-muted sm:w-24 sm:shrink-0">Model</span>
         <div class="w-full min-w-0 flex-1">
-          <select
+          <CustomSelect
             bind:value={selectedModel}
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-          >
-            {#each getModelsByProviderId(config.modelKey || providerId).filter((m) => getModelKind(m) === 'tts') as m (m.id)}
-              <option value={m.id}>{m.name || m.id}</option>
-            {/each}
-          </select>
+            ariaLabel="Model"
+            options={getModelsByProviderId(config.modelKey || providerId)
+              .filter((m) => getModelKind(m) === 'tts')
+              .map((m) => ({ value: m.id, label: m.name || m.id }))}
+          />
         </div>
       </div>
     {/if}
@@ -382,13 +382,14 @@
     <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
       <span class="w-full text-xs font-medium text-text-muted sm:w-24 sm:shrink-0">Output Format</span>
       <div class="w-full min-w-0 flex-1">
-        <select
+        <CustomSelect
           bind:value={responseFormat}
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-        >
-          <option value="mp3">MP3 (Binary)</option>
-          <option value="json">JSON (base64 audio)</option>
-        </select>
+          ariaLabel="Output Format"
+          options={[
+            { value: 'mp3', label: 'MP3 (Binary)' },
+            { value: 'json', label: 'JSON (base64 audio)' },
+          ]}
+        />
       </div>
     </div>
 

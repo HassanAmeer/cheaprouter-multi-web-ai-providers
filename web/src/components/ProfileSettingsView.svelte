@@ -19,6 +19,7 @@
   import Toggle from '../lib/ui/Toggle.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Button from '../lib/ui/Button.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import Input from '../lib/ui/Input.svelte'
   import { api, getAuthHeaders, responseErrorMessage, type DatabaseStats, type Settings } from '../api/client'
   import { isCompactUnitsEnabled, isProviderTogglePersistent, setCompactUnits, setProviderTogglePersistent } from '../lib/compactNumber'
@@ -902,17 +903,21 @@
 
         <div class="space-y-1 pt-1">
           <label for="session-timeout" class="block font-semibold text-text-main">Session Timeout</label>
-          <select
+          <CustomSelect
             id="session-timeout"
+            ariaLabel="Session Timeout"
             bind:value={sessionTimeout}
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
-          >
-            <option value="15m">15 Minutes</option>
-            <option value="1h">1 Hour</option>
-            <option value="24h">24 Hours</option>
-            <option value="7d">7 Days</option>
-            <option value="never">Never (Stay signed in)</option>
-          </select>
+            class="w-full"
+            triggerClass="w-full"
+            size="md"
+            options={[
+              { value: '15m', label: '15 Minutes' },
+              { value: '1h', label: '1 Hour' },
+              { value: '24h', label: '24 Hours' },
+              { value: '7d', label: '7 Days' },
+              { value: 'never', label: 'Never (Stay signed in)' },
+            ]}
+          />
         </div>
 
         <!-- Update Password Toggle & Form -->
@@ -999,15 +1004,19 @@
       <div class="space-y-3 text-xs">
         <div class="space-y-1">
           <label for="auth-mode-select" class="block font-semibold text-text-main">Authentication Mode</label>
-          <select
+          <CustomSelect
             id="auth-mode-select"
+            ariaLabel="Authentication Mode"
             bind:value={authMode}
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
-          >
-            <option value="password">Password Only</option>
-            <option value="oidc">OpenID Connect (OIDC)</option>
-            <option value="saml">SAML 2.0 SSO</option>
-          </select>
+            class="w-full"
+            triggerClass="w-full"
+            size="md"
+            options={[
+              { value: 'password', label: 'Password Only' },
+              { value: 'oidc', label: 'OpenID Connect (OIDC)' },
+              { value: 'saml', label: 'SAML 2.0 SSO' },
+            ]}
+          />
         </div>
 
         {#if authMode === 'oidc'}
@@ -1090,15 +1099,19 @@
       <div class="space-y-3 text-xs">
         <div class="space-y-1">
           <label for="fallback-strat" class="block font-semibold text-text-main">Connection Fallback Strategy</label>
-          <select
+          <CustomSelect
             id="fallback-strat"
+            ariaLabel="Connection Fallback Strategy"
             bind:value={fallbackStrategy}
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
-          >
-            <option value="failover">Failover (Try next on error/rate-limit)</option>
-            <option value="round-robin">Round Robin (Distribute requests across all connections)</option>
-            <option value="sticky-round-robin">Sticky Round-Robin (Keep active connection up to limit)</option>
-          </select>
+            class="w-full"
+            triggerClass="w-full"
+            size="md"
+            options={[
+              { value: 'failover', label: 'Failover (Try next on error/rate-limit)' },
+              { value: 'round-robin', label: 'Round Robin (Distribute requests across all connections)' },
+              { value: 'sticky-round-robin', label: 'Sticky Round-Robin (Keep active connection up to limit)' },
+            ]}
+          />
         </div>
 
         {#if fallbackStrategy === 'sticky-round-robin'}
@@ -1120,14 +1133,18 @@
 
         <div class="space-y-1">
           <label for="combo-strat" class="block font-semibold text-text-main">Combo Routing Mode</label>
-          <select
+          <CustomSelect
             id="combo-strat"
+            ariaLabel="Combo Routing Mode"
             bind:value={comboStrategy}
-            class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
-          >
-            <option value="first-model">First Model (Always try primary model first)</option>
-            <option value="round-robin">Round Robin (Rotate starting model)</option>
-          </select>
+            class="w-full"
+            triggerClass="w-full"
+            size="md"
+            options={[
+              { value: 'first-model', label: 'First Model (Always try primary model first)' },
+              { value: 'round-robin', label: 'Round Robin (Rotate starting model)' },
+            ]}
+          />
         </div>
 
         <Toggle
@@ -1168,29 +1185,36 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div class="space-y-1">
             <label class="text-[11px] font-medium text-text-muted">Observability Mode</label>
-            <select
+            <CustomSelect
+              ariaLabel="Observability Mode"
               bind:value={observabilityMode}
-              class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
-            >
-              <option value="full">Full (Record all requests)</option>
-              <option value="errors_only">Errors Only (Diagnostics only)</option>
-              <option value="off">Off (Zero-Trace / Headless)</option>
-            </select>
+              class="w-full"
+              triggerClass="w-full"
+              options={[
+                { value: 'full', label: 'Full (Record all requests)' },
+                { value: 'errors_only', label: 'Errors Only (Diagnostics only)' },
+                { value: 'off', label: 'Off (Zero-Trace / Headless)' },
+              ]}
+            />
           </div>
 
           <div class="space-y-1">
             <label class="text-[11px] font-medium text-text-muted">Diagnostics Retention</label>
-            <select
-              bind:value={retentionDays}
-              class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
-            >
-              <option value={1}>1 Day (STB / Low-Memory)</option>
-              <option value={3}>3 Days</option>
-              <option value={7}>7 Days (Recommended)</option>
-              <option value={14}>14 Days</option>
-              <option value={30}>30 Days</option>
-              <option value={0}>Unlimited</option>
-            </select>
+            <CustomSelect
+              ariaLabel="Diagnostics Retention"
+              value={String(retentionDays)}
+              onChange={(v) => { retentionDays = Number(v) }}
+              class="w-full"
+              triggerClass="w-full"
+              options={[
+                { value: '1', label: '1 Day (STB / Low-Memory)' },
+                { value: '3', label: '3 Days' },
+                { value: '7', label: '7 Days (Recommended)' },
+                { value: '14', label: '14 Days' },
+                { value: '30', label: '30 Days' },
+                { value: '0', label: 'Unlimited' },
+              ]}
+            />
           </div>
 
           <div class="space-y-1">
@@ -1206,16 +1230,20 @@
 
           <div class="space-y-1">
             <label class="text-[11px] font-medium text-text-muted">Usage Ledger Retention</label>
-            <select
-              bind:value={usageHistoryRetentionDays}
-              class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
-            >
-              <option value={0}>Off (Keep Forever, Recommended)</option>
-              <option value={30}>30 Days</option>
-              <option value={90}>90 Days</option>
-              <option value={180}>180 Days</option>
-              <option value={365}>365 Days (1 Year)</option>
-            </select>
+            <CustomSelect
+              ariaLabel="Usage Ledger Retention"
+              value={String(usageHistoryRetentionDays)}
+              onChange={(v) => { usageHistoryRetentionDays = Number(v) }}
+              class="w-full"
+              triggerClass="w-full"
+              options={[
+                { value: '0', label: 'Off (Keep Forever, Recommended)' },
+                { value: '30', label: '30 Days' },
+                { value: '90', label: '90 Days' },
+                { value: '180', label: '180 Days' },
+                { value: '365', label: '365 Days (1 Year)' },
+              ]}
+            />
           </div>
         </div>
 
@@ -1525,15 +1553,14 @@
             keeps loading spinners; Off stops those too.
           </p>
         </div>
-        <select
+        <CustomSelect
           bind:value={animationLevel}
-          onchange={() => setAnimationLevel(animationLevel)}
-          class="shrink-0 rounded-lg border border-border bg-bg px-2 py-1 text-xs text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
-        >
-          {#each ANIMATION_LEVELS as option (option.id)}
-            <option value={option.id}>{option.label}</option>
-          {/each}
-        </select>
+          onChange={() => setAnimationLevel(animationLevel)}
+          ariaLabel="Animation level"
+          class="shrink-0"
+          minWidth="8rem"
+          options={ANIMATION_LEVELS.map((option) => ({ value: option.id, label: option.label }))}
+        />
       </div>
       <div class="space-y-3 border-t border-border pt-3">
         <p class="text-xs font-semibold text-text-main">Currency</p>
@@ -1546,15 +1573,18 @@
         <div class="space-y-3">
           <div class="space-y-1">
             <label for="currency-code" class="text-xs font-semibold text-text-main">Display currency</label>
-            <select
+            <CustomSelect
               id="currency-code"
+              ariaLabel="Display currency"
               bind:value={currencyCode}
-              class="w-full px-3 py-2 rounded-lg bg-bg border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
-            >
-              {#each CURRENCY_CATALOG as option (option.code)}
-                <option value={option.code}>{option.code} — {option.label}</option>
-              {/each}
-            </select>
+              class="w-full"
+              triggerClass="w-full"
+              size="md"
+              options={CURRENCY_CATALOG.map((option) => ({
+                value: option.code,
+                label: `${option.code} — ${option.label}`,
+              }))}
+            />
           </div>
           <div class="flex items-center justify-between gap-3">
             <span class="text-xs text-text-main">Show USD next to the converted amount</span>
@@ -1631,25 +1661,24 @@
       <div class="space-y-2">
         <div class="space-y-1">
           <label class="text-[11px] font-medium text-text-muted" for="sidebar-preset">Preset</label>
-          <select
+          <CustomSelect
             id="sidebar-preset"
+            ariaLabel="Sidebar preset"
             value={navPreset}
             title={navPresetHint}
-            onchange={(event) =>
-              markLayoutEdit(() =>
-                (hiddenNav = navPresetHidden(
-                  (event.currentTarget as HTMLSelectElement).value as NavPreset
-                ))
-              )}
-            class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
-          >
-            <!-- Shown only while the switches match no preset: a selection of
-                 one's own is a state to read, not one to pick. -->
-            <option value="custom" disabled>Custom</option>
-            {#each NAV_PRESETS as preset (preset.id)}
-              <option value={preset.id} title={preset.hint}>{preset.label}</option>
-            {/each}
-          </select>
+            onChange={(v) =>
+              markLayoutEdit(() => (hiddenNav = navPresetHidden(v as NavPreset)))}
+            class="w-full"
+            triggerClass="w-full"
+            options={[
+              { value: 'custom', label: 'Custom', disabled: true },
+              ...NAV_PRESETS.map((preset) => ({
+                value: preset.id,
+                label: preset.label,
+                hint: preset.hint,
+              })),
+            ]}
+          />
           <p class="text-[11px] text-text-subtle">{navPresetHint}</p>
         </div>
 
@@ -1781,23 +1810,24 @@
         <div class="space-y-2">
         <div class="space-y-1">
           <label class="text-[11px] font-medium text-text-muted" for="usage-panel-preset">Preset</label>
-          <select
+          <CustomSelect
             id="usage-panel-preset"
+            ariaLabel="Usage panel preset"
             value={panelPreset}
             title={panelHint}
-            onchange={(event) =>
-              markLayoutEdit(() =>
-                applyUsagePreset((event.currentTarget as HTMLSelectElement).value as UsagePanelPreset)
-              )}
-            class="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-main focus:border-brand-500 focus:outline-none"
-          >
-            <!-- Shown only while the toggles match no preset: an arrangement of
-                 one's own is a state to read, not one to pick. -->
-            <option value="custom" disabled>Custom</option>
-            {#each USAGE_PANEL_PRESETS as preset (preset.id)}
-              <option value={preset.id} title={preset.hint}>{preset.label}</option>
-            {/each}
-          </select>
+            onChange={(v) =>
+              markLayoutEdit(() => applyUsagePreset(v as UsagePanelPreset))}
+            class="w-full"
+            triggerClass="w-full"
+            options={[
+              { value: 'custom', label: 'Custom', disabled: true },
+              ...USAGE_PANEL_PRESETS.map((preset) => ({
+                value: preset.id,
+                label: preset.label,
+                hint: preset.hint,
+              })),
+            ]}
+          />
         </div>
           <p class="text-[11px] text-text-subtle">{panelHint}</p>
         </div>

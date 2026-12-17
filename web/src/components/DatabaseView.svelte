@@ -14,6 +14,7 @@
     Upload,
   } from 'lucide-svelte'
   import { notifications } from '../lib/notifications'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
 
   interface DbOverview {
@@ -296,13 +297,14 @@
       </button>
 
       <div class="flex items-center gap-2 rounded-[8px] border border-border bg-surface-2/60 p-1">
-        <select
+        <CustomSelect
           bind:value={importMode}
-          class="h-7 rounded-[6px] bg-surface-1 px-2 text-xs text-text-main outline-none"
-        >
-          <option value="merge">Merge with existing</option>
-          <option value="replace">Replace entire DB</option>
-        </select>
+          ariaLabel="Backup import mode"
+          options={[
+            { value: 'merge', label: 'Merge with existing' },
+            { value: 'replace', label: 'Replace entire DB' },
+          ]}
+        />
         <input
           bind:this={fileInputEl}
           type="file"

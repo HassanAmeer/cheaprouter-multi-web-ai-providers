@@ -2,6 +2,7 @@
   import { api, type Plan, type PlanInput, type PlanPeriod } from '../../api/client'
   import { Loader2, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-svelte'
   import Skeleton from '../../lib/ui/Skeleton.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
 
   const PERIODS: { id: PlanPeriod; label: string; hint: string }[] = [
     { id: 'daily', label: 'Daily', hint: 'Resets every day (UTC)' },
@@ -370,17 +371,15 @@
             class="px-3 py-2 rounded-[10px] border border-border bg-surface-2 text-sm text-text-main"
           />
         </label>
-        <label class="flex flex-col gap-1">
+        <div class="flex flex-col gap-1">
           <span class="text-xs text-text-muted">Budget period</span>
-          <select
+          <CustomSelect
             bind:value={formPeriod}
-            class="px-3 py-2 rounded-[10px] border border-border bg-surface-2 text-sm text-text-main"
-          >
-            {#each PERIODS as p (p.id)}
-              <option value={p.id}>{p.label}</option>
-            {/each}
-          </select>
-        </label>
+            ariaLabel="Budget period"
+            size="md"
+            options={PERIODS.map((p) => ({ value: p.id, label: p.label, hint: p.hint }))}
+          />
+        </div>
       </div>
 
       <p class="text-xs text-text-subtle">

@@ -8,6 +8,7 @@
   import Pagination from './Pagination.svelte'
   import Button from '../lib/ui/Button.svelte'
   import Card from '../lib/ui/Card.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
@@ -1104,28 +1105,31 @@
           aria-label="Filter presets"
           class="min-w-[240px] flex-1 px-3 py-1.5 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-xs placeholder:text-text-subtle"
         />
-        <select
+        <CustomSelect
           bind:value={presetSort}
-          aria-label="Sort presets"
-          class="px-2 py-1.5 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-xs outline-none"
-        >
-          <option value="name-asc">Name A→Z</option>
-          <option value="name-desc">Name Z→A</option>
-          <option value="newest">Newest first</option>
-          <option value="updated">Recently updated</option>
-          <option value="usage">Most used</option>
-          <option value="kind">By kind</option>
-        </select>
-        <select
-          bind:value={presetPageSize}
-          aria-label="Rows per page"
-          class="px-2 py-1.5 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-xs outline-none"
-        >
-          <option value={10}>10 / page</option>
-          <option value={20}>20 / page</option>
-          <option value={50}>50 / page</option>
-          <option value={100}>100 / page</option>
-        </select>
+          ariaLabel="Sort presets"
+          minWidth="9.5rem"
+          options={[
+            { value: 'name-asc', label: 'Name A→Z' },
+            { value: 'name-desc', label: 'Name Z→A' },
+            { value: 'newest', label: 'Newest first' },
+            { value: 'updated', label: 'Recently updated' },
+            { value: 'usage', label: 'Most used' },
+            { value: 'kind', label: 'By kind' },
+          ]}
+        />
+        <CustomSelect
+          value={String(presetPageSize)}
+          onChange={(v) => { presetPageSize = Number(v) }}
+          ariaLabel="Rows per page"
+          minWidth="7.5rem"
+          options={[
+            { value: '10', label: '10 / page' },
+            { value: '20', label: '20 / page' },
+            { value: '50', label: '50 / page' },
+            { value: '100', label: '100 / page' },
+          ]}
+        />
       </div>
       {#if filteredPresets.length === 0}
         <p class="text-xs text-text-subtle pt-3 border-t border-border-subtle">
@@ -1287,16 +1291,18 @@
           aria-label="Filter bindings"
           class="min-w-[240px] flex-1 px-3 py-1.5 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-xs placeholder:text-text-subtle"
         />
-        <select
-          bind:value={bindingPageSize}
-          aria-label="Rows per page"
-          class="px-2 py-1.5 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-xs outline-none"
-        >
-          <option value={10}>10 / page</option>
-          <option value={20}>20 / page</option>
-          <option value={50}>50 / page</option>
-          <option value={100}>100 / page</option>
-        </select>
+        <CustomSelect
+          value={String(bindingPageSize)}
+          onChange={(v) => { bindingPageSize = Number(v) }}
+          ariaLabel="Rows per page"
+          minWidth="7.5rem"
+          options={[
+            { value: '10', label: '10 / page' },
+            { value: '20', label: '20 / page' },
+            { value: '50', label: '50 / page' },
+            { value: '100', label: '100 / page' },
+          ]}
+        />
       </div>
       {#if filteredBindings.length === 0}
         <p class="text-xs text-text-subtle pt-3 border-t border-border-subtle">
@@ -1332,16 +1338,18 @@
       </div>
       {#if selectedBindingIds.size > 0}
         <div class="flex flex-wrap items-center gap-2 pt-2">
-          <select
+          <CustomSelect
             bind:value={bindingBatchPresetId}
-            aria-label="Preset for the selected bindings"
-            class="px-2 py-1 rounded-[8px] bg-surface-2 border border-border-subtle text-text-main text-xs outline-none"
-          >
-            <option value="">Choose preset…</option>
-            {#each presets as preset (preset.id ?? preset.name)}
-              <option value={preset.id ?? ''}>{preset.name || preset.id}</option>
-            {/each}
-          </select>
+            ariaLabel="Preset for the selected bindings"
+            placeholder="Choose preset…"
+            options={[
+              { value: '', label: 'Choose preset…' },
+              ...presets.map((preset) => ({
+                value: preset.id ?? '',
+                label: preset.name || preset.id || '',
+              })),
+            ]}
+          />
           <button
             type="button"
             onclick={batchRebindPreset}

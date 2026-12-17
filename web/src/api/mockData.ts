@@ -2386,6 +2386,30 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
           updatedAt: now,
         }
         connections = connections.map((c, i) => (i === idx ? updated : c))
+      } else if (typeof localStorage !== 'undefined' && 'isActive' in parsedBody) {
+        const storageKey = 'cheaprouter_demo_user_custom_providers'
+        try {
+          const raw = localStorage.getItem(storageKey)
+          if (raw) {
+            const store = JSON.parse(raw) as Record<string, Array<Record<string, unknown>>>
+            const now = new Date().toISOString()
+            const nextIsActive = parsedBody.isActive === true || parsedBody.isActive === 1 ? 1 : 0
+            let changed = false
+            for (const uid of Object.keys(store)) {
+              if (!Array.isArray(store[uid])) continue
+              store[uid] = store[uid].map((item) => {
+                if (item.id === connId) {
+                  changed = true
+                  return { ...item, isActive: nextIsActive, updatedAt: now }
+                }
+                return item
+              })
+            }
+            if (changed) localStorage.setItem(storageKey, JSON.stringify(store))
+          }
+        } catch {
+          // ignore storage errors
+        }
       }
       if (upperMethod === 'PATCH') {
         return { status: 'updated', id: connId, connections, success: true }
@@ -3013,7 +3037,84 @@ export function getMockResponse(path: string, method = 'GET', body?: unknown): u
     return { ok: true }
   }
   if (/^\/api\/users\/[^/]+\/custom-providers/.test(pathname)) {
-    if (upperMethod === 'GET') return { keys: [], count: 0 }
+    const parts = pathname.split('/').filter(Boolean)
+    const userId = decodeURIComponent(parts[2] || '')
+    const connId = parts[4] ? decodeURIComponent(parts[4]) : ''
+    const storageKey = 'cheaprouter_demo_user_custom_providers'
+    let store: Record<string, Array<Record<string, unknown>>> = {}
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(storageKey)
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            store = parsed as Record<string, Array<Record<string, unknown>>>
+          }
+        }
+      } catch {
+        store = {}
+      }
+    }
+    const list = Array.isArray(store[userId]) ? store[userId] : []
+    if (upperMethod === 'GET') {
+      return { keys: list, count: list.length }
+    }
+    if (upperMethod === 'POST') {
+      const nowIso = new Date().toISOString()
+      const rawKey = typeof parsedBody.apiKey === 'string' ? parsedBody.apiKey.trim() : ''
+      const maskedKey = rawKey
+        ? rawKey.length <= 8
+          ? '••••••••'
+          : `${rawKey.slice(0, 4)}••••••••${rawKey.slice(-4)}`
+        : '(No key)'
+      const providerId = typeof parsedBody.providerId === 'string' && parsedBody.providerId.trim()
+        ? parsedBody.providerId.trim()
+        : typeof parsedBody.baseUrl === 'string' && parsedBody.baseUrl.trim()
+          ? parsedBody.baseUrl.trim()
+          : `custom-${Date.now()}`
+      const providerType = typeof parsedBody.providerType === 'string' ? parsedBody.providerType.trim() : 'openai'
+      const baseUrl = typeof parsedBody.baseUrl === 'string' ? parsedBody.baseUrl.trim() : ''
+      const endpointUrl = typeof parsedBody.endpointUrl === 'string' ? parsedBody.endpointUrl.trim() : ''
+      const name = typeof parsedBody.name === 'string' && parsedBody.name.trim()
+        ? parsedBody.name.trim()
+        : baseUrl || providerId
+      const entry: Record<string, unknown> = {
+        id: `ucp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        provider: providerId,
+        providerName: providerType === 'anthropic' ? 'Anthropic' : providerType === 'gemini' ? 'Gemini' : 'OpenAI Compatible',
+        providerType,
+        baseUrl,
+        endpointUrl,
+        ...(parsedBody.customHeaders && typeof parsedBody.customHeaders === 'object'
+          ? { customHeaders: parsedBody.customHeaders }
+          : {}),
+        name,
+        keyDisplay: maskedKey,
+        isActive: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+      store[userId] = [entry, ...list]
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(store))
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return { ok: true, key: entry }
+    }
+    if (upperMethod === 'DELETE' && connId) {
+      store[userId] = list.filter((k) => k.id !== connId)
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(store))
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return { ok: true }
+    }
     return { ok: true }
   }
 

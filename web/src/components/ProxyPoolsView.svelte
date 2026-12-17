@@ -11,6 +11,7 @@
   import MenuItem from '../lib/ui/MenuItem.svelte'
   import CountedSelect from '../lib/ui/CountedSelect.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import { api, ApiError, type ProxyPool } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { parseProxyLine } from '../lib/proxy-import'
@@ -932,16 +933,17 @@
         <div class="flex items-center gap-2 flex-wrap">
           <div class="flex items-center gap-1.5">
             <span class="text-xs text-text-muted shrink-0">Sort:</span>
-            <select
+            <CustomSelect
               bind:value={sortOption}
-              class="h-8 rounded-lg border border-border-subtle bg-surface-2 px-2 text-xs text-text-main outline-none transition-colors hover:bg-surface-3 cursor-pointer"
-              aria-label="Sort proxy pools"
-            >
-              <option value="default">Default</option>
-              <option value="fastest">Fastest (Latency asc)</option>
-              <option value="recently_tested">Recently Tested</option>
-              <option value="name">Name (A-Z)</option>
-            </select>
+              ariaLabel="Sort proxy pools"
+              class="w-44"
+              options={[
+                { value: 'default', label: 'Default' },
+                { value: 'fastest', label: 'Fastest (Latency asc)' },
+                { value: 'recently_tested', label: 'Recently Tested' },
+                { value: 'name', label: 'Name (A-Z)' },
+              ]}
+            />
           </div>
 
           <Button

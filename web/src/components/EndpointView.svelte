@@ -18,6 +18,7 @@
     X
   } from 'lucide-svelte'
   import Card from '../lib/ui/Card.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
@@ -1390,15 +1391,16 @@
     {#if scopedApiKeys.length > 0}
       <div class="flex items-center gap-2">
         <label class="text-[11px] font-semibold text-text-muted" for="usecase-key">Project key</label>
-        <select
+        <CustomSelect
           id="usecase-key"
           bind:value={selectedUseCaseKey}
-          class="h-8 flex-1 min-w-0 rounded-[8px] border border-border bg-surface-1 px-2 text-[11px] text-text-main outline-none focus:border-brand-500"
-        >
-          {#each scopedApiKeys as k}
-            <option value={k.key}>{k.name || k.key.slice(0, 12) + '...'}</option>
-          {/each}
-        </select>
+          ariaLabel="Project key"
+          class="flex-1 min-w-0"
+          options={scopedApiKeys.map((k) => ({
+            value: k.key,
+            label: k.name || k.key.slice(0, 12) + '...',
+          }))}
+        />
       </div>
     {/if}
 
@@ -1915,16 +1917,18 @@
                  dashboard, not of the tunnel. -->
             <div class="space-y-1.5">
               <label for="tunnel-method" class="text-xs font-semibold text-text-main">Connection Method</label>
-              <select
+              <CustomSelect
                 id="tunnel-method"
                 value={tunnelMode}
-                onchange={(e) => selectTunnelMode(e.currentTarget.value as 'quick' | 'named' | 'auto')}
-                class="w-full text-sm bg-bg border border-border rounded-lg px-3 py-2 text-text-main cursor-pointer focus:outline-none focus:border-brand-500/50"
-              >
-                <option value="quick">Quick Free</option>
-                <option value="named">Your Own</option>
-                <option value="auto">Automatic Setup</option>
-              </select>
+                ariaLabel="Connection Method"
+                size="md"
+                onChange={(v) => selectTunnelMode(v as 'quick' | 'named' | 'auto')}
+                options={[
+                  { value: 'quick', label: 'Quick Free' },
+                  { value: 'named', label: 'Your Own' },
+                  { value: 'auto', label: 'Automatic Setup' },
+                ]}
+              />
               <p class="text-[11px] text-text-muted leading-relaxed">
                 {#if tunnelMode === 'quick'}
                   <!-- Fastest of the three and the only one that needs nothing at
@@ -2360,15 +2364,17 @@
           <section class="space-y-3 pt-4 border-t border-border">
             <div class="space-y-1.5">
               <label for="tailscale-auth-mode" class="text-xs font-semibold text-text-main">Authentication</label>
-              <select
+              <CustomSelect
                 id="tailscale-auth-mode"
                 value={tailscaleAuthMode}
-                onchange={(e) => selectTailscaleAuthMode(e.currentTarget.value as 'interactive' | 'key')}
-                class="w-full text-sm bg-bg border border-border rounded-lg px-3 py-2 text-text-main cursor-pointer focus:outline-none focus:border-indigo-500/50"
-              >
-                <option value="interactive">Interactive login</option>
-                <option value="key">Auth key</option>
-              </select>
+                ariaLabel="Authentication"
+                size="md"
+                onChange={(v) => selectTailscaleAuthMode(v as 'interactive' | 'key')}
+                options={[
+                  { value: 'interactive', label: 'Interactive login' },
+                  { value: 'key', label: 'Auth key' },
+                ]}
+              />
               <p class="text-[11px] text-text-muted leading-relaxed">
                 {#if tailscaleAuthMode === 'interactive'}
                   Opens a Tailscale login page in your browser to authorise this machine. Best for a desktop or a laptop you

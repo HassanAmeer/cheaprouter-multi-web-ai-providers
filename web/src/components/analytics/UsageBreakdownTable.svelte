@@ -1,6 +1,7 @@
 <script lang="ts">
   import Badge from '../../lib/ui/Badge.svelte'
   import Card from '../../lib/ui/Card.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import ProviderArtwork from '../providers/ProviderArtwork.svelte'
   import {
     fmt,
@@ -159,14 +160,13 @@
 <div class="flex flex-col gap-3 pt-2">
   <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
     <!-- View selector dropdown -->
-    <select
+    <CustomSelect
       bind:value={tableView}
-      class="w-full sm:w-auto rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-semibold text-text-main focus:outline-none focus:ring-2 focus:ring-brand-500/50 cursor-pointer"
-    >
-      {#each TABLE_OPTIONS as opt}
-        <option value={opt.value}>{opt.label}</option>
-      {/each}
-    </select>
+      ariaLabel="Usage breakdown table view"
+      class="w-full sm:w-52"
+      triggerClass="font-semibold"
+      options={TABLE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+    />
 
     <!-- Toggle: Costs | Tokens -->
     <div class="inline-flex rounded-xl bg-surface border border-border p-1 shadow-sm self-start sm:self-auto">

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import {
     Search,
     Plus,
@@ -157,6 +158,7 @@
   let attachBaseUrl = $state('')
   let attachEndpointUrl = $state('/chat/completions')
   let attachCustomHeaders = $state('')
+  let customProviderFormExpanded = $state(true)
   let showCustomProviderApiKey = $state(false)
   let togglingConnId = $state<string | null>(null)
 
@@ -807,23 +809,27 @@
         class="w-full rounded-[10px] border border-border bg-surface-2 py-2 pl-9 pr-3 text-xs text-text-main outline-none placeholder:text-text-subtle focus:border-brand-500"
       />
     </div>
-    <select
+    <CustomSelect
       bind:value={statusFilter}
-      class="rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500"
-    >
-      <option value="all">All Status</option>
-      <option value="active">Active</option>
-      <option value="banned">Banned</option>
-    </select>
-    <select
+      ariaLabel="Filter by status"
+      class="w-36"
+      size="md"
+      options={[
+        { value: 'all', label: 'All Status' },
+        { value: 'active', label: 'Active' },
+        { value: 'banned', label: 'Banned' },
+      ]}
+    />
+    <CustomSelect
       bind:value={planFilter}
-      class="rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500"
-    >
-      <option value="all">All Plans</option>
-      {#each uniquePlans as plan}
-        <option value={plan}>{plan}</option>
-      {/each}
-    </select>
+      ariaLabel="Filter by plan"
+      class="w-36"
+      size="md"
+      options={[
+        { value: 'all', label: 'All Plans' },
+        ...uniquePlans.map((plan) => ({ value: plan, label: plan })),
+      ]}
+    />
     <span class="text-xs text-text-muted">{filteredUsers.length} user{filteredUsers.length === 1 ? '' : 's'}</span>
   </div>
 
@@ -1136,10 +1142,18 @@
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan">Plan Tier</label>
-        <select id="user-plan" bind:value={formPlanTier} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500">
-          {#each planPresets as preset}<option value={preset}>{preset}</option>{/each}
-          {#if editingUser && !planPresets.includes(formPlanTier)}<option value={formPlanTier}>{formPlanTier}</option>{/if}
-        </select>
+        <CustomSelect
+          id="user-plan"
+          bind:value={formPlanTier}
+          ariaLabel="Plan Tier"
+          size="md"
+          options={[
+            ...planPresets.map((preset) => ({ value: preset, label: preset })),
+            ...(editingUser && !planPresets.includes(formPlanTier)
+              ? [{ value: formPlanTier, label: formPlanTier }]
+              : []),
+          ]}
+        />
       </div>
       <div>
         <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-budget">Token Budget (M) <span class="font-normal text-text-muted">(0 = Unlimited)</span></label>
@@ -1448,8 +1462,18 @@
         {/if}
 
         {#if customProvidersAllowed}
-          <form class="space-y-3 rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
+          <form class="rounded-[12px] border border-border bg-surface-2/40 p-4" onsubmit={handleAttachCustomProvider}>
+            <button
+              type="button"
+              onclick={() => (customProviderFormExpanded = !customProviderFormExpanded)}
+              aria-expanded={customProviderFormExpanded}
+              class="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted">Attach Custom Provider Key</h3>
+              <ChevronDown class="h-3.5 w-3.5 text-text-muted transition-transform duration-150 {customProviderFormExpanded ? 'rotate-180' : ''}" />
+            </button>
+            {#if customProviderFormExpanded}
+              <div class="mt-3 space-y-3">
           <div>
             <label class="mb-1 block text-[11px] font-medium text-text-muted" for="uv-cp-provider-type">Provider Format Type *</label>
             <div class="relative">
@@ -1560,6 +1584,8 @@
             <Plus class="h-3.5 w-3.5" />
             {attaching ? 'Attaching...' : 'Attach Key'}
           </button>
+              </div>
+            {/if}
           </form>
         {:else}
           <div class="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center justify-between gap-3">

@@ -3,6 +3,7 @@
   import { api } from '../../api/client'
   import Badge from '../../lib/ui/Badge.svelte'
   import Card from '../../lib/ui/Card.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
 
   interface Props {
     providerId: string
@@ -97,17 +98,17 @@
 
   <div class="flex flex-col gap-1.5 mb-4">
     <label class="text-sm font-medium text-text-main">Proxy Pool</label>
-    <select
+    <CustomSelect
       value={proxyPoolId}
-      onchange={(e) => handlePoolChange(e.currentTarget.value)}
+      onChange={handlePoolChange}
       disabled={saving || isRotation}
-      class="py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all disabled:opacity-50"
-    >
-      <option value={NONE_PROXY_POOL_VALUE}>None (direct)</option>
-      {#each proxyPools as pool}
-        <option value={pool.id}>{pool.name}</option>
-      {/each}
-    </select>
+      size="md"
+      ariaLabel="Proxy Pool"
+      options={[
+        { value: NONE_PROXY_POOL_VALUE, label: 'None (direct)' },
+        ...proxyPools.map((pool) => ({ value: pool.id, label: pool.name })),
+      ]}
+    />
     {#if isRotation}
       <p class="text-xs text-text-muted">Pool selector is ignored when rotation is active — all active pools are used.</p>
     {/if}
@@ -115,18 +116,18 @@
 
   <div class="flex flex-col gap-2">
     <label class="text-sm font-medium text-text-main">Rotation Strategy</label>
-    <select
+    <CustomSelect
       value={rotateStrategy}
-      onchange={(e) => handleStrategyChange(e.currentTarget.value)}
+      onChange={handleStrategyChange}
       disabled={saving}
-      class="py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all disabled:opacity-50"
-    >
-      {#each STRATEGIES as s}
-        <option value={s.value} disabled={s.value !== 'none' && !canRotate}>
-          {s.label}
-        </option>
-      {/each}
-    </select>
+      size="md"
+      ariaLabel="Rotation Strategy"
+      options={STRATEGIES.map((s) => ({
+        value: s.value,
+        label: s.label,
+        disabled: s.value !== 'none' && !canRotate,
+      }))}
+    />
     <p class="text-xs text-text-muted">
       {#if !canRotate}
         Need at least 2 active proxy pools for rotation.

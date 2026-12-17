@@ -7,6 +7,7 @@
     normalizeJailbreakKeywords,
   } from '../lib/jailbreakKeywords'
   import type { JailbreakKeyword } from '../api/client'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
 
   interface Props {
     label: string
@@ -83,14 +84,17 @@
       }}
       class="flex-1 px-3 py-2 rounded-[10px] bg-surface-2 border border-border text-text-main text-sm outline-none focus:border-brand-500"
     />
-    <select
+    <CustomSelect
       bind:value={mode}
-      class="px-3 py-2 rounded-[10px] bg-surface-2 border border-border text-text-main text-sm outline-none focus:border-brand-500"
-    >
-      <option value={JAILBREAK_KEYWORD_WORD}>word</option>
-      <option value={JAILBREAK_KEYWORD_PARTIAL}>partial</option>
-      <option value={JAILBREAK_KEYWORD_REGEX}>regex</option>
-    </select>
+      ariaLabel="Keyword match mode"
+      size="md"
+      minWidth="7rem"
+      options={[
+        { value: JAILBREAK_KEYWORD_WORD, label: 'word' },
+        { value: JAILBREAK_KEYWORD_PARTIAL, label: 'partial' },
+        { value: JAILBREAK_KEYWORD_REGEX, label: 'regex' },
+      ]}
+    />
     <button
       type="button"
       onclick={add}

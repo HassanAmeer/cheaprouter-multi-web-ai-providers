@@ -7,6 +7,7 @@
   import { parseCustomModelsResponse, subscribeCustomModelsChanged } from '../../lib/customModels'
   import type { ProviderCatalogItem } from '../../lib/providers'
   import Badge from '../../lib/ui/Badge.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import ProviderArtwork from '../providers/ProviderArtwork.svelte'
   import { type MediaKind, MEDIA_KIND_INFO } from './mediaTypes'
   import NoAuthProxyCard from './NoAuthProxyCard.svelte'
@@ -958,14 +959,11 @@
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Model</span>
           <div class="w-full min-w-0 flex-1">
-            <select
+            <CustomSelect
               bind:value={selectedModelId}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-            >
-              {#each mediaModels as m}
-                <option value={m.id}>{m.name || m.id}</option>
-              {/each}
-            </select>
+              ariaLabel="Model"
+              options={mediaModels.map((m) => ({ value: m.id, label: m.name || m.id }))}
+            />
           </div>
         </div>
       {/if}
@@ -998,15 +996,17 @@
       <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Connection</span>
         <div class="w-full min-w-0 flex-1">
-          <select
+          <CustomSelect
             bind:value={selectedConnId}
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-          >
-            <option value="">Auto (by priority)</option>
-            {#each providerConns as conn}
-              <option value={conn.id}>{formatEmailLabel(conn.displayName || conn.name || conn.email || conn.id.slice(0, 8), $emailPrivacy)}</option>
-            {/each}
-          </select>
+            ariaLabel="Connection"
+            options={[
+              { value: '', label: 'Auto (by priority)' },
+              ...providerConns.map((conn) => ({
+                value: conn.id,
+                label: formatEmailLabel(conn.displayName || conn.name || conn.email || conn.id.slice(0, 8), $emailPrivacy),
+              })),
+            ]}
+          />
         </div>
       </div>
 
@@ -1034,14 +1034,11 @@
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Voice</span>
           <div class="w-full min-w-0 flex-1">
-            <select
+            <CustomSelect
               bind:value={selectedVoice}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-            >
-              {#each ttsVoices as v}
-                <option value={v}>{v.charAt(0).toUpperCase() + v.slice(1)}</option>
-              {/each}
-            </select>
+              ariaLabel="Voice"
+              options={ttsVoices.map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) }))}
+            />
           </div>
         </div>
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
@@ -1065,18 +1062,19 @@
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Format</span>
           <div class="w-full min-w-0 flex-1">
-            <select
+            <CustomSelect
               bind:value={ttsResponseFormat}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-            >
-              <option value="json">json (base64 preview)</option>
-              <option value="mp3">mp3 (direct audio)</option>
-              <option value="opus">opus</option>
-              <option value="aac">aac</option>
-              <option value="flac">flac</option>
-              <option value="wav">wav</option>
-              <option value="pcm">pcm</option>
-            </select>
+              ariaLabel="Format"
+              options={[
+                { value: 'json', label: 'json (base64 preview)' },
+                { value: 'mp3', label: 'mp3 (direct audio)' },
+                { value: 'opus', label: 'opus' },
+                { value: 'aac', label: 'aac' },
+                { value: 'flac', label: 'flac' },
+                { value: 'wav', label: 'wav' },
+                { value: 'pcm', label: 'pcm' },
+              ]}
+            />
           </div>
         </div>
       {:else if kind === 'embedding'}
@@ -1112,16 +1110,11 @@
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Response Format</span>
           <div class="w-full min-w-0 flex-1">
-            <select
+            <CustomSelect
               bind:value={sttResponseFormat}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-            >
-              <option value="json">json</option>
-              <option value="text">text</option>
-              <option value="srt">srt</option>
-              <option value="verbose_json">verbose_json</option>
-              <option value="vtt">vtt</option>
-            </select>
+              ariaLabel="Response Format"
+              options={['json', 'text', 'srt', 'verbose_json', 'vtt'].map((v) => ({ value: v, label: v }))}
+            />
           </div>
         </div>
       {:else if kind === 'systemone'}
@@ -1158,13 +1151,14 @@
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Type</span>
           <div class="w-full min-w-0 flex-1">
-            <select
+            <CustomSelect
               bind:value={searchType}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-            >
-              <option value="web">web</option>
-              <option value="news">news</option>
-            </select>
+              ariaLabel="Type"
+              options={[
+                { value: 'web', label: 'web' },
+                { value: 'news', label: 'news' },
+              ]}
+            />
           </div>
         </div>
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
@@ -1212,14 +1206,15 @@
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Format</span>
           <div class="w-full min-w-0 flex-1">
-            <select
+            <CustomSelect
               bind:value={fetchFormat}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-            >
-              <option value="markdown">markdown</option>
-              <option value="text">text</option>
-              <option value="html">html</option>
-            </select>
+              ariaLabel="Format"
+              options={[
+                { value: 'markdown', label: 'markdown' },
+                { value: 'text', label: 'text' },
+                { value: 'html', label: 'html' },
+              ]}
+            />
           </div>
         </div>
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">

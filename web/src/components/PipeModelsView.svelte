@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import { getModelsByProviderId } from '../lib/models'
   import { PROVIDER_CATALOG } from '../lib/providers'
   import {
@@ -1243,37 +1244,41 @@
         />
       </div>
 
-      <div class="flex items-center gap-2 w-full sm:w-auto shrink-0">
+      <div class="flex items-center gap-2 w-full sm:w-auto shrink-0 flex-wrap">
         <!-- Provider filter -->
-        <select
+        <CustomSelect
           bind:value={selectedProvider}
-          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-zinc-400/30 focus:outline-none cursor-pointer"
-        >
-          <option value="all">All Providers ({models.length})</option>
-          {#each providers as p}
-            <option value={p}>{p}</option>
-          {/each}
-        </select>
+          ariaLabel="Filter by provider"
+          class="w-44"
+          options={[
+            { value: 'all', label: `All Providers (${models.length})` },
+            ...providers.map((p) => ({ value: p, label: p })),
+          ]}
+        />
 
         <!-- Status filter -->
-        <select
+        <CustomSelect
           bind:value={statusFilter}
-          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-zinc-400/30 focus:outline-none cursor-pointer"
-        >
-          <option value="all">All Status</option>
-          <option value="active">Active ({activeCount})</option>
-          <option value="inactive">Inactive ({models.length - activeCount})</option>
-        </select>
+          ariaLabel="Filter by status"
+          class="w-36"
+          options={[
+            { value: 'all', label: 'All Status' },
+            { value: 'active', label: `Active (${activeCount})` },
+            { value: 'inactive', label: `Inactive (${models.length - activeCount})` },
+          ]}
+        />
 
         <!-- Free / Paid filter -->
-        <select
+        <CustomSelect
           bind:value={pricingFilter}
-          class="h-8.5 px-3 rounded-lg border border-zinc-800 bg-zinc-900/90 text-xs font-mono text-zinc-300 focus:border-zinc-400/30 focus:outline-none cursor-pointer"
-        >
-          <option value="all">All Pricing</option>
-          <option value="free">Free ({models.filter((m) => isItemFree(m)).length})</option>
-          <option value="paid">Paid ({models.filter((m) => !isItemFree(m)).length})</option>
-        </select>
+          ariaLabel="Filter by pricing"
+          class="w-36"
+          options={[
+            { value: 'all', label: 'All Pricing' },
+            { value: 'free', label: `Free (${models.filter((m) => isItemFree(m)).length})` },
+            { value: 'paid', label: `Paid (${models.filter((m) => !isItemFree(m)).length})` },
+          ]}
+        />
       </div>
     </div>
   </div>
@@ -1729,14 +1734,11 @@
                     <Clock class="w-3 h-3 text-blue-400" />
                     <span>RESET WINDOW</span>
                   </div>
-                  <select
+                  <CustomSelect
                     bind:value={limitDraft.resetWindow}
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 cursor-pointer"
-                  >
-                    {#each Object.entries(RESET_LABELS) as [val, label] (val)}
-                      <option value={val}>{label}</option>
-                    {/each}
-                  </select>
+                    ariaLabel="Reset window"
+                    options={Object.entries(RESET_LABELS).map(([val, label]) => ({ value: val, label }))}
+                  />
                 </div>
 
                 <div>
@@ -1744,14 +1746,11 @@
                     <ShieldAlert class="w-3 h-3 text-red-400" />
                     <span>ON EXHAUSTION</span>
                   </div>
-                  <select
+                  <CustomSelect
                     bind:value={limitDraft.onExhaustion}
-                    class="w-full bg-zinc-900/90 border border-zinc-800 focus:outline-none focus:ring-0 focus:border-zinc-400/30 rounded px-2 py-1 text-xs font-mono text-zinc-200 cursor-pointer"
-                  >
-                    {#each Object.entries(EXHAUSTION_LABELS) as [val, label] (val)}
-                      <option value={val}>{label}</option>
-                    {/each}
-                  </select>
+                    ariaLabel="On exhaustion"
+                    options={Object.entries(EXHAUSTION_LABELS).map(([val, label]) => ({ value: val, label }))}
+                  />
                 </div>
 
                 <div>

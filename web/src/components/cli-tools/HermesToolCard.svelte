@@ -23,6 +23,7 @@
     X,
   } from 'lucide-svelte'
   import Card from '../../lib/ui/Card.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import { copyToClipboard } from '../../lib/clipboard'
   import { HERMES_ROLES, hermesRoleLabel } from '../../lib/hermesRoles'
   import {
@@ -342,17 +343,18 @@
 
         <div class="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
           <span class="text-xs font-semibold text-text-main sm:w-32 sm:text-right sm:text-sm">API Key</span>
-          <select
+          <CustomSelect
             bind:value={selectedApiKey}
-            class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
-          >
-            {#if apiKeys.length === 0}
-              <option value="">No key created</option>
-            {/if}
-            {#each apiKeys as key (key.id)}
-              <option value={key.key}>{key.name || key.keyDisplay || key.key}</option>
-            {/each}
-          </select>
+            ariaLabel="API Key"
+            class="flex-1 min-w-0"
+            options={[
+              ...(apiKeys.length === 0 ? [{ value: '', label: 'No key created' }] : []),
+              ...apiKeys.map((key) => ({
+                value: key.key,
+                label: key.name || key.keyDisplay || key.key,
+              })),
+            ]}
+          />
         </div>
 
         <div class="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">

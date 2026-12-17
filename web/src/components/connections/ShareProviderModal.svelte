@@ -8,6 +8,7 @@
   // where most fields are usually irrelevant.
   import Modal from '../../lib/ui/Modal.svelte'
   import Button from '../../lib/ui/Button.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import { copyToClipboard } from '../../lib/clipboard'
   import { api, type ProviderConnection, type ProviderNode } from '../../api/client'
   import {
@@ -365,14 +366,12 @@
             {#if keyedConnections.length === 0}
               <p class="text-xs text-text-muted">This provider has no active connection to share a key from.</p>
             {:else}
-              <select
+              <CustomSelect
                 bind:value={pickedKeyId}
-                class="w-full rounded-[10px] border border-transparent bg-surface-2 px-3 py-2 text-sm text-text-main focus:border-brand-500/40 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
-              >
-                {#each keyedConnections as c (c.id)}
-                  <option value={c.id}>{c.name || c.id}</option>
-                {/each}
-              </select>
+                ariaLabel="Connection key"
+                size="md"
+                options={keyedConnections.map((c) => ({ value: c.id, label: c.name || c.id }))}
+              />
               {#if exportError}<p class="text-xs text-error">{exportError}</p>{/if}
               {#if pickedKey}
                 <p class="font-mono text-xs text-text-muted">

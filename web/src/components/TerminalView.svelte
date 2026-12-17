@@ -5,6 +5,7 @@
   import ConsoleLogStream from './ConsoleLogStream.svelte'
   import Button from '../lib/ui/Button.svelte'
   import Card from '../lib/ui/Card.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import { getAuthHeaders, responseErrorMessage } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { toConsoleEntry, type ConsoleEntry } from '../lib/consoleLog'
@@ -37,8 +38,7 @@
     }
   }
 
-  async function handleLevelChange(e: Event) {
-    const next = (e.target as HTMLSelectElement).value
+  async function handleLevelChange(next: string) {
     const prev = logLevel
     logLevel = next
     levelBusy = true
@@ -146,17 +146,15 @@
 <Card padding="none" class="flex flex-col">
   <div class="flex flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
     <label class="text-xs text-text-muted" for="console-log-level">Level</label>
-    <select
+    <CustomSelect
       id="console-log-level"
-      class="rounded-[8px] border border-border bg-surface px-2 py-1 text-xs text-text-main disabled:opacity-50"
-      bind:value={logLevel}
+      ariaLabel="Console log level"
+      value={logLevel}
       disabled={levelBusy}
-      onchange={handleLevelChange}
-    >
-      {#each LOG_LEVELS as level (level)}
-        <option value={level}>{level}</option>
-      {/each}
-    </select>
+      minWidth="7rem"
+      onChange={handleLevelChange}
+      options={LOG_LEVELS.map((level) => ({ value: level, label: level }))}
+    />
     <span class="text-[11px] text-text-muted">
       Applies immediately — lines below this level are not buffered.
     </span>

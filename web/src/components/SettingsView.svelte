@@ -14,6 +14,7 @@
     Zap
   } from 'lucide-svelte'
   import { api, type Settings } from '../api/client'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import ModelHealthPanel from './settings/ModelHealthPanel.svelte'
 
   let {
@@ -245,16 +246,20 @@
       </p>
 
       <div class="flex items-center gap-2">
-        <select
+        <CustomSelect
           bind:value={resetProvider}
-          class="flex-1 px-3 py-2 rounded-lg bg-bg border border-border font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
-        >
-          <option value="antigravity">antigravity (Google AI)</option>
-          <option value="freebuff">freebuff (Codebuff)</option>
-          <option value="clinepass">clinepass</option>
-          <option value="deepseek">deepseek</option>
-          <option value="groq">groq</option>
-        </select>
+          ariaLabel="Provider to reset health cache"
+          class="flex-1 min-w-0"
+          triggerClass="w-full"
+          size="md"
+          options={[
+            { value: 'antigravity', label: 'antigravity (Google AI)' },
+            { value: 'freebuff', label: 'freebuff (Codebuff)' },
+            { value: 'clinepass', label: 'clinepass' },
+            { value: 'deepseek', label: 'deepseek' },
+            { value: 'groq', label: 'groq' },
+          ]}
+        />
 
         <button
           type="button"

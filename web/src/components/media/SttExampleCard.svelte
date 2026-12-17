@@ -5,6 +5,7 @@
   import { getModelKind, getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from '../../lib/models'
   import { parseCustomModelsResponse, subscribeCustomModelsChanged } from '../../lib/customModels'
   import Card from '../../lib/ui/Card.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
 
   interface Props {
     providerId: string
@@ -189,14 +190,11 @@
       <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span class="w-full text-xs font-medium text-text-muted sm:w-24 sm:shrink-0">Model</span>
         <div class="w-full min-w-0 flex-1">
-          <select
+          <CustomSelect
             bind:value={selectedModel}
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-          >
-            {#each sttModels as m (m.id)}
-              <option value={m.id}>{m.name || m.id}</option>
-            {/each}
-          </select>
+            ariaLabel="Model"
+            options={sttModels.map((m) => ({ value: m.id, label: m.name || m.id }))}
+          />
         </div>
       </div>
     {:else}
@@ -321,16 +319,11 @@
       <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span class="w-full text-xs font-medium text-text-muted sm:w-24 sm:shrink-0">Response Format</span>
         <div class="w-full min-w-0 flex-1">
-          <select
+          <CustomSelect
             bind:value={responseFormat}
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-          >
-            <option value="json">json</option>
-            <option value="text">text</option>
-            <option value="srt">srt</option>
-            <option value="verbose_json">verbose_json</option>
-            <option value="vtt">vtt</option>
-          </select>
+            ariaLabel="Response Format"
+            options={['json', 'text', 'srt', 'verbose_json', 'vtt'].map((v) => ({ value: v, label: v }))}
+          />
         </div>
       </div>
     {/if}
@@ -340,15 +333,16 @@
       <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span class="w-full text-xs font-medium text-text-muted sm:w-24 sm:shrink-0">Timestamps</span>
         <div class="w-full min-w-0 flex-1">
-          <select
+          <CustomSelect
             bind:value={granularity}
-            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
-          >
-            <option value="">provider default</option>
-            <option value="word">word</option>
-            <option value="character">character</option>
-            <option value="none">none</option>
-          </select>
+            ariaLabel="Timestamps"
+            options={[
+              { value: '', label: 'provider default' },
+              { value: 'word', label: 'word' },
+              { value: 'character', label: 'character' },
+              { value: 'none', label: 'none' },
+            ]}
+          />
         </div>
       </div>
     {/if}

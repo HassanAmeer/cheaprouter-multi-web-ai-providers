@@ -1,5 +1,6 @@
 <script lang="ts">
   import { RotateCcw, ArrowLeftRight, AlertTriangle, CircleAlert } from 'lucide-svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import type {
     FreebuffSessionStatusResponse,
     FreebuffSessionSwitchResponse,
@@ -281,18 +282,19 @@
 
     {#if onSwitch && models.length > 0}
       <div class="mt-2.5 flex items-center gap-2 flex-wrap">
-        <select
+        <CustomSelect
           bind:value={selectedModel}
           disabled={isSwitching}
-          class="min-w-0 max-w-full px-2 py-1 text-xs rounded-md border {tone.button} bg-background text-text-main focus:outline-none font-mono cursor-pointer disabled:opacity-50"
-        >
-          {#each models as model (model.id)}
-            <option value={model.id}>{model.id}</option>
-          {/each}
-          {#if activeModel && !models.some((m) => m.id === activeModel)}
-            <option value={activeModel}>{activeModel}</option>
-          {/if}
-        </select>
+          ariaLabel="Select model"
+          class="w-auto min-w-0 max-w-full"
+          triggerClass="rounded-md {tone.button} bg-background font-mono"
+          options={[
+            ...models.map((model) => ({ value: model.id, label: model.id })),
+            ...(activeModel && !models.some((m) => m.id === activeModel)
+              ? [{ value: activeModel, label: activeModel }]
+              : []),
+          ]}
+        />
         <button
           type="button"
           disabled={!canSwitch}

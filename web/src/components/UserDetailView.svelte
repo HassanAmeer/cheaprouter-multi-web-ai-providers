@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import {
     ArrowLeft,
     Save,
@@ -746,18 +747,20 @@
           />
         </label>
 
-        <label class="block space-y-1.5">
+        <div class="block space-y-1.5">
           <span class="text-xs font-medium text-text-muted">Plan Tier</span>
-          <select
+          <CustomSelect
             bind:value={formPlanTier}
-            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500 focus:outline-none"
-          >
-            <option value="Free">Free</option>
-            <option value="starter">Starter</option>
-            <option value="pro">Pro</option>
-            <option value="enterprise">Enterprise</option>
-          </select>
-        </label>
+            ariaLabel="Plan Tier"
+            size="md"
+            options={[
+              { value: 'Free', label: 'Free' },
+              { value: 'starter', label: 'Starter' },
+              { value: 'pro', label: 'Pro' },
+              { value: 'enterprise', label: 'Enterprise' },
+            ]}
+          />
+        </div>
 
         <label class="block space-y-1.5">
           <span class="text-xs font-medium text-text-muted">RPM Limit (requests/min)</span>

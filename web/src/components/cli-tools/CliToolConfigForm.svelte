@@ -14,6 +14,7 @@
     Wrench,
   } from 'lucide-svelte'
   import { copyToClipboard } from '../../lib/clipboard'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Skeleton from '../../lib/ui/Skeleton.svelte'
   import {
     api,
@@ -421,20 +422,19 @@
           </div>
           {#if apiKeys.length > 0}
             <div class="flex gap-1.5">
-              <select
+              <CustomSelect
                 bind:value={selectedApiKey}
-                class="w-full px-2.5 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500"
-              >
-                {#if hasStoredApiKey}
-                  <option value="">(Keep saved token)</option>
-                {/if}
-                {#each apiKeys as k}
-                  <option value={k.key}>
-                    {k.name || 'Key'} ({k.key.slice(0, 10)}...)
-                  </option>
-                {/each}
-                <option value="__custom__">Custom key...</option>
-              </select>
+                ariaLabel="CheapRouter API Key"
+                triggerClass="font-mono"
+                options={[
+                  ...(hasStoredApiKey ? [{ value: '', label: '(Keep saved token)' }] : []),
+                  ...apiKeys.map((k) => ({
+                    value: k.key,
+                    label: `${k.name || 'Key'} (${k.key.slice(0, 10)}...)`,
+                  })),
+                  { value: '__custom__', label: 'Custom key...' },
+                ]}
+              />
             </div>
             {#if selectedApiKey === '__custom__' || (!hasStoredApiKey && !selectedApiKey)}
               <input

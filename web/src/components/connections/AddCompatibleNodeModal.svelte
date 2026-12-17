@@ -7,6 +7,7 @@
     parseCustomHeadersJson,
   } from '../../lib/customHeaders'
   import Button from '../../lib/ui/Button.svelte'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import RightSheet from '../../lib/ui/RightSheet.svelte'
 
@@ -238,30 +239,26 @@
       <label class="text-sm font-medium text-text-main" for="provider-format-type">
         Provider Format Type <span class="text-brand-400">*</span>
       </label>
-      <div class="relative">
-        <select
-          id="provider-format-type"
-          aria-label="Provider Format Type"
-          value={selectedType}
-          onchange={(e) => selectType(e.currentTarget.value as CompatibleNodeType)}
-          class="provider-format-select w-full cursor-pointer appearance-none rounded-[10px] border border-brand-500/60 bg-linear-to-br from-brand-500/12 to-surface-2 py-2.5 pl-3 pr-10 text-sm font-medium text-text-main shadow-[0_2px_10px_-4px_rgba(168,85,247,0.35)] outline-none transition-all duration-150 hover:border-brand-400 hover:bg-brand-500/15 focus:border-brand-400 focus:ring-2 focus:ring-brand-500/25"
-        >
-          {#each allowedTypes as option (option)}
-            <option value={option} class="bg-surface-2 text-text-main">
-              {option === 'openai-compatible'
-                ? 'OpenAI Compatible (Ollama, vLLM, OpenRouter, LM Studio)'
-                : option === 'anthropic-compatible'
-                  ? 'Anthropic Compatible (Messages API)'
-                  : option === 'google-gemini'
-                    ? 'Google Gemini (Gemini API)'
-                    : option === 'custom-embedding'
-                      ? 'Custom Embedding'
-                      : option}
-            </option>
-          {/each}
-        </select>
-        <span class="material-symbols-outlined pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[18px] text-brand-400" aria-hidden="true">expand_more</span>
-      </div>
+      <CustomSelect
+        id="provider-format-type"
+        ariaLabel="Provider Format Type"
+        size="md"
+        value={selectedType}
+        onChange={(v) => selectType(v as CompatibleNodeType)}
+        options={allowedTypes.map((option) => ({
+          value: option,
+          label:
+            option === 'openai-compatible'
+              ? 'OpenAI Compatible (Ollama, vLLM, OpenRouter, LM Studio)'
+              : option === 'anthropic-compatible'
+                ? 'Anthropic Compatible (Messages API)'
+                : option === 'google-gemini'
+                  ? 'Google Gemini (Gemini API)'
+                  : option === 'custom-embedding'
+                    ? 'Custom Embedding'
+                    : option,
+        }))}
+      />
     </div>
 
     <div>

@@ -13,6 +13,7 @@
     type Settings
   } from '../../api/client'
   import { PROVIDER_CATALOG, PROVIDER_CATALOG_MAP, type ProviderCatalogItem } from '../../lib/providers'
+  import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import ClaudeCacheTtl from '../quota/ClaudeCacheTtl.svelte'
   import {
     clearCallback,
@@ -3821,18 +3822,18 @@
       <!-- Proxy Pool Selector -->
       <div class="flex flex-col gap-1.5">
         <label for="free-proxy-pool" class="text-sm font-medium text-text-main">Proxy Pool</label>
-        <select
+        <CustomSelect
           id="free-proxy-pool"
           value={freeProxyPoolId}
-          onchange={(e) => handleFreeProxyChange(e.currentTarget.value, freeRotateStrategy)}
+          onChange={(v) => handleFreeProxyChange(v, freeRotateStrategy)}
           disabled={isSavingFreeProxy || freeRotateStrategy !== 'none'}
-          class="w-full bg-surface-2 border border-border rounded-lg px-3 py-2 text-sm text-text-main focus:outline-none focus:border-primary disabled:opacity-50 cursor-pointer"
-        >
-          <option value="none">None (direct)</option>
-          {#each activeProxyPools as pool}
-            <option value={pool.id}>{pool.name}</option>
-          {/each}
-        </select>
+          ariaLabel="Proxy Pool"
+          size="md"
+          options={[
+            { value: 'none', label: 'None (direct)' },
+            ...activeProxyPools.map((pool) => ({ value: pool.id, label: pool.name })),
+          ]}
+        />
         {#if freeRotateStrategy !== 'none'}
           <p class="text-xs text-text-muted">
             Pool selector is ignored when rotation is active — all active pools are used.
