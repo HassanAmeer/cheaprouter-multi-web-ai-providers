@@ -1407,7 +1407,9 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 					}
 					reqMap["model"] = modelID
 					fwdBody, _ := json.Marshal(reqMap)
-					setUpstreamDebugHeaders(w, providerKey, modelID, baseURL, chatPath, apiKey, fwdBody)
+					if r.Header.Get("X-FinalRouter-Debug") == "1" {
+						setUpstreamDebugHeaders(w, providerKey, modelID, baseURL, chatPath, apiKey, fwdBody)
+					}
 					started := time.Now()
 					statusCode, respBody, fwdErr := forwardUpstreamChat(r.Context(), baseURL, chatPath, apiKey, fwdBody)
 					latMs := time.Since(started).Milliseconds()

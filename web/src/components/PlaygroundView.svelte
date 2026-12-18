@@ -710,7 +710,10 @@
     try {
       const res = await fetch('/v1/chat/completions', {
         method: 'POST',
-        headers: reqHeaders,
+        headers: {
+          ...reqHeaders,
+          'X-FinalRouter-Debug': '1',
+        },
         body: JSON.stringify(reqBody),
       })
       lastStatus = res.status

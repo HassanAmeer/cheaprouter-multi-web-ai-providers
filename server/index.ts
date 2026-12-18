@@ -185,7 +185,7 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Plan-Id, X-External-Secret',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Plan-Id, X-External-Secret, X-FinalRouter-Debug',
       'Access-Control-Expose-Headers': '*',
       ...(extraHeaders || {}),
     },
@@ -636,27 +636,35 @@ Bun.serve({
             String(c.name || '').toLowerCase().includes(resolvedProviderId.toLowerCase())),
       )
 
+      const isPlaygroundDebug = req.headers.get('x-finalrouter-debug') === '1'
       const baseUrl = String(node?.baseUrl || conn?.baseUrl || '').trim()
       const upstreamKey = String(conn?.apiKey || node?.apiKey || '').trim()
-      const verifyHeaders: Record<string, string> = {
+      const publicHeaders: Record<string, string> = {
         'X-FinalRouter-User-Id': String(userRow?.id || 'guest'),
         'X-FinalRouter-User-Name': String(userRow?.name || 'Guest'),
         'X-FinalRouter-Plan': String(matchedPlan?.name || 'None'),
         'X-FinalRouter-Key-Id': String(keyRow?.id || 'manual'),
+        'X-FinalRouter-Model': requestedModel,
+      }
+      const verifyHeaders: Record<string, string> = {
+        ...publicHeaders,
         'X-FinalRouter-Provider': resolvedProviderId || 'direct',
         'X-FinalRouter-Model': resolvedModelId || requestedModel,
       }
 
       if (!baseUrl) {
+        const respHdrs = isPlaygroundDebug
+          ? { ...verifyHeaders, 'X-FinalRouter-Status': 'no_upstream_baseurl' }
+          : { ...publicHeaders, 'X-FinalRouter-Status': 'no_upstream_baseurl' }
         return json(
           {
             error: {
-              message: `No upstream baseUrl configured for provider "${resolvedProviderId || requestedModel}"`,
+              message: `No upstream baseUrl configured for provider "${requestedModel}"`,
               type: 'upstream_not_configured',
             },
           },
           400,
-          { ...verifyHeaders, 'X-FinalRouter-Status': 'no_upstream_baseurl' },
+          respHdrs,
         )
       }
 
@@ -720,6 +728,8 @@ Bun.serve({
         const resPayload = await upstreamRes.json().catch(async () => ({
           error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
         }))
+        publicHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
+        publicHeaders['X-FinalRouter-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
         verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
         verifyHeaders['X-FinalRouter-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
         verifyHeaders['X-FinalRouter-Upstream-Response-Headers'] = toAsciiHeaderJson(maskHeaders(upstreamRes.headers))
@@ -764,9 +774,11 @@ Bun.serve({
             }
           }
         }
-        return json(clientPayload, upstreamRes.status, verifyHeaders)
+        return json(clientPayload, upstreamRes.status, isPlaygroundDebug ? verifyHeaders : publicHeaders)
       } catch (err) {
         const latencyMs = Date.now() - started
+        publicHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
+        publicHeaders['X-FinalRouter-Status'] = 'upstream_error'
         verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
         verifyHeaders['X-FinalRouter-Status'] = 'upstream_error'
         const custom502 = await resolveCustomStatusError(502)
@@ -790,7 +802,7 @@ Bun.serve({
           responseHeaders: verifyHeaders,
           responseBody: errBody,
         })
-        return json(errBody, 502, verifyHeaders)
+        return json(errBody, 502, isPlaygroundDebug ? verifyHeaders : publicHeaders)
       }
     }
 
