@@ -10,6 +10,52 @@
   } from '../api/client'
   import { fmtTokens } from '../lib/compactNumber'
 
+  type DebugPerspective = 'from_user' | 'to_upstream'
+  type UserViewTabId = 'request' | 'headers'
+  type UpstreamViewTabId = 'provider' | 'headers' | 'payload'
+  type ResponseViewTabId = 'full_response' | 'response_headers'
+
+  interface MessageDebugInfo {
+    fromUser: {
+      request: {
+        timestamp: string
+        method: string
+        url: string
+        path: string
+        project: Record<string, unknown> | null
+        plan: Record<string, unknown> | null
+        model: string
+        payload: Record<string, unknown>
+      }
+      headers: Record<string, string>
+    }
+    toUpstream: {
+      provider: {
+        currentProvider: string | null
+        nextProvider: string | null
+        fallbackProviders: string[]
+        modelId: string
+        modelName: string
+        upstreamModel: string | null
+        upstreamUrl: string | null
+        baseUrl?: string | null
+        method?: string | null
+        authMode?: string | null
+        upstreamToken?: string | null
+        connection?: { id?: unknown; name?: unknown } | null
+        nodeId?: unknown
+        timeoutMs?: number | null
+        proxy?: Record<string, unknown> | null
+        status?: number | null
+        latencyMs?: number | null
+      }
+      headers: Record<string, string> | null
+      payload: Record<string, unknown> | null
+    }
+    responseHeaders: Record<string, string> | null
+    fullResponse: unknown
+  }
+
   interface ChatMessage {
     role: 'user' | 'assistant'
     content: string
@@ -18,6 +64,7 @@
     requestJson?: string
     responseJson?: string
     errorJson?: string
+    debugInfo?: MessageDebugInfo
     latencyMs?: number
     model?: string
     status?: number
@@ -369,6 +416,73 @@
   let input = $state('')
   let messages = $state<ChatMessage[]>([])
   let expandedDebugIndices = $state<Record<number, boolean>>({})
+  let activeDebugViewByIndex = $state<Record<number, DebugPerspective>>({})
+  let activeUserTabByIndex = $state<Record<number, UserViewTabId>>({})
+  let activeUpstreamTabByIndex = $state<Record<number, UpstreamViewTabId>>({})
+  let activeResponseTabByIndex = $state<Record<number, ResponseViewTabId>>({})
+
+  const USER_VIEW_TABS: Array<{ id: UserViewTabId; label: string }> = [
+    { id: 'request', label: 'Request & Payload' },
+    { id: 'headers', label: 'Headers' },
+  ]
+
+  const UPSTREAM_VIEW_TABS: Array<{ id: UpstreamViewTabId; label: string }> = [
+    { id: 'provider', label: 'Provider' },
+    { id: 'headers', label: 'Headers' },
+    { id: 'payload', label: 'Payload' },
+  ]
+
+  const RESPONSE_DEBUG_TABS: Array<{ id: ResponseViewTabId; label: string }> = [
+    { id: 'full_response', label: 'Full Response' },
+    { id: 'response_headers', label: 'Response Headers' },
+  ]
+
+  function parseJsonHeader<T>(raw?: string): T | null {
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? (parsed as T) : null
+    } catch {
+      return null
+    }
+  }
+
+  function formatSentViewJson(
+    info: MessageDebugInfo,
+    view: DebugPerspective,
+    userTab: UserViewTabId,
+    upstreamTab: UpstreamViewTabId,
+  ): string {
+    if (view === 'from_user') {
+      return userTab === 'request'
+        ? JSON.stringify(info.fromUser.request, null, 2)
+        : JSON.stringify(info.fromUser.headers, null, 2)
+    }
+    if (upstreamTab === 'provider') {
+      return JSON.stringify(info.toUpstream.provider, null, 2)
+    }
+    if (upstreamTab === 'headers') {
+      return info.toUpstream.headers
+        ? JSON.stringify(info.toUpstream.headers, null, 2)
+        : '"Waiting for router upstream headers..."'
+    }
+    return info.toUpstream.payload
+      ? JSON.stringify(info.toUpstream.payload, null, 2)
+      : '"Waiting for router upstream payload..."'
+  }
+
+  function formatResponseViewJson(info: MessageDebugInfo, tab: ResponseViewTabId): string {
+    if (tab === 'response_headers') {
+      return info.responseHeaders
+        ? JSON.stringify(info.responseHeaders, null, 2)
+        : '"Waiting for response headers..."'
+    }
+    return info.fullResponse !== null && info.fullResponse !== undefined
+      ? typeof info.fullResponse === 'string'
+        ? info.fullResponse
+        : JSON.stringify(info.fullResponse, null, 2)
+      : '"Waiting for response..."'
+  }
   let sending = $state(false)
   let elapsedMs = $state(0)
   let lastLatencyMs = $state<number | null>(null)
@@ -397,6 +511,40 @@
   let lastRequestDump = $state<string>('')
   let lastResponseDump = $state<string>('')
   let lastHeadersList = $state<Array<{ name: string; value: string }>>([])
+
+  const INTERNAL_UPSTREAM_HEADERS = new Set([
+    'x-finalrouter-provider',
+    'x-finalrouter-next-provider',
+    'x-finalrouter-upstream-url',
+    'x-finalrouter-upstream-model',
+    'x-finalrouter-upstream-headers',
+    'x-finalrouter-upstream-payload',
+  ])
+
+  const userApiHeadersList = $derived(
+    lastHeadersList.filter((h) => !INTERNAL_UPSTREAM_HEADERS.has(h.name.toLowerCase())),
+  )
+
+  function formatUserApiLogEntry(m: ChatMessage): string {
+    if (m.debugInfo) {
+      if (m.role === 'user') {
+        return JSON.stringify(
+          {
+            method: m.debugInfo.fromUser.request.method,
+            url: '/v1/chat/completions',
+            headers: m.debugInfo.fromUser.headers,
+            body: m.debugInfo.fromUser.request.payload,
+          },
+          null,
+          2,
+        )
+      }
+      return typeof m.debugInfo.fullResponse === 'string'
+        ? m.debugInfo.fullResponse
+        : JSON.stringify(m.debugInfo.fullResponse, null, 2)
+    }
+    return m.requestJson || m.errorJson || m.responseJson || ''
+  }
 
   const canSend = $derived(!!model && input.trim().length > 0 && !sending)
 
@@ -440,29 +588,67 @@
       ...reqHeaders,
       ...(key ? { Authorization: `Bearer ${key.slice(0, 8)}••••${key.slice(-4)}` } : {}),
     }
-    const requestDumpObj = {
+    const currentProvider =
+      selectedModelMeta?.providerId || (model.includes('/') ? model.split('/')[0] : '') || 'direct'
+    const fallbackSet = new Set<string>()
+    for (const opt of visibleModelOptions) {
+      const p = (opt.providerId || '').trim()
+      if (p && p.toLowerCase() !== currentProvider.toLowerCase()) fallbackSet.add(p)
+    }
+    for (const c of connections) {
+      if (c.isActive === false) continue
+      const p = (c.provider || '').trim()
+      if (p && p.toLowerCase() !== currentProvider.toLowerCase()) fallbackSet.add(p)
+    }
+    const fallbackProviders = Array.from(fallbackSet)
+    const nextProvider = fallbackProviders[0] ?? null
+
+    const projectMeta =
+      scope.selectedWebsiteId !== 'all'
+        ? {
+            id: scope.selectedWebsiteId,
+            name: scope.activeWebsite?.name || null,
+            subdomain: scope.activeWebsite?.subdomain || null,
+          }
+        : null
+    const planMeta = selectedPlanId ? { id: selectedPlanId, name: selectedPlan?.name || null } : null
+
+    const fromUserRequest = {
       timestamp: new Date().toISOString(),
       method: 'POST',
       url: fullUrl,
       path: '/v1/chat/completions',
-      project:
-        scope.selectedWebsiteId !== 'all'
-          ? {
-              id: scope.selectedWebsiteId,
-              name: scope.activeWebsite?.name || null,
-              subdomain: scope.activeWebsite?.subdomain || null,
-            }
-          : null,
-      plan: selectedPlanId ? { id: selectedPlanId, name: selectedPlan?.name || null } : null,
-      model: {
-        id: model,
-        name: modelName,
-        providerId: selectedModelMeta?.providerId || null,
-        contextWindow: selectedModelMeta?.contextWindow || 0,
-        capabilities: selectedModelMeta?.capabilities || [],
-      },
-      headers: maskedHeaders,
+      project: projectMeta,
+      plan: planMeta,
+      model,
       payload: reqBody,
+    }
+    const initialDebugInfo: MessageDebugInfo = {
+      fromUser: {
+        request: fromUserRequest,
+        headers: maskedHeaders,
+      },
+      toUpstream: {
+        provider: {
+          currentProvider,
+          nextProvider,
+          fallbackProviders,
+          modelId: model,
+          modelName,
+          upstreamModel: null,
+          upstreamUrl: null,
+          status: null,
+          latencyMs: null,
+        },
+        headers: null,
+        payload: null,
+      },
+      responseHeaders: null,
+      fullResponse: null,
+    }
+    const requestDumpObj = {
+      ...fromUserRequest,
+      headers: maskedHeaders,
     }
     const userRequestJson = JSON.stringify(requestDumpObj, null, 2)
     lastRequestDump = JSON.stringify(
@@ -475,8 +661,11 @@
       null,
       2,
     )
+    const userMsgIdx = messages.length - 2
     messages = messages.map((m, idx) =>
-      idx === messages.length - 2 && m.role === 'user' ? { ...m, requestJson: userRequestJson } : m,
+      idx === userMsgIdx && m.role === 'user'
+        ? { ...m, requestJson: userRequestJson, debugInfo: initialDebugInfo }
+        : m,
     )
 
     let errorPayload: unknown = null
@@ -534,37 +723,78 @@
       const cacheTok = Number(u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0)
       const totTok = Number(u.total_tokens ?? (inTok + outTok))
       lastUsage = { prompt_tokens: inTok, completion_tokens: outTok, total_tokens: totTok }
+      const resolvedProvider = responseHeadersObj['x-finalrouter-provider'] || currentProvider
+      const resolvedNextProvider = responseHeadersObj['x-finalrouter-next-provider'] || nextProvider
+      const resolvedUpstreamUrl = responseHeadersObj['x-finalrouter-upstream-url'] || null
+      const resolvedUpstreamModel = responseHeadersObj['x-finalrouter-upstream-model'] || null
+      const resolvedUpstreamHeaders = parseJsonHeader<Record<string, string>>(
+        responseHeadersObj['x-finalrouter-upstream-headers'],
+      )
+      const resolvedUpstreamPayload = parseJsonHeader<Record<string, unknown>>(
+        responseHeadersObj['x-finalrouter-upstream-payload'],
+      )
+      const resolvedUpstreamConfig = parseJsonHeader<Record<string, unknown>>(
+        responseHeadersObj['x-finalrouter-upstream-config'],
+      )
+      const fullResponsePayload = {
+        timestamp: new Date().toISOString(),
+        ok: res.ok,
+        status: res.status,
+        statusText: res.statusText,
+        responseUrl: res.url,
+        latencyMs: totalMs,
+        latencySeconds: Number((totalMs / 1000).toFixed(3)),
+        requestId: res.headers.get('x-request-id') || body?.id || null,
+        modelId: String(body?.model || model),
+        modelName,
+        finishReason,
+        usage: {
+          prompt_tokens: inTok,
+          completion_tokens: outTok,
+          cache_tokens: cacheTok,
+          total_tokens: totTok,
+        },
+        body: body ?? rawResponseText,
+      }
+      const completedDebugInfo: MessageDebugInfo = {
+        fromUser: {
+          request: fromUserRequest,
+          headers: maskedHeaders,
+        },
+        toUpstream: {
+          provider: {
+            currentProvider: resolvedProvider,
+            nextProvider: resolvedNextProvider,
+            fallbackProviders,
+            modelId: String(body?.model || model),
+            modelName,
+            upstreamModel: resolvedUpstreamModel,
+            upstreamUrl: resolvedUpstreamUrl,
+            ...(resolvedUpstreamConfig || {}),
+            status: res.status,
+            latencyMs: totalMs,
+          },
+          headers: resolvedUpstreamHeaders,
+          payload: resolvedUpstreamPayload,
+        },
+        responseHeaders: responseHeadersObj,
+        fullResponse: fullResponsePayload,
+      }
       const resolvedResponseJson = JSON.stringify(
         {
-          timestamp: new Date().toISOString(),
-          ok: res.ok,
-          status: res.status,
-          statusText: res.statusText,
-          responseUrl: res.url,
-          latencyMs: totalMs,
-          latencySeconds: Number((totalMs / 1000).toFixed(3)),
-          requestId: res.headers.get('x-request-id') || body?.id || null,
-          modelId: String(body?.model || model),
-          modelName,
-          finishReason,
+          ...fullResponsePayload,
           headers: responseHeadersObj,
-          usage: {
-            prompt_tokens: inTok,
-            completion_tokens: outTok,
-            cache_tokens: cacheTok,
-            total_tokens: totTok,
-          },
-          body: body ?? rawResponseText,
         },
         null,
         2,
       )
-      messages = messages.map((m) =>
+      messages = messages.map((m, idx) =>
         m.pending
           ? {
               role: 'assistant' as const,
               content: reply,
               responseJson: resolvedResponseJson,
+              debugInfo: completedDebugInfo,
               latencyMs: totalMs,
               model: String(body?.model || model),
               status: res.status,
@@ -573,46 +803,91 @@
               cacheTokens: cacheTok,
               totalTokens: totTok,
             }
-          : m,
+          : idx === userMsgIdx && m.role === 'user'
+            ? { ...m, debugInfo: completedDebugInfo }
+            : m,
       )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       const totalMs = Math.round(performance.now() - started)
       lastLatencyMs = totalMs
+      const resolvedProvider = responseHeadersObj['x-finalrouter-provider'] || currentProvider
+      const resolvedNextProvider = responseHeadersObj['x-finalrouter-next-provider'] || nextProvider
+      const resolvedUpstreamUrl = responseHeadersObj['x-finalrouter-upstream-url'] || null
+      const resolvedUpstreamModel = responseHeadersObj['x-finalrouter-upstream-model'] || null
+      const resolvedUpstreamHeaders = parseJsonHeader<Record<string, string>>(
+        responseHeadersObj['x-finalrouter-upstream-headers'],
+      )
+      const resolvedUpstreamPayload = parseJsonHeader<Record<string, unknown>>(
+        responseHeadersObj['x-finalrouter-upstream-payload'],
+      )
+      const resolvedUpstreamConfig = parseJsonHeader<Record<string, unknown>>(
+        responseHeadersObj['x-finalrouter-upstream-config'],
+      )
+      const errorResponsePayload = {
+        timestamp: new Date().toISOString(),
+        ok: responseOk ?? false,
+        status: lastStatus ?? null,
+        statusText: responseStatusText || null,
+        responseUrl: responseUrl || fullUrl,
+        latencyMs: totalMs,
+        latencySeconds: Number((totalMs / 1000).toFixed(3)),
+        requestId: responseHeadersObj['x-request-id'] || null,
+        modelId: model,
+        modelName,
+        error: errorPayload ?? {
+          name: err instanceof Error ? err.name : 'Error',
+          message: msg,
+        },
+        ...(rawResponseText && !errorPayload ? { rawBody: rawResponseText } : {}),
+      }
+      const failedDebugInfo: MessageDebugInfo = {
+        fromUser: {
+          request: fromUserRequest,
+          headers: maskedHeaders,
+        },
+        toUpstream: {
+          provider: {
+            currentProvider: resolvedProvider,
+            nextProvider: resolvedNextProvider,
+            fallbackProviders,
+            modelId: model,
+            modelName,
+            upstreamModel: resolvedUpstreamModel,
+            upstreamUrl: resolvedUpstreamUrl,
+            ...(resolvedUpstreamConfig || {}),
+            status: lastStatus ?? null,
+            latencyMs: totalMs,
+          },
+          headers: resolvedUpstreamHeaders,
+          payload: resolvedUpstreamPayload,
+        },
+        responseHeaders: Object.keys(responseHeadersObj).length > 0 ? responseHeadersObj : null,
+        fullResponse: errorResponsePayload,
+      }
       const resolvedErrorJson = JSON.stringify(
         {
-          timestamp: new Date().toISOString(),
-          ok: responseOk ?? false,
-          status: lastStatus ?? null,
-          statusText: responseStatusText || null,
-          responseUrl: responseUrl || fullUrl,
-          latencyMs: totalMs,
-          latencySeconds: Number((totalMs / 1000).toFixed(3)),
-          requestId: responseHeadersObj['x-request-id'] || null,
-          modelId: model,
-          modelName,
+          ...errorResponsePayload,
           headers: responseHeadersObj,
-          error: errorPayload ?? {
-            name: err instanceof Error ? err.name : 'Error',
-            message: msg,
-          },
-          ...(rawResponseText && !errorPayload ? { rawBody: rawResponseText } : {}),
         },
         null,
         2,
       )
-      messages = messages.map((m) =>
+      messages = messages.map((m, idx) =>
         m.pending
           ? {
               role: 'assistant' as const,
               content: `Error: ${msg}`,
               error: true,
               errorJson: resolvedErrorJson,
+              debugInfo: failedDebugInfo,
               latencyMs: totalMs,
               model,
               status: lastStatus ?? undefined,
             }
-          : m,
+          : idx === userMsgIdx && m.role === 'user'
+            ? { ...m, debugInfo: failedDebugInfo }
+            : m,
       )
     } finally {
       clearInterval(timer)
@@ -630,6 +905,10 @@
   function clearChat() {
     messages = []
     expandedDebugIndices = {}
+    activeDebugViewByIndex = {}
+    activeUserTabByIndex = {}
+    activeUpstreamTabByIndex = {}
+    activeResponseTabByIndex = {}
     lastUsage = null
     lastLatencyMs = null
     lastStatus = null
@@ -658,7 +937,7 @@
           <span>Manage / Logs</span>
         </button>
       </div>
-      <div class="flex-1 space-y-2 overflow-y-auto p-2.5">
+      <div class="flex-1 space-y-2 overflow-y-auto p-2.5 custom-scrollbar">
         {#if messages.length === 0}
           <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
             <span class="material-symbols-outlined text-[36px] text-text-subtle">forum</span>
@@ -690,7 +969,74 @@
                   </button>
                 </div>
                 {#if expandedDebugIndices[i]}
-                  <pre class="mt-1.5 max-w-[85%] overflow-x-auto rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main">{message.requestJson}</pre>
+                  {#if message.debugInfo}
+                    {@const activeView = activeDebugViewByIndex[i] ?? 'from_user'}
+                    {@const activeUserTab = activeUserTabByIndex[i] ?? 'request'}
+                    {@const activeUpstreamTab = activeUpstreamTabByIndex[i] ?? 'provider'}
+                    <div class="mt-1.5 w-full max-w-[85%] overflow-hidden rounded-[10px] border border-border bg-surface-2">
+                      <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface px-2.5 py-2">
+                        <div class="flex w-full items-center text-[10px] font-code">
+                          <button
+                            type="button"
+                            onclick={() => (activeDebugViewByIndex = { ...activeDebugViewByIndex, [i]: 'from_user' })}
+                            class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {activeView === 'from_user'
+                              ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                              : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
+                          >
+                            From User API
+                          </button>
+                          <div class="flex items-center" aria-hidden="true">
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 text-zinc-400">
+                              <svg class="h-2.5 w-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 8h10M9 4l4 4-4 4" />
+                              </svg>
+                            </span>
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                          </div>
+                          <button
+                            type="button"
+                            onclick={() => (activeDebugViewByIndex = { ...activeDebugViewByIndex, [i]: 'to_upstream' })}
+                            class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {activeView === 'to_upstream'
+                              ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                              : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
+                          >
+                            To Upstream Router
+                          </button>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface/60 px-2 py-1">
+                        {#if activeView === 'from_user'}
+                          {#each USER_VIEW_TABS as tab (tab.id)}
+                            <button
+                              type="button"
+                              onclick={() => (activeUserTabByIndex = { ...activeUserTabByIndex, [i]: tab.id })}
+                              class="rounded-md px-2 py-0.5 font-code text-[10px] font-semibold transition-colors cursor-pointer {activeUserTab === tab.id
+                                ? 'bg-brand-500/20 text-brand-400 border border-brand-500/40'
+                                : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+                            >
+                              {tab.label}
+                            </button>
+                          {/each}
+                        {:else}
+                          {#each UPSTREAM_VIEW_TABS as tab (tab.id)}
+                            <button
+                              type="button"
+                              onclick={() => (activeUpstreamTabByIndex = { ...activeUpstreamTabByIndex, [i]: tab.id })}
+                              class="rounded-md px-2 py-0.5 font-code text-[10px] font-semibold transition-colors cursor-pointer {activeUpstreamTab === tab.id
+                                ? 'bg-brand-500/20 text-brand-400 border border-brand-500/40'
+                                : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+                            >
+                              {tab.label}
+                            </button>
+                          {/each}
+                        {/if}
+                      </div>
+                      <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{formatSentViewJson(message.debugInfo, activeView, activeUserTab, activeUpstreamTab)}</pre>
+                    </div>
+                  {:else}
+                    <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{message.requestJson}</pre>
+                  {/if}
                 {/if}
               {/if}
               {#if message.role === 'assistant' && !message.pending && message.latencyMs !== undefined}
@@ -734,10 +1080,30 @@
                     </button>
                   {/if}
                 </div>
-                {#if message.error && message.errorJson && expandedDebugIndices[i]}
-                  <pre class="mt-1.5 max-w-[85%] overflow-x-auto rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200">{message.errorJson}</pre>
-                {:else if !message.error && message.responseJson && expandedDebugIndices[i]}
-                  <pre class="mt-1.5 max-w-[85%] overflow-x-auto rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main">{message.responseJson}</pre>
+                {#if (message.error && message.errorJson || !message.error && message.responseJson) && expandedDebugIndices[i]}
+                  {#if message.debugInfo}
+                    {@const activeTab = activeResponseTabByIndex[i] ?? 'full_response'}
+                    <div class="mt-1.5 w-full max-w-[85%] overflow-hidden rounded-[10px] border {message.error ? 'border-red-500/30' : 'border-border'} bg-surface-2">
+                      <div class="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface px-2 py-1.5">
+                        {#each RESPONSE_DEBUG_TABS as tab (tab.id)}
+                          <button
+                            type="button"
+                            onclick={() => (activeResponseTabByIndex = { ...activeResponseTabByIndex, [i]: tab.id })}
+                            class="rounded-md px-2 py-0.5 font-code text-[10px] font-semibold transition-colors cursor-pointer {activeTab === tab.id
+                              ? 'bg-brand-600 text-white'
+                              : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+                          >
+                            {tab.label}
+                          </button>
+                        {/each}
+                      </div>
+                      <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words p-3 font-code text-[11px] leading-relaxed {message.error && activeTab === 'full_response' ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{formatResponseViewJson(message.debugInfo, activeTab)}</pre>
+                    </div>
+                  {:else if message.error && message.errorJson}
+                    <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200 custom-scrollbar">{message.errorJson}</pre>
+                  {:else}
+                    <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{message.responseJson}</pre>
+                  {/if}
                 {/if}
               {/if}
             </div>
@@ -781,7 +1147,7 @@
   <aside
     class="{mobileSheetOpen
       ? 'fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col rounded-t-[16px] shadow-[var(--shadow-elev)]'
-      : 'hidden'} w-full shrink-0 space-y-2.5 overflow-y-auto border border-border bg-surface p-2.5 custom-scrollbar lg:static lg:flex lg:h-auto lg:w-[430px] lg:flex-col lg:rounded-[10px]"
+      : 'hidden'} w-full shrink-0 space-y-2.5 overflow-y-auto border border-border bg-surface p-2.5 custom-scrollbar lg:static lg:flex lg:h-auto lg:w-[547px] lg:flex-col lg:rounded-[10px]"
   >
     <div class="flex items-center justify-between gap-2 lg:hidden">
       <span class="text-[11px] font-semibold uppercase tracking-wide text-text-muted">Playground Panel</span>
@@ -1072,7 +1438,11 @@
     {/if}
     {:else}
       <div class="space-y-2">
-        {#if lastRequestDump || lastResponseDump || lastHeadersList.length > 0}
+        <div class="flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface-2/40 px-2 py-1 text-[10px] text-text-subtle">
+          <span class="material-symbols-outlined text-[13px] text-brand-400 shrink-0">info</span>
+          <span>How users interact via API (logs here) — shows client request &amp; response without upstream internals.</span>
+        </div>
+        {#if lastRequestDump || lastResponseDump || userApiHeadersList.length > 0}
           <div class="space-y-1.5 rounded-[10px] border border-border-subtle bg-surface-2/60 p-2">
             <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
               <span>Latest Exchange</span>
@@ -1091,7 +1461,7 @@
                 onclick={() => (inspectTab = 'headers')}
                 class="flex-1 rounded-md px-2 py-1 font-semibold cursor-pointer {inspectTab === 'headers' ? 'bg-brand-600 text-white' : 'text-text-muted hover:text-text-main'}"
               >
-                Response Headers ({lastHeadersList.length})
+                Response Headers ({userApiHeadersList.length})
               </button>
               <button
                 type="button"
@@ -1108,13 +1478,13 @@
                 Full Request
               </button>
             </div>
-            <div class="max-h-72 overflow-y-auto font-code text-[11px] leading-relaxed">
+            <div class="max-h-72 overflow-y-auto font-code text-[11px] leading-relaxed custom-scrollbar">
               {#if inspectTab === 'headers'}
-                {#if lastHeadersList.length === 0}
+                {#if userApiHeadersList.length === 0}
                   <p class="text-text-subtle">(no response headers)</p>
                 {:else}
                   <div class="space-y-1">
-                    {#each lastHeadersList as h (h.name)}
+                    {#each userApiHeadersList as h (h.name)}
                       <div class="flex items-start justify-between gap-2 border-b border-border-subtle/50 pb-1 last:border-0">
                         <span class="shrink-0 text-brand-400">{h.name}</span>
                         <span class="break-all text-right text-text-main">{h.value}</span>
@@ -1152,7 +1522,7 @@
                         {m.status ? `HTTP ${m.status}` : ''}{m.latencyMs !== undefined ? ` · ${(m.latencyMs / 1000).toFixed(2)}s` : ''}
                       </span>
                     </div>
-                    <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all font-code text-[10px] leading-relaxed text-text-main">{m.requestJson || m.errorJson || m.responseJson}</pre>
+                    <pre class="max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-code text-[10px] leading-relaxed text-text-main custom-scrollbar">{formatUserApiLogEntry(m)}</pre>
                   </div>
                 {/if}
               {/each}

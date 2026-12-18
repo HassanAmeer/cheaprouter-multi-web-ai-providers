@@ -973,7 +973,7 @@
                 <div class="text-[10px] uppercase tracking-wider text-text-subtle">Per-Model Limits</div>
                 {#each plan.modelRules as r}
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span class="text-text-main truncate" title={r.model}>{formatPlanRuleModel(r.model)}</span>
+                    <span class="text-text-main truncate" title={r.model || ''}>{formatPlanRuleModel(r.model || '')}</span>
                     <span class="text-text-muted shrink-0">
                       {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {formatTokens(r.tokenLimit)}
                     </span>

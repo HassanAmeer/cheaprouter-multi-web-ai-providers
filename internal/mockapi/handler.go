@@ -1407,6 +1407,7 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 					}
 					reqMap["model"] = modelID
 					fwdBody, _ := json.Marshal(reqMap)
+					setUpstreamDebugHeaders(w, providerKey, modelID, baseURL, chatPath, apiKey, fwdBody)
 					started := time.Now()
 					statusCode, respBody, fwdErr := forwardUpstreamChat(r.Context(), baseURL, chatPath, apiKey, fwdBody)
 					latMs := time.Since(started).Milliseconds()
@@ -1848,6 +1849,46 @@ func maskAPIKey(key string) string {
 		return "••••••••"
 	}
 	return trimmed[:4] + "••••••••••••" + trimmed[len(trimmed)-4:]
+}
+
+func setUpstreamDebugHeaders(w http.ResponseWriter, providerKey, modelID, baseURL, chatPath, apiKey string, fwdBody []byte) {
+	resolvedPath := strings.TrimSpace(chatPath)
+	if resolvedPath == "" {
+		resolvedPath = "/chat/completions"
+	}
+	upstreamHeaders := map[string]string{
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
+	}
+	if !isPlaceholderDemoKey(apiKey) {
+		upstreamHeaders["Authorization"] = "Bearer " + strings.ReplaceAll(maskAPIKey(apiKey), "•", "*")
+	}
+	headersJSON, _ := json.Marshal(upstreamHeaders)
+	w.Header().Set("X-FinalRouter-Provider", providerKey)
+	w.Header().Set("X-FinalRouter-Upstream-Url", joinUpstreamURL(baseURL, resolvedPath))
+	if modelID != "" {
+		w.Header().Set("X-FinalRouter-Upstream-Model", modelID)
+	}
+	w.Header().Set("X-FinalRouter-Upstream-Headers", string(headersJSON))
+	if len(fwdBody) > 0 {
+		w.Header().Set("X-FinalRouter-Upstream-Payload", string(fwdBody))
+	}
+	authMode := "bearer"
+	var maskedToken any = nil
+	if isPlaceholderDemoKey(apiKey) {
+		authMode = "keyless"
+	} else {
+		maskedToken = strings.ReplaceAll(maskAPIKey(apiKey), "•", "*")
+	}
+	cfgJSON, _ := json.Marshal(map[string]any{
+		"baseUrl":       strings.TrimRight(baseURL, "/"),
+		"endpoint":      joinUpstreamURL(baseURL, resolvedPath),
+		"method":        "POST",
+		"upstreamModel": modelID,
+		"authMode":      authMode,
+		"upstreamToken": maskedToken,
+	})
+	w.Header().Set("X-FinalRouter-Upstream-Config", string(cfgJSON))
 }
 
 func silentWAVBytes() []byte {

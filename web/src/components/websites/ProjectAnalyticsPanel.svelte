@@ -310,8 +310,20 @@
       const requestsCount = matchedKeys.reduce((acc, k) => acc + (Number(k.usedCount) || 0), 0)
       const activeKeysCount = matchedKeys.filter((k) => k.isActive !== 0).length
       const modelsCount = plan.modelRules?.length || plan.allowedModels?.length || 0
+      const rules = plan.modelRules ?? []
+      let limitedRuleTokens = 0
+      let unlimitedModelsCount = 0
+      for (const r of rules) {
+        const lim = Number(r.tokenLimit || 0)
+        if (lim > 0) {
+          limitedRuleTokens += lim
+        } else {
+          unlimitedModelsCount += 1
+        }
+      }
+      const perUserPlanLimit = limitedRuleTokens > 0 ? limitedRuleTokens : Number(plan.limitTokens || 0)
       const budgetTokens =
-        (plan.limitTokens && plan.limitTokens > 0 ? plan.limitTokens * Math.max(1, matchedUsers.length) : 0) ||
+        (perUserPlanLimit > 0 ? perUserPlanLimit * Math.max(1, matchedUsers.length) : 0) ||
         matchedUsers.reduce((acc, u) => acc + (Number(u.tokenBudget) || 0), 0)
       const usedPct = budgetTokens > 0 ? Math.min(100, Math.round((tokensUsed / budgetTokens) * 100)) : 0
       return {
@@ -320,6 +332,7 @@
         period: plan.period,
         priceLabel: plan.limitMicros > 0 ? `$${(plan.limitMicros / 1_000_000).toFixed(2)}` : 'Free',
         modelsCount,
+        unlimitedModelsCount,
         usersCount: matchedUsers.length,
         keysCount: matchedKeys.length,
         activeKeysCount,
@@ -773,7 +786,9 @@
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-text-muted font-code">
                 <span>{pu.usersCount} users · {pu.activeKeysCount}/{pu.keysCount} keys · {pu.modelsCount} models</span>
-                <span class="text-text-main font-semibold">{fmtTokens(pu.tokensUsed)} · {pu.requestsCount.toLocaleString()} reqs</span>
+                <span class="text-text-main font-semibold">
+                  {fmtTokens(pu.tokensUsed)} / {pu.budgetTokens > 0 ? fmtTokens(pu.budgetTokens) : 'Unlimited'} · {pu.requestsCount.toLocaleString()} reqs
+                </span>
               </div>
               {#if pu.budgetTokens > 0}
                 <div class="h-1 w-full overflow-hidden rounded-full bg-[var(--proj-bg-subtle,var(--app-surface-3))]">

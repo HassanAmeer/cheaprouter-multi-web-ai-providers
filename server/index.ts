@@ -206,12 +206,18 @@ function maskHeaders(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {}
   headers.forEach((v, k) => {
     if (k.toLowerCase() === 'authorization' && v.length > 16) {
-      out[k] = `${v.slice(0, 12)}••••${v.slice(-4)}`
+      out[k] = `${v.slice(0, 12)}****${v.slice(-4)}`
     } else {
       out[k] = v
     }
   })
   return out
+}
+
+function toAsciiHeaderJson(data: unknown): string {
+  return JSON.stringify(data).replace(/[\u007f-\uffff]/g, (ch) => {
+    return `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+  })
 }
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -614,6 +620,7 @@ Bun.serve({
 
       const cleanBase = baseUrl.replace(/\/+$/, '')
       const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`
+      verifyHeaders['X-FinalRouter-Upstream-Url'] = endpoint
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...((node?.customHeaders as Record<string, string>) || {}),
@@ -622,6 +629,37 @@ Bun.serve({
       if (!isKeyless) {
         headers.Authorization = `Bearer ${upstreamKey}`
       }
+      const upstreamPayload = {
+        ...body,
+        model: resolvedModelId,
+      }
+      const proxyInfo = resolveProviderProxyUrls(resolvedProviderId, isKeyless)
+      const maskedUpstreamToken = isKeyless
+        ? null
+        : upstreamKey.length > 10
+          ? `${upstreamKey.slice(0, 6)}****${upstreamKey.slice(-4)}`
+          : '****'
+      verifyHeaders['X-FinalRouter-Upstream-Model'] = resolvedModelId || requestedModel
+      verifyHeaders['X-FinalRouter-Upstream-Headers'] = toAsciiHeaderJson(maskHeaders(new Headers(headers)))
+      verifyHeaders['X-FinalRouter-Upstream-Payload'] = toAsciiHeaderJson(upstreamPayload)
+      verifyHeaders['X-FinalRouter-Upstream-Config'] = toAsciiHeaderJson({
+        baseUrl: cleanBase,
+        endpoint,
+        method: 'POST',
+        upstreamModel: resolvedModelId || requestedModel,
+        authMode: isKeyless ? 'keyless' : 'bearer',
+        upstreamToken: maskedUpstreamToken,
+        connection: conn ? { id: conn.id ?? null, name: conn.name ?? null } : null,
+        nodeId: node?.id ?? null,
+        timeoutMs: 30000,
+        proxy: proxyInfo.primaryProxyUrl
+          ? {
+              enabled: true,
+              rotationTrigger: proxyInfo.rotationTrigger,
+              fallbackCount: proxyInfo.fallbackProxyUrls.length,
+            }
+          : { enabled: false },
+      })
 
       try {
         const upstreamRes = await fetchWithProviderProxy(
@@ -630,10 +668,7 @@ Bun.serve({
           {
             method: 'POST',
             headers,
-            body: JSON.stringify({
-              ...body,
-              model: resolvedModelId,
-            }),
+            body: JSON.stringify(upstreamPayload),
             signal: AbortSignal.timeout(30000),
           },
           isKeyless,
