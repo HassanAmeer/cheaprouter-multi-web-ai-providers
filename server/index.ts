@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -108,49 +108,7 @@ db.exec(`
   );
 `)
 
-// Seed initial users only when the database is empty
-const userCountRow = db.query('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }
-if (userCountRow.cnt === 0) {
-  const insertUser = db.prepare(`
-    INSERT INTO users (
-      id, email, name, planTier, planActivatedAt, planExpiresAt,
-      tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain,
-      customProviderKeysCount, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `)
-  insertUser.run(
-    'usr-1',
-    'acme.dev',
-    'Acme App',
-    'pro',
-    '2026-12-01T00:00:00Z',
-    '2027-01-01T00:00:00Z',
-    8000000,
-    3120000,
-    120,
-    0,
-    'https://api.acme.dev/v1',
-    1,
-    '2026-10-12T00:00:00Z',
-    '2026-12-14T08:00:00Z',
-  )
-  insertUser.run(
-    'usr-2',
-    'shopportal.io',
-    'Shop Portal',
-    'starter',
-    '2026-11-15T00:00:00Z',
-    '2026-12-15T00:00:00Z',
-    4000000,
-    1240500,
-    60,
-    0,
-    'https://api.shopportal.io/v1',
-    0,
-    '2026-11-01T00:00:00Z',
-    '2026-12-14T08:00:00Z',
-  )
-}
+let cachedProviderCatalog: unknown = null
 
 let consoleLogLevel: 'debug' | 'info' | 'warn' | 'error' = 'info'
 const consoleLogBuffer: Array<{ time: string; level: string; line: string }> = []
@@ -683,7 +641,7 @@ Bun.serve({
         'Content-Type': 'application/json',
         ...((node?.customHeaders as Record<string, string>) || {}),
       }
-      const isKeyless = !upstreamKey || upstreamKey.startsWith('sk-demo')
+      const isKeyless = !upstreamKey
       if (!isKeyless) {
         headers.Authorization = `Bearer ${upstreamKey}`
       }
@@ -739,6 +697,15 @@ Bun.serve({
         verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
         verifyHeaders['X-FinalRouter-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
         verifyHeaders['X-FinalRouter-Upstream-Response-Headers'] = toAsciiHeaderJson(maskHeaders(upstreamRes.headers))
+        verifyHeaders['X-FinalRouter-Upstream-Response-Meta'] = toAsciiHeaderJson({
+          status: upstreamRes.status,
+          statusText: upstreamRes.statusText || '',
+          ok: upstreamRes.ok,
+          url: upstreamRes.url || endpoint,
+          latencyMs,
+          provider: resolvedProviderId || 'direct',
+          model: resolvedModelId || requestedModel,
+        })
         pushTraceLog({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           time: new Date().toISOString(),
@@ -1015,65 +982,7 @@ Bun.serve({
     }
 
     if (pathname === '/api/database/seed' && method === 'POST') {
-      const body = await readBody(req)
-      const categories = Array.isArray(body.categories) ? (body.categories as string[]) : []
-      const seeded: Record<string, number> = {}
-      const now = new Date().toISOString()
-
-      const seedMap: Array<{ key: string; collection: string; upstreamPath: string; extractKey?: string }> = [
-        { key: 'projects', collection: 'websites', upstreamPath: '/api/websites', extractKey: 'websites' },
-        { key: 'providers', collection: 'connections', upstreamPath: '/api/connections' },
-        { key: 'providers', collection: 'provider-nodes', upstreamPath: '/api/provider-nodes', extractKey: 'nodes' },
-        { key: 'combos', collection: 'combos', upstreamPath: '/api/combos', extractKey: 'combos' },
-        { key: 'limits', collection: 'limits', upstreamPath: '/api/limits', extractKey: 'limits' },
-        { key: 'pipeModels', collection: 'custom-models', upstreamPath: '/api/models/custom', extractKey: 'models' },
-        { key: 'plans', collection: 'plans', upstreamPath: '/api/plans', extractKey: 'plans' },
-        { key: 'proxyPools', collection: 'proxy-pools', upstreamPath: '/api/proxy-pools', extractKey: 'proxyPools' },
-      ]
-
-      for (const item of seedMap) {
-        if (!categories.includes(item.key)) continue
-        const rows = await ensureSeeded(item.collection, item.upstreamPath, item.extractKey)
-        seeded[item.collection] = rows.length
-      }
-
-      if (categories.includes('users')) {
-        const cnt = (db.query('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt
-        if (cnt === 0) {
-          const insUser = db.prepare(`
-            INSERT INTO users (
-              id, email, name, planTier, planActivatedAt, planExpiresAt,
-              tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain,
-              customProviderKeysCount, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `)
-          insUser.run('usr-1', 'acme.dev', 'Acme App', 'pro', '2026-12-01T00:00:00Z', '2027-01-01T00:00:00Z', 8000000, 3120000, 120, 0, 'https://api.acme.dev/v1', 1, now, now)
-          insUser.run('usr-2', 'shopportal.io', 'Shop Portal', 'starter', '2026-11-15T00:00:00Z', '2026-12-15T00:00:00Z', 4000000, 1240500, 60, 0, 'https://api.shopportal.io/v1', 0, now, now)
-        }
-        const keyCnt = (db.query('SELECT COUNT(*) as cnt FROM api_keys').get() as { cnt: number }).cnt
-        if (keyCnt === 0) {
-          const k1 = generateCrKey()
-          const k2 = generateCrKey()
-          const insKey = db.prepare(`
-            INSERT INTO api_keys (
-              id, key, keyDisplay, name, userId, isActive,
-              rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
-              tokenQuota, contextLimit, usedTokens, usedCount, createdAt
-            ) VALUES (?, ?, ?, ?, ?, 1, 60, 100000, 8, 0, 0, 125000, 42, ?)
-          `)
-          insKey.run(k1, k1, maskKey(k1), 'Code Work', 'usr-1', now)
-          insKey.run(k2, k2, maskKey(k2), 'Code Work', 'usr-2', now)
-        }
-        seeded.users = (db.query('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt
-        seeded.apiKeys = (db.query('SELECT COUNT(*) as cnt FROM api_keys').get() as { cnt: number }).cnt
-      }
-
-      if (categories.includes('settings')) {
-        db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run('customProvidersAllowed', 'true')
-        seeded.settings = (db.query('SELECT COUNT(*) as cnt FROM settings').get() as { cnt: number }).cnt
-      }
-
-      return json({ success: true, seeded })
+      return json({ success: false, error: 'Demo/mock seeding is disabled; using live SQLite database' }, 410)
     }
 
     if (pathname === '/api/database/format' && method === 'POST') {
@@ -2959,7 +2868,7 @@ Bun.serve({
       const baseUrl = String(conn?.baseUrl || node?.baseUrl || '').trim()
       const apiKey = String(conn?.apiKey || node?.apiKey || '').trim()
       if (!baseUrl) {
-        return json({ valid: true, id, latencyMs: 45, note: 'No custom baseUrl configured; saved in SQLite' })
+        return json({ valid: false, id, error: 'No baseUrl configured for this provider' }, 400)
       }
       const probe = await probeUpstreamModelsLive(
         baseUrl,
@@ -3030,13 +2939,32 @@ Bun.serve({
       return json(rows.map((r) => JSON.parse(r.data)))
     }
     if (pathname === '/api/jailbreak/models/catalog') {
-      return json({ models: [] })
+      const models = await ensureSeeded('jailbreak-models')
+      return json({ models })
     }
     if (pathname === '/api/jailbreak/usage') {
-      return json({ usage: {} })
+      const rows = await ensureSeeded('jailbreak-usage')
+      const usage = Object.fromEntries(rows.map((r) => [String(r.id || ''), r]))
+      return json({ usage })
     }
-    if (pathname === '/api/models/health' || pathname === '/api/models/meta' || pathname === '/api/models/deprecations') {
-      return json({ ok: true, models: {}, deprecations: {} })
+    if (pathname === '/api/models/health') {
+      const all = getAllSettings()
+      return json({ ok: true, models: all.modelsHealth || {} })
+    }
+    if (pathname === '/api/models/meta') {
+      const all = getAllSettings()
+      return json({ ok: true, models: all.modelsMeta || {} })
+    }
+    if (pathname === '/api/models/deprecations') {
+      const all = getAllSettings()
+      return json({ ok: true, deprecations: all.modelsDeprecations || {} })
+    }
+    if (pathname === '/api/providers/catalog' && method === 'GET') {
+      if (!cachedProviderCatalog) {
+        const catalogPath = path.resolve(import.meta.dir, '../web/src/api/providerCatalogData.json')
+        cachedProviderCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
+      }
+      return json(cachedProviderCatalog)
     }
     if (pathname === '/api/providers' && method === 'GET') {
       const conns = await ensureSeeded('connections')
@@ -3129,7 +3057,69 @@ Bun.serve({
     }
     if (pathname.startsWith('/api/proxy-pools/') && pathname.endsWith('/test') && method === 'POST') {
       const id = decodeURIComponent(pathname.slice('/api/proxy-pools/'.length, -'/test'.length))
-      return json({ ok: true, id, valid: true, latencyMs: 42 })
+      const pools = await ensureSeeded('proxy-pools')
+      const pool = pools.find((p) => String(p.id || '') === id)
+      if (!pool) {
+        return json({ ok: false, id, valid: false, error: 'Proxy pool not found or missing endpoint' }, 404)
+      }
+      let hostname = String(pool.host || pool.hostname || '').trim()
+      let port = Number(pool.port || 0)
+      const rawUrl = String(pool.url || pool.proxyUrl || '').trim()
+      if ((!hostname || !port) && rawUrl) {
+        try {
+          const parsed = new URL(rawUrl.includes('://') ? rawUrl : `http://${rawUrl}`)
+          hostname = hostname || parsed.hostname
+          if (!port) {
+            port = parsed.port
+              ? Number(parsed.port)
+              : parsed.protocol === 'https:'
+                ? 443
+                : parsed.protocol.startsWith('socks')
+                  ? 1080
+                  : 80
+          }
+        } catch {}
+      }
+      if (!hostname || !port || Number.isNaN(port) || port <= 0) {
+        return json({ ok: false, id, valid: false, error: 'Proxy pool not found or missing endpoint' }, 400)
+      }
+      const result = await new Promise<{ ok: boolean; latencyMs?: number; error?: string }>((resolve) => {
+        const start = Date.now()
+        let settled = false
+        const finish = (res: { ok: boolean; latencyMs?: number; error?: string }) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(res)
+        }
+        const timer = setTimeout(() => {
+          finish({ ok: false, error: `TCP connect timeout after 3000ms (${hostname}:${port})` })
+        }, 3000)
+        Bun.connect({
+          hostname,
+          port,
+          socket: {
+            open(socket) {
+              const latencyMs = Date.now() - start
+              socket.end()
+              finish({ ok: true, latencyMs })
+            },
+            data() {},
+            error(_socket, err) {
+              finish({ ok: false, error: err?.message || 'TCP socket error' })
+            },
+            connectError(_socket, err) {
+              finish({ ok: false, error: err?.message || 'TCP connect error' })
+            },
+          },
+        }).catch((err) => {
+          finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
+        })
+      })
+      if (!result.ok) {
+        return json({ ok: false, id, valid: false, error: result.error || 'TCP connect failed' })
+      }
+      return json({ ok: true, id, valid: true, latencyMs: result.latencyMs ?? 0 })
     }
     if (pathname === '/api/settings/logo') {
       const all = getAllSettings()
@@ -3160,16 +3150,28 @@ Bun.serve({
     }
 
     if (pathname === '/api/providers/client') {
-      return json({ providers: [] })
+      const conns = await ensureSeeded('connections')
+      return json({ providers: conns })
     }
     if (pathname === '/api/cli-tools/all-statuses') {
-      return json({ statuses: {} })
+      const all = getAllSettings()
+      return json({ statuses: all.cliToolStatuses || {} })
     }
     if (pathname === '/api/cli-tools/hermes-profiles') {
-      return json({ profiles: ['default'] })
+      const all = getAllSettings()
+      return json({ profiles: Array.isArray(all.hermesProfiles) ? all.hermesProfiles : [] })
     }
     if (pathname === '/api/headroom/status' || pathname === '/api/tunnel/status' || pathname === '/api/vault/status') {
-      return json({ status: 'ok', running: false, enabled: false })
+      const all = getAllSettings()
+      const key =
+        pathname === '/api/headroom/status'
+          ? 'headroomStatus'
+          : pathname === '/api/tunnel/status'
+            ? 'tunnelStatus'
+            : 'vaultStatus'
+      const fallback = { status: 'stopped', running: false, enabled: false }
+      const val = all[key]
+      return json(val && typeof val === 'object' ? val : fallback)
     }
     if (pathname === '/api/usage/stats' || pathname === '/api/usage/dashboard') {
       const agg = db
@@ -3254,10 +3256,10 @@ async function probeModelChatLive(
   const apiKey = String(conn?.apiKey || node?.apiKey || '').trim()
   if (!baseUrl) {
     return {
-      ok: true,
-      response: `Saved in SQLite (${providerId ? `${providerId}/` : ''}${modelId})`,
-      latencyMs: 12,
-      status: 200,
+      ok: false,
+      error: 'No baseUrl configured for this provider/model',
+      latencyMs: 0,
+      status: 400,
     }
   }
   const cleanBase = baseUrl.replace(/\/+$/, '')
@@ -3266,7 +3268,7 @@ async function probeModelChatLive(
     'Content-Type': 'application/json',
     ...((node?.customHeaders as Record<string, string>) || {}),
   }
-  const isKeyless = !apiKey || apiKey.startsWith('sk-demo')
+  const isKeyless = !apiKey
   if (!isKeyless) {
     headers.Authorization = `Bearer ${apiKey}`
   }
@@ -3889,7 +3891,7 @@ async function probeUpstreamModelsLive(
   const cleanBase = baseUrl.replace(/\/+$/, '')
   const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`
   const headers: Record<string, string> = { Accept: 'application/json', ...(customHeaders || {}) }
-  const isKeyless = !apiKey || apiKey.startsWith('sk-demo')
+  const isKeyless = !apiKey
   if (!isKeyless) {
     headers.Authorization = `Bearer ${apiKey}`
   }

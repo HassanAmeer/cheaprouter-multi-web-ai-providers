@@ -54,6 +54,7 @@
     responseHeaders: Record<string, string> | null
     fullResponse: unknown
     upstreamResponseHeaders?: Record<string, string> | null
+    upstreamResponseMeta?: Record<string, unknown> | null
     actualResponse?: unknown
   }
 
@@ -499,6 +500,18 @@
         : '"No upstream response headers captured."'
     }
     if (tab === 'upstream_response') {
+      const hasMeta = info.upstreamResponseMeta && Object.keys(info.upstreamResponseMeta).length > 0
+      if (hasMeta) {
+        return JSON.stringify(
+          {
+            ...info.upstreamResponseMeta,
+            headers: info.upstreamResponseHeaders ?? null,
+            body: info.actualResponse ?? null,
+          },
+          null,
+          2,
+        )
+      }
       return info.actualResponse !== null && info.actualResponse !== undefined
         ? typeof info.actualResponse === 'string'
           ? info.actualResponse
@@ -759,6 +772,9 @@
       const resolvedUpstreamRespHeaders = parseJsonHeader<Record<string, string>>(
         responseHeadersObj['x-finalrouter-upstream-response-headers'],
       )
+      const resolvedUpstreamRespMeta = parseJsonHeader<Record<string, unknown>>(
+        responseHeadersObj['x-finalrouter-upstream-response-meta'],
+      )
       const fullResponsePayload = {
         timestamp: new Date().toISOString(),
         ok: res.ok,
@@ -803,6 +819,7 @@
         responseHeaders: responseHeadersObj,
         fullResponse: fullResponsePayload,
         upstreamResponseHeaders: resolvedUpstreamRespHeaders,
+        upstreamResponseMeta: resolvedUpstreamRespMeta,
         actualResponse: body ?? rawResponseText,
       }
       const resolvedResponseJson = JSON.stringify(
@@ -852,6 +869,9 @@
       const resolvedUpstreamRespHeaders = parseJsonHeader<Record<string, string>>(
         responseHeadersObj['x-finalrouter-upstream-response-headers'],
       )
+      const resolvedUpstreamRespMeta = parseJsonHeader<Record<string, unknown>>(
+        responseHeadersObj['x-finalrouter-upstream-response-meta'],
+      )
       const errorResponsePayload = {
         timestamp: new Date().toISOString(),
         ok: responseOk ?? false,
@@ -893,6 +913,7 @@
         responseHeaders: Object.keys(responseHeadersObj).length > 0 ? responseHeadersObj : null,
         fullResponse: errorResponsePayload,
         upstreamResponseHeaders: resolvedUpstreamRespHeaders,
+        upstreamResponseMeta: resolvedUpstreamRespMeta,
         actualResponse: errorPayload ?? rawResponseText ?? msg,
       }
       const resolvedErrorJson = JSON.stringify(
