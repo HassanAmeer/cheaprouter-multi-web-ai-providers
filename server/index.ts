@@ -455,20 +455,28 @@ Bun.serve({
 
       const data = curation
         .filter((m) => m.isActive !== false)
-        .map((m) => ({
-          id: `${m.providerId}/${m.originalModelId}`,
-          object: 'model',
-          providerId: m.providerId,
-          customName: m.customName || m.displayName || m.originalModelId,
-          customAlias: m.customAlias || '',
-          contextWindow: Number(m.customContextWindow || m.contextWindow || 0),
-        }))
-        .filter(
-          (m) =>
-            allowedSet.size === 0 ||
-            allowedSet.has(m.id.toLowerCase()) ||
-            (m.customAlias && allowedSet.has(String(m.customAlias).toLowerCase())),
-        )
+        .filter((m) => {
+          if (allowedSet.size === 0) return true
+          const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
+          const alias = String(m.customAlias || '').trim().toLowerCase()
+          return allowedSet.has(full) || (alias !== '' && allowedSet.has(alias))
+        })
+        .map((m) => {
+          const pid = String(m.providerId || '').trim()
+          const mid = String(m.originalModelId || '').trim()
+          const defaultAlias = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
+          const customName = String(m.customName || '').trim() || String(m.displayName || '').trim() || mid
+          const customAlias = String(m.customAlias || '').trim() || defaultAlias
+          const customCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : Number(m.contextWindow || 0)
+          return {
+            id: customAlias,
+            object: 'model',
+            providerId: m.providerId,
+            customName,
+            customAlias,
+            contextWindow: customCtx,
+          }
+        })
 
       return json(
         { object: 'list', data },
@@ -530,16 +538,42 @@ Bun.serve({
         )
       })
 
-      const resolvedProviderId = curationMatch
+      let resolvedProviderId = curationMatch
         ? String(curationMatch.providerId || '')
         : requestedModel.includes('/')
           ? requestedModel.split('/')[0]
           : ''
-      const resolvedModelId = curationMatch
+      let resolvedModelId = curationMatch
         ? String(curationMatch.originalModelId || '')
         : requestedModel.includes('/')
           ? requestedModel.slice(requestedModel.indexOf('/') + 1)
           : requestedModel
+
+      if (!curationMatch && (!resolvedProviderId || resolvedProviderId.toLowerCase() === 'combo')) {
+        const combos = await ensureSeeded('combos')
+        const comboTargetName = resolvedProviderId.toLowerCase() === 'combo' ? resolvedModelId : requestedModel
+        const matchedCombo = combos.find(
+          (c) =>
+            String(c.name || '').toLowerCase() === comboTargetName.toLowerCase() ||
+            String(c.id || '').toLowerCase() === comboTargetName.toLowerCase(),
+        )
+        const rawComboModels =
+          typeof matchedCombo?.models === 'string'
+            ? (() => {
+                try {
+                  return JSON.parse(matchedCombo.models)
+                } catch {
+                  return []
+                }
+              })()
+            : matchedCombo?.models
+        const comboModels = Array.isArray(rawComboModels) ? (rawComboModels as string[]) : []
+        if (comboModels.length > 0 && comboModels[0].includes('/')) {
+          const first = comboModels[0]
+          resolvedProviderId = first.split('/')[0]
+          resolvedModelId = first.slice(first.indexOf('/') + 1)
+        }
+      }
 
       if (matchedPlan) {
         const allowed = new Set<string>()
@@ -551,10 +585,12 @@ Bun.serve({
         }
         if (allowed.size > 0) {
           const fullTarget = resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase() : requestedModel.toLowerCase()
+          const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
           const isAllowed =
             allowed.has(requestedModel.toLowerCase()) ||
             allowed.has(fullTarget) ||
-            allowed.has(resolvedModelId.toLowerCase())
+            allowed.has(resolvedModelId.toLowerCase()) ||
+            (aliasLower !== '' && allowed.has(aliasLower))
           if (!isAllowed) {
             return json(
               {
@@ -573,6 +609,34 @@ Bun.serve({
             )
           }
         }
+      }
+
+      // Enforce per-plan / per-key RPM limit (0 = unlimited)
+      const effectiveRpm = Number(matchedPlan?.rpmLimit ?? keyRow?.rateLimitRpm ?? 0)
+      if (effectiveRpm > 0 && rawKey) {
+        const nowMs = Date.now()
+        const bucketKey = `${String(keyRow?.id || rawKey)}::${String(matchedPlan?.id || 'default')}`
+        const g = globalThis as unknown as { __rpmBuckets?: Map<string, number[]> }
+        if (!g.__rpmBuckets) g.__rpmBuckets = new Map()
+        const recent = (g.__rpmBuckets.get(bucketKey) || []).filter((ts) => nowMs - ts < 60_000)
+        if (recent.length >= effectiveRpm) {
+          return json(
+            {
+              error: {
+                message: `Rate limit exceeded (${effectiveRpm} RPM) for plan "${matchedPlan?.name || 'default'}"`,
+                type: 'rate_limit_error',
+              },
+            },
+            429,
+            {
+              'X-FinalRouter-Status': 'rate_limited',
+              'X-FinalRouter-Plan': String(matchedPlan?.name || 'None'),
+              'X-FinalRouter-Key-Id': String(keyRow?.id || 'manual'),
+            },
+          )
+        }
+        recent.push(nowMs)
+        g.__rpmBuckets.set(bucketKey, recent)
       }
 
       const nodes = await ensureSeeded('provider-nodes')
@@ -1859,11 +1923,39 @@ Bun.serve({
     // Persist Pipe Models / Model Curation settings in SQLite + WAL
     if (pathname === '/api/models/curation') {
       const curationKey = (pid: string, mid: string) => `${pid.trim().toLowerCase()}::${mid.trim().toLowerCase()}`
+      const ensureCustomFields = (m: Record<string, unknown>) => {
+        const pid = String(m.providerId || '').trim()
+        const mid = String(m.originalModelId || '').trim()
+        const defaultAlias = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
+        if (!String(m.customName || '').trim()) {
+          m.customName = String(m.displayName || '').trim() || mid
+        }
+        if (!String(m.customAlias || '').trim()) {
+          m.customAlias = defaultAlias
+        }
+        const origCtx = Number(m.origContextWindow ?? m.contextWindow) || 0
+        if (!(Number(m.customContextWindow) > 0) && origCtx > 0) {
+          m.customContextWindow = origCtx
+        }
+        const origMaxIn = Number(m.maxInputTokens) || 0
+        if (!(Number(m.customMaxInputTokens) > 0) && origMaxIn > 0) {
+          m.customMaxInputTokens = origMaxIn
+        }
+        const origCacheCtx = Number(m.maxCacheTokens) > 0 ? Number(m.maxCacheTokens) : origCtx
+        if (!(Number(m.customCacheContext) > 0) && origCacheCtx > 0) {
+          m.customCacheContext = origCacheCtx
+        }
+        const origMaxOut = Number(m.maxOutputTokens) || 0
+        if (!(Number(m.customMaxOutputTokens) > 0) && origMaxOut > 0) {
+          m.customMaxOutputTokens = origMaxOut
+        }
+        return m
+      }
       const loadCuration = async () => {
         const existing = db
           .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
           .all('curation-models') as Array<{ data: string }>
-        return existing.map((r) => JSON.parse(r.data) as Record<string, unknown>)
+        return existing.map((r) => ensureCustomFields(JSON.parse(r.data) as Record<string, unknown>))
       }
       const getProviders = (models: Array<Record<string, unknown>>) => {
         const seen = new Set<string>()
@@ -1933,6 +2025,7 @@ Bun.serve({
         }
 
         if (target) {
+          const prevAlias = String(target.customAlias || '').trim()
           if (action === 'setActive' && typeof body.isActive === 'boolean') {
             target.isActive = body.isActive
           } else if (action === 'setFree' && typeof body.isFree === 'boolean') {
@@ -1942,8 +2035,16 @@ Bun.serve({
             if (target.origCachePrice === undefined) target.origCachePrice = target.cachePrice ?? 0
             if (target.origOutputPrice === undefined) target.origOutputPrice = target.outputPrice ?? 0
             if (target.origContextWindow === undefined) target.origContextWindow = target.contextWindow ?? 0
-            if (typeof body.customName === 'string') target.customName = body.customName
-            if (typeof body.customAlias === 'string') target.customAlias = body.customAlias
+            if (typeof body.customName === 'string' && body.customName.trim()) {
+              target.customName = body.customName.trim()
+            } else if (!String(target.customName || '').trim()) {
+              target.customName = String(target.displayName || '').trim() || mid
+            }
+            if (typeof body.customAlias === 'string' && body.customAlias.trim()) {
+              target.customAlias = body.customAlias.trim()
+            } else if (!String(target.customAlias || '').trim()) {
+              target.customAlias = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
+            }
             if (body.contextWindow !== undefined) target.contextWindow = Number(body.contextWindow) || 0
             if (body.customContextWindow !== undefined) target.customContextWindow = Number(body.customContextWindow) || 0
             if (body.maxInputTokens !== undefined) target.maxInputTokens = Number(body.maxInputTokens) || 0
@@ -1959,7 +2060,98 @@ Bun.serve({
             target.isFree = (Number(target.inputPrice) || 0) === 0 && (Number(target.outputPrice) || 0) === 0
           }
           target.updatedAt = now
+          ensureCustomFields(target)
           upsert.run('curation-models', targetId, JSON.stringify({ ...target, id: targetId }), targetIdx >= 0 ? targetIdx : 0, now)
+
+          if (action === 'save') {
+            const newAlias = String(target.customAlias || '').trim()
+            const newName = String(target.customName || '').trim()
+            const canonicalTarget = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
+            const matchKeys = new Set(
+              [prevAlias, canonicalTarget, mid]
+                .map((s) => s.trim().toLowerCase())
+                .filter(Boolean),
+            )
+
+            // Propagate updated alias/model reference to Plans
+            const planRows = db
+              .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
+              .all('plans') as Array<{ id: string; data: string; sortOrder: number }>
+            for (const row of planRows) {
+              const plan = JSON.parse(row.data) as Record<string, unknown>
+              let changed = false
+              if (Array.isArray(plan.allowedModels) && newAlias) {
+                const updatedAllowed: string[] = []
+                const seenAllowed = new Set<string>()
+                for (const entry of plan.allowedModels) {
+                  const s = String(entry || '').trim()
+                  const nextVal = matchKeys.has(s.toLowerCase()) ? newAlias : s
+                  if (nextVal !== s) changed = true
+                  if (nextVal && !seenAllowed.has(nextVal.toLowerCase())) {
+                    seenAllowed.add(nextVal.toLowerCase())
+                    updatedAllowed.push(nextVal)
+                  }
+                }
+                if (changed) plan.allowedModels = updatedAllowed
+              }
+              if (Array.isArray(plan.modelRules) && newAlias) {
+                plan.modelRules = plan.modelRules.map((rule) => {
+                  if (!rule || typeof rule !== 'object') return rule
+                  const r = rule as Record<string, unknown>
+                  const mStr = String(r.model || '').trim()
+                  if (matchKeys.has(mStr.toLowerCase()) && mStr !== newAlias) {
+                    changed = true
+                    return { ...r, model: newAlias }
+                  }
+                  return r
+                })
+              }
+              if (changed) {
+                plan.updatedAt = now
+                upsert.run('plans', row.id, JSON.stringify(plan), row.sortOrder ?? 0, now)
+              }
+            }
+
+            // Propagate updated customName to Limits
+            const limitRows = db
+              .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
+              .all('limits') as Array<{ id: string; data: string; sortOrder: number }>
+            for (const row of limitRows) {
+              const lim = JSON.parse(row.data) as Record<string, unknown>
+              const tid = String(lim.targetId || '').trim().toLowerCase()
+              if (matchKeys.has(tid) && newName && String(lim.targetName || '') !== newName) {
+                lim.targetName = newName
+                lim.updatedAt = now
+                upsert.run('limits', row.id, JSON.stringify(lim), row.sortOrder ?? 0, now)
+              }
+            }
+
+            // Propagate updated alias to API Keys allowedModels
+            if (newAlias) {
+              const keyRows = db
+                .query('SELECT id, allowedModels FROM api_keys WHERE allowedModels IS NOT NULL')
+                .all() as Array<{ id: string; allowedModels: string }>
+              const updateKey = db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?')
+              for (const kr of keyRows) {
+                try {
+                  const arr = JSON.parse(kr.allowedModels) as unknown
+                  if (!Array.isArray(arr)) continue
+                  let keyChanged = false
+                  const nextArr = arr.map((entry) => {
+                    const s = String(entry || '').trim()
+                    if (matchKeys.has(s.toLowerCase()) && s !== newAlias) {
+                      keyChanged = true
+                      return newAlias
+                    }
+                    return s
+                  })
+                  if (keyChanged) {
+                    updateKey.run(JSON.stringify(nextArr), kr.id)
+                  }
+                } catch {}
+              }
+            }
+          }
         }
         return json({ ok: true, success: true, providers: getProviders(models), models })
       }

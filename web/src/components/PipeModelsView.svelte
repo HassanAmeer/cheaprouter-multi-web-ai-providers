@@ -82,23 +82,67 @@
   let offerMessages = $state<Record<string, string>>({})
 
   // Limit Bank state merged into PipeModelsView
-  type ErrorStatusCode = '429' | '402' | '403' | '503'
+  type ErrorStatusCode =
+    | '400'
+    | '401'
+    | '402'
+    | '403'
+    | '404'
+    | '408'
+    | '422'
+    | '429'
+    | '500'
+    | '502'
+    | '503'
+    | '504'
   const ERROR_STATUS_DEFAULTS: Record<ErrorStatusCode, { label: string; message: string }> = {
-    '429': {
-      label: '429 Too Many Requests',
-      message: '429 Too Many Requests: Model token pool exhausted. Please try again later or refill your quota.',
+    '400': {
+      label: '400 Bad Request',
+      message: '400 Bad Request (CheapRouter): Invalid request payload or unsupported parameters. Please check your request format.',
+    },
+    '401': {
+      label: '401 Unauthorized',
+      message: '401 Unauthorized (CheapRouter): Missing or invalid CheapRouter API key. Please verify your credentials.',
     },
     '402': {
       label: '402 Payment Required',
-      message: '402 Payment Required: Insufficient token balance. Please refill your token pool to continue.',
+      message: '402 Payment Required (CheapRouter): Insufficient CheapRouter token balance. Please refill your quota to continue.',
     },
     '403': {
       label: '403 Forbidden',
-      message: '403 Forbidden: Access denied. Token quota limit has been reached for this model.',
+      message: '403 Forbidden (CheapRouter): Access denied by CheapRouter policy. This model or quota is restricted for your plan.',
+    },
+    '404': {
+      label: '404 Not Found',
+      message: '404 Not Found (CheapRouter): Requested model or endpoint was not found on CheapRouter.',
+    },
+    '408': {
+      label: '408 Request Timeout',
+      message: '408 Request Timeout (CheapRouter): Request timed out while waiting for CheapRouter upstream processing.',
+    },
+    '422': {
+      label: '422 Unprocessable Entity',
+      message: '422 Unprocessable Entity (CheapRouter): Request parameters could not be processed by the selected model.',
+    },
+    '429': {
+      label: '429 Too Many Requests',
+      message: '429 Too Many Requests (CheapRouter): Rate limit or token pool exhausted on CheapRouter. Please retry shortly or upgrade your plan.',
+    },
+    '500': {
+      label: '500 Internal Server Error',
+      message: '500 Internal Server Error (CheapRouter): An unexpected error occurred inside CheapRouter. Please try again.',
+    },
+    '502': {
+      label: '502 Bad Gateway',
+      message: '502 Bad Gateway (CheapRouter): CheapRouter received an invalid response from the upstream provider.',
     },
     '503': {
       label: '503 Service Unavailable',
-      message: '503 Service Unavailable: Model capacity temporarily exhausted. Please retry after quota reset.',
+      message: '503 Service Unavailable (CheapRouter): Upstream model capacity is temporarily unavailable on CheapRouter. Please retry soon.',
+    },
+    '504': {
+      label: '504 Gateway Timeout',
+      message: '504 Gateway Timeout (CheapRouter): Upstream provider did not respond in time via CheapRouter.',
     },
   }
 
@@ -578,11 +622,16 @@
               providerId: canonicalP,
               originalModelId: cm.id,
               customName: cm.name || cm.id,
+              customAlias: `${canonicalP}/${cm.id}`,
               isActive: true,
               isFree: true,
               contextWindow: resolved.contextWindow,
               maxInputTokens: resolved.maxInputTokens,
               maxOutputTokens: resolved.maxOutputTokens,
+              customContextWindow: resolved.contextWindow,
+              customMaxInputTokens: resolved.maxInputTokens,
+              customCacheContext: resolved.contextWindow,
+              customMaxOutputTokens: resolved.maxOutputTokens,
               origInputPrice: resolved.inputPrice,
               origCachePrice: resolved.cachePrice,
               origOutputPrice: resolved.outputPrice,
@@ -613,11 +662,16 @@
                 providerId: canonicalP,
                 originalModelId: mIdStr,
                 customName: mIdStr,
+                customAlias: `${canonicalP}/${mIdStr}`,
                 isActive: true,
                 isFree: true,
                 contextWindow: resolved.contextWindow,
                 maxInputTokens: resolved.maxInputTokens,
                 maxOutputTokens: resolved.maxOutputTokens,
+                customContextWindow: resolved.contextWindow,
+                customMaxInputTokens: resolved.maxInputTokens,
+                customCacheContext: resolved.contextWindow,
+                customMaxOutputTokens: resolved.maxOutputTokens,
                 origInputPrice: resolved.inputPrice,
                 origCachePrice: resolved.cachePrice,
                 origOutputPrice: resolved.outputPrice,
@@ -639,8 +693,8 @@
           providerName: 'Combo',
           originalModelId: c.name,
           displayName: c.name,
-          customName: '',
-          customAlias: '',
+          customName: c.name,
+          customAlias: c.name,
           contextWindow: 0,
           inputPrice: 0,
           cachePrice: 0,
@@ -701,14 +755,24 @@
       const nextLimitDrafts: Record<string, DraftLimitPolicy> = {}
       models = dedupedModels.map((m) => {
         const k = `${m.providerId}::${m.originalModelId}`
-        nextOrigCtx[k] =
+        const origCtx =
           Number(m.origContextWindow ?? m.contextWindow) > 0
             ? Number(m.origContextWindow ?? m.contextWindow)
             : 0
-        nextCustomCtx[k] = Number(m.customContextWindow) > 0 ? String(Number(m.customContextWindow)) : ''
-        nextCustomMaxIn[k] = Number(m.customMaxInputTokens) > 0 ? String(Number(m.customMaxInputTokens)) : ''
-        nextCustomCacheCtx[k] = Number(m.customCacheContext) > 0 ? String(Number(m.customCacheContext)) : ''
-        nextCustomMaxOut[k] = Number(m.customMaxOutputTokens) > 0 ? String(Number(m.customMaxOutputTokens)) : ''
+        nextOrigCtx[k] = origCtx
+        const resolvedCustomName = (m.customName || '').trim() || (m.displayName || '').trim() || m.originalModelId
+        const defaultAlias = m.providerId === 'combo' ? m.originalModelId : `${m.providerId}/${m.originalModelId}`
+        const resolvedCustomAlias = (m.customAlias || '').trim() || defaultAlias
+        const resolvedCustomCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : origCtx
+        const resolvedCustomMaxIn = Number(m.customMaxInputTokens) > 0 ? Number(m.customMaxInputTokens) : (Number(m.maxInputTokens) || 0)
+        const origCache = Number(m.maxCacheTokens) > 0 ? Number(m.maxCacheTokens) : origCtx
+        const resolvedCustomCacheCtx = Number(m.customCacheContext) > 0 ? Number(m.customCacheContext) : origCache
+        const resolvedCustomMaxOut = Number(m.customMaxOutputTokens) > 0 ? Number(m.customMaxOutputTokens) : (Number(m.maxOutputTokens) || 0)
+
+        nextCustomCtx[k] = resolvedCustomCtx > 0 ? String(resolvedCustomCtx) : ''
+        nextCustomMaxIn[k] = resolvedCustomMaxIn > 0 ? String(resolvedCustomMaxIn) : ''
+        nextCustomCacheCtx[k] = resolvedCustomCacheCtx > 0 ? String(resolvedCustomCacheCtx) : ''
+        nextCustomMaxOut[k] = resolvedCustomMaxOut > 0 ? String(resolvedCustomMaxOut) : ''
         const matchedLim =
           m.providerId === 'combo'
             ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
@@ -727,10 +791,16 @@
           resetWindow: matchedLim?.resetWindow || 'lifetime',
           onExhaustion: matchedLim?.onExhaustion || 'error',
           fallbackTarget: matchedLim?.fallbackTarget || '',
-          customErrorMessage: matchedLim?.customErrorMessage || ERROR_STATUS_DEFAULTS['429'].message,
+          customErrorMessage: matchedLim?.customErrorMessage?.trim() || '',
         }
         return {
           ...m,
+          customName: resolvedCustomName,
+          customAlias: resolvedCustomAlias,
+          customContextWindow: resolvedCustomCtx,
+          customMaxInputTokens: resolvedCustomMaxIn,
+          customCacheContext: resolvedCustomCacheCtx,
+          customMaxOutputTokens: resolvedCustomMaxOut,
           origInputPrice: Number(m.origInputPrice ?? m.inputPrice ?? 0) || 0,
           origCachePrice: Number(m.origCachePrice ?? m.cachePrice ?? 0) || 0,
           origOutputPrice: Number(m.origOutputPrice ?? m.outputPrice ?? 0) || 0,
@@ -915,7 +985,7 @@
         ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
         targetType: item.providerId === 'combo' ? 'combo' : 'model',
         targetId: item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`,
-        targetName: item.customName || item.displayName || item.originalModelId,
+        targetName: (item.customName || '').trim() || item.displayName || item.originalModelId,
         providerId: item.providerId,
         totalTokenPool: Math.floor((Number(draft?.totalTokenPoolM) || 0) * 1_000_000),
         rpmLimit: Number(draft?.rpmLimit) || 0,
@@ -923,7 +993,7 @@
         resetWindow: draft?.resetWindow || 'lifetime',
         onExhaustion: draft?.onExhaustion || 'error',
         fallbackTarget: draft?.fallbackTarget || '',
-        customErrorMessage: draft?.customErrorMessage || ERROR_STATUS_DEFAULTS['429'].message,
+        customErrorMessage: (draft?.customErrorMessage || '').trim(),
         isActive: item.isActive,
         ...(scope.selectedWebsiteId !== 'all' ? { userId: scope.selectedWebsiteId } : {}),
       }
@@ -948,13 +1018,18 @@
       const effectiveCacheCtx = customCacheCtxVal > 0 ? customCacheCtxVal : Number(item.maxCacheTokens) || 0
       const effectiveMaxOut = customMaxOutVal > 0 ? customMaxOutVal : Number(item.maxOutputTokens) || 0
 
+      const savedCustomName = (item.customName || '').trim() || item.displayName || item.originalModelId
+      const savedCustomAlias =
+        (item.customAlias || '').trim() ||
+        (item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`)
+
       const [, savedLimitRes] = await Promise.all([
         api.postModelCuration({
           action: 'save',
           providerId: item.providerId,
           originalModelId: item.originalModelId,
-          customName: item.customName || '',
-          customAlias: item.customAlias || '',
+          customName: savedCustomName,
+          customAlias: savedCustomAlias,
           contextWindow: effectiveCtx,
           maxInputTokens: effectiveMaxIn,
           maxCacheTokens: effectiveCacheCtx,
@@ -971,6 +1046,8 @@
         api.saveLimit(limitPayload),
         api.updateSettings({ modelOffers: nextOffers }).catch(() => null),
       ])
+      item.customName = savedCustomName
+      item.customAlias = savedCustomAlias
       item.contextWindow = effectiveCtx
       item.maxInputTokens = effectiveMaxIn
       item.maxCacheTokens = effectiveCacheCtx
@@ -1734,7 +1811,7 @@
                       <input
                         type="text"
                         bind:value={limitDraft.customErrorMessage}
-                        placeholder="Custom error..."
+                        placeholder="Original (leave empty) or custom error..."
                         class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-1.5 text-xs font-mono text-[#ece9f2] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
                       />
                     {/if}

@@ -60,24 +60,73 @@
       : []
   )
 
-  type ErrorStatusCode = '429' | '402' | '403' | '503'
+  type ErrorStatusCode =
+    | '400'
+    | '401'
+    | '402'
+    | '403'
+    | '404'
+    | '408'
+    | '422'
+    | '429'
+    | '500'
+    | '502'
+    | '503'
+    | '504'
   const ERROR_STATUS_DEFAULTS: Record<ErrorStatusCode, { label: string; message: string }> = {
-    '429': {
-      label: '429 Too Many Requests',
-      message: '429 Too Many Requests: Model token pool exhausted. Please try again later or refill your quota.',
+    '400': {
+      label: '400 Bad Request',
+      message: '400 Bad Request (CheapRouter): Invalid request payload or unsupported parameters. Please check your request format.',
+    },
+    '401': {
+      label: '401 Unauthorized',
+      message: '401 Unauthorized (CheapRouter): Missing or invalid CheapRouter API key. Please verify your credentials.',
     },
     '402': {
       label: '402 Payment Required',
-      message: '402 Payment Required: Insufficient token balance. Please refill your token pool to continue.',
+      message: '402 Payment Required (CheapRouter): Insufficient CheapRouter token balance. Please refill your quota to continue.',
     },
     '403': {
       label: '403 Forbidden',
-      message: '403 Forbidden: Access denied. Token quota limit has been reached for this model.',
+      message: '403 Forbidden (CheapRouter): Access denied by CheapRouter policy. This model or quota is restricted for your plan.',
+    },
+    '404': {
+      label: '404 Not Found',
+      message: '404 Not Found (CheapRouter): Requested model or endpoint was not found on CheapRouter.',
+    },
+    '408': {
+      label: '408 Request Timeout',
+      message: '408 Request Timeout (CheapRouter): Request timed out while waiting for CheapRouter upstream processing.',
+    },
+    '422': {
+      label: '422 Unprocessable Entity',
+      message: '422 Unprocessable Entity (CheapRouter): Request parameters could not be processed by the selected model.',
+    },
+    '429': {
+      label: '429 Too Many Requests',
+      message: '429 Too Many Requests (CheapRouter): Rate limit or token pool exhausted on CheapRouter. Please retry shortly or upgrade your plan.',
+    },
+    '500': {
+      label: '500 Internal Server Error',
+      message: '500 Internal Server Error (CheapRouter): An unexpected error occurred inside CheapRouter. Please try again.',
+    },
+    '502': {
+      label: '502 Bad Gateway',
+      message: '502 Bad Gateway (CheapRouter): CheapRouter received an invalid response from the upstream provider.',
     },
     '503': {
       label: '503 Service Unavailable',
-      message: '503 Service Unavailable: Model capacity temporarily exhausted. Please retry after quota reset.',
+      message: '503 Service Unavailable (CheapRouter): Upstream model capacity is temporarily unavailable on CheapRouter. Please retry soon.',
     },
+    '504': {
+      label: '504 Gateway Timeout',
+      message: '504 Gateway Timeout (CheapRouter): Upstream provider did not respond in time via CheapRouter.',
+    },
+  }
+
+  function getBrandedErrorMessage(code: ErrorStatusCode): string {
+    const brand = (selectedProject?.name || '').trim() || 'CheapRouter'
+    return ERROR_STATUS_DEFAULTS[code].message.replaceAll('CheapRouter', brand)
   }
 
   const EXHAUSTION_LABELS: Record<'error' | 'fallback', string> = {
@@ -103,7 +152,7 @@
   let globalErrorStatusDropdownEl: HTMLDivElement | undefined = $state()
   let globalOnExhaustion = $state<'error' | 'fallback'>('error')
   let globalErrorStatus = $state<ErrorStatusCode>('429')
-  let globalCustomError = $state(ERROR_STATUS_DEFAULTS['429'].message)
+  let globalCustomError = $state('')
   let globalFallbackTarget = $state('')
   let applyingGlobalExhaustion = $state(false)
   let globalExhaustionStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
@@ -241,12 +290,12 @@
           const savedMsg = first.customErrorMessage?.trim() || ''
           const matchedCode = (['429', '402', '403', '503'] as ErrorStatusCode[]).find((code) => savedMsg.startsWith(code))
           globalErrorStatus = matchedCode || '429'
-          globalCustomError = savedMsg || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
+          globalCustomError = savedMsg
           globalFallbackTarget = first.fallbackTarget || ''
         } else {
           globalOnExhaustion = 'error'
           globalErrorStatus = '429'
-          globalCustomError = ERROR_STATUS_DEFAULTS['429'].message
+          globalCustomError = ''
           globalFallbackTarget = ''
         }
       })
@@ -292,7 +341,7 @@
         resetWindow: matchedLim?.resetWindow || 'lifetime',
         onExhaustion: matchedLim?.onExhaustion || 'error',
         fallbackTarget: matchedLim?.fallbackTarget || '',
-        customErrorMessage: matchedLim?.customErrorMessage || ERROR_STATUS_DEFAULTS['429'].message,
+        customErrorMessage: matchedLim?.customErrorMessage?.trim() || '',
       }
     }
     limitDrafts = nextLimitDrafts
@@ -305,7 +354,7 @@
       return
     }
     applyingGlobalExhaustion = true
-    const customMsg = globalCustomError.trim() || ERROR_STATUS_DEFAULTS[globalErrorStatus].message
+    const customMsg = globalCustomError.trim()
     const fallback = globalFallbackTarget.trim()
     try {
       const results = await Promise.all(
@@ -1348,7 +1397,7 @@
               {#if openGlobalDropdown === 'errorStatus'}
                 <div
                   role="listbox"
-                  class="absolute left-0 top-full z-[90] mt-1.5 min-w-[230px] rounded-xl border border-border bg-surface/95 backdrop-blur-xl p-1 shadow-2xl"
+                  class="absolute left-0 top-full z-[90] mt-1.5 max-h-72 overflow-y-auto min-w-[230px] rounded-xl border border-border bg-surface/95 backdrop-blur-xl p-1 shadow-2xl"
                 >
                   {#each Object.entries(ERROR_STATUS_DEFAULTS) as [code, cfg] (code)}
                     {@const active = globalErrorStatus === code}
@@ -1359,7 +1408,9 @@
                       onclick={() => {
                         const nextCode = code as ErrorStatusCode
                         globalErrorStatus = nextCode
-                        globalCustomError = ERROR_STATUS_DEFAULTS[nextCode].message
+                        if (globalCustomError.trim()) {
+                          globalCustomError = getBrandedErrorMessage(nextCode)
+                        }
                         openGlobalDropdown = null
                       }}
                       class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {active ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
@@ -1377,7 +1428,7 @@
             <input
               type="text"
               bind:value={globalCustomError}
-              placeholder="Custom error / limit message..."
+              placeholder={getBrandedErrorMessage(globalErrorStatus)}
               class="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-1 px-3 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-0 focus:border-zinc-400/30 transition-colors"
             />
           {:else}

@@ -45,11 +45,11 @@
           path: '/v1/chat/completions',
           label: 'Chat Completions (OpenAI)',
           description:
-            'Use this to send a conversation and get an assistant reply. The workhorse endpoint for any OpenAI-compatible SDK. Streams SSE when `stream: true`; `model` accepts provider/model, a combo name, or a bare model id (auto-routed).',
+            'Use this to send a conversation and get an assistant reply. Send only `Authorization: Bearer <key>`, `model`, and `messages`—project, plan, allowed models, RPM, and token limits are resolved automatically from the API key (no `project`/`plan` maps or `X-Plan-Id` header needed). `model` accepts a Pipe Model custom ID/alias, `provider/model`, or combo name.',
           sample: `curl ${base}/v1/chat/completions \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}],"stream":true}'`,
+  -d '{"model":"deepseek-free","messages":[{"role":"user","content":"Hello"}]}'`,
         },
         {
           method: 'POST',
@@ -397,7 +397,7 @@
           path: '/v1/models',
           label: 'List models',
           description:
-            'Use this to populate a model picker. Returns every routable model across connected providers; the machine-readable catalog for the whole surface.',
+            'Use this to populate a model picker. Returns active Pipe Models with their custom `id` (customAlias), `customName`, and `contextWindow`, automatically scoped to the API key\'s assigned plan.',
           sample: `curl ${base}/v1/models -H "Authorization: Bearer ${key}"`,
         },
         {
@@ -440,23 +440,23 @@
   const notes = [
     {
       icon: 'key',
-      title: 'Auth',
-      text: 'Client keys are minted on the API Keys page (or auto-created per website on Users). Send them as `Authorization: Bearer <key>`. The dashboard session cookie never works against /v1.',
+      title: 'Auth & API-Key Resolution',
+      text: 'Send `Authorization: Bearer <key>`. Project, plan, allowed models, RPM limits (`429 rate_limit_error`), and token budgets are resolved automatically from the API key—never pass `project` or `plan` maps in the payload.',
     },
     {
       icon: 'route',
-      title: 'Model routing',
-      text: '`model` accepts `provider/model` (direct lane), a combo name (fallback/round-robin/fusion), or a bare model id (auto-routed). Prefixes: ag/antigravity, oc/opencode, ds-web, pw …',
+      title: 'Pipe Models & Routing',
+      text: '`model` accepts any Pipe Model custom ID/alias (e.g. `deepseek-free`, `glm-flash`), `provider/model`, or a combo name (e.g. `smart-coding-combo`). Updates in Pipe Models sync automatically across Plans and Playground.',
     },
     {
       icon: 'bolt',
-      title: 'Streaming',
-      text: 'All chat endpoints stream SSE with `stream: true`. Non-streaming clients get the fully-collected response in one JSON body.',
+      title: 'Upstream Debug Headers',
+      text: 'Gateway responses include `X-FinalRouter-Provider`, `X-FinalRouter-Plan`, `X-FinalRouter-Upstream-Url`, `X-FinalRouter-Upstream-Model`, `X-FinalRouter-Upstream-Headers`, `X-FinalRouter-Upstream-Payload`, and `X-FinalRouter-Upstream-Config`.',
     },
     {
       icon: 'shield',
-      title: 'Scoped keys',
-      text: 'A website key only reaches the models, RPM and budget its tenant allows. Ideal for reselling one gateway to many sites with isolated limits.',
+      title: 'Status Codes & Branded Errors',
+      text: 'Plans & limits support custom error messages for `400`, `401`, `402`, `403`, `404`, `408`, `422`, `429`, `500`, `502`, `503`, and `504` using your project title as the brand. Leave a status message empty to pass through the original error.',
     },
   ]
 
