@@ -713,6 +713,8 @@
         headers: {
           ...reqHeaders,
           'X-Gateway-Debug': '1',
+          ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+          ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
         },
         body: JSON.stringify(reqBody),
       })

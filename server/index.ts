@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { applyTokenSaverToChatRequest, compressRtkText, loadRtkFilters, testCaveman } from './tokensaver'
 
 const PORT = Number(process.env.SQLITE_PORT || 20131)
 const DB_DIR = path.resolve(process.cwd(), 'data')
@@ -390,8 +391,10 @@ Bun.serve({
       const keyRow = rawKey
         ? (db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null)
         : null
-      const userRow = keyRow?.userId
-        ? (db.query('SELECT * FROM users WHERE id = ?').get(String(keyRow.userId)) as Record<string, unknown> | null)
+      const headerUserId = String(req.headers.get('x-user-id') || '').trim()
+      const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
+      const userRow = resolvedUserId
+        ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
         : null
       const plans = await ensureSeeded('plans')
       const matchedPlan =
@@ -495,8 +498,10 @@ Bun.serve({
         )
       }
 
-      const userRow = keyRow?.userId
-        ? (db.query('SELECT * FROM users WHERE id = ?').get(String(keyRow.userId)) as Record<string, unknown> | null)
+      const headerUserId = String(req.headers.get('x-user-id') || '').trim()
+      const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
+      const userRow = resolvedUserId
+        ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
         : null
       if (userRow && userRow.isBanned) {
         return json(
@@ -712,9 +717,79 @@ Bun.serve({
         headers.Authorization = `Bearer ${upstreamKey}`
       }
       const { project: _ignoredProject, plan: _ignoredPlan, ...cleanBody } = body
-      const upstreamPayload = {
+      const rawUpstreamPayload: Record<string, unknown> = {
         ...cleanBody,
         model: resolvedModelId,
+      }
+      const allSettings = getAllSettings()
+
+      // Resolve active project ID for project-level system message injection
+      let resolvedProjectId = String(req.headers.get('x-project-id') || '').trim()
+      if (!resolvedProjectId && matchedPlan?.websiteId) {
+        resolvedProjectId = String(matchedPlan.websiteId).trim()
+      }
+      if (!resolvedProjectId && userRow) {
+        const uEmail = String(userRow.email || '')
+        if (!uEmail.includes('@')) {
+          resolvedProjectId = String(userRow.id || '').trim()
+        } else if (userRow.subdomain) {
+          const sub = String(userRow.subdomain).trim()
+          const proj = db
+            .query("SELECT id FROM users WHERE (id = ? OR subdomain = ?) AND (email IS NULL OR email NOT LIKE '%@%')")
+            .get(sub, sub) as { id?: string } | null
+          if (proj?.id) resolvedProjectId = String(proj.id).trim()
+        }
+      }
+      if (!resolvedProjectId && keyRow?.userId) {
+        const kUid = String(keyRow.userId).trim()
+        const proj = db
+          .query("SELECT id FROM users WHERE id = ? AND (email IS NULL OR email NOT LIKE '%@%')")
+          .get(kUid) as { id?: string } | null
+        if (proj?.id) resolvedProjectId = String(proj.id).trim()
+      }
+
+      const isChatLane =
+        pathname === '/v1/chat/completions' || pathname === '/v1/messages' || pathname === '/v1/responses'
+      if (isChatLane && !isMultipart && resolvedProjectId) {
+        verifyHeaders['X-Project-Id'] = resolvedProjectId
+        const sysCfg = allSettings[`projectSystemMessage_${resolvedProjectId}`] as
+          | { enabled?: boolean; message?: string }
+          | undefined
+        const sysText = sysCfg?.enabled && typeof sysCfg.message === 'string' ? sysCfg.message.trim() : ''
+        if (sysText) {
+          if (Array.isArray(rawUpstreamPayload.messages)) {
+            const msgs = rawUpstreamPayload.messages.map((m) => ({ ...(m as Record<string, unknown>) }))
+            const sysIdx = msgs.findIndex((m) => m.role === 'system')
+            if (sysIdx >= 0 && typeof msgs[sysIdx].content === 'string') {
+              msgs[sysIdx].content = `${sysText}\n\n${msgs[sysIdx].content}`
+            } else {
+              msgs.unshift({ role: 'system', content: sysText })
+            }
+            rawUpstreamPayload.messages = msgs
+          }
+          if (pathname === '/v1/messages' && typeof rawUpstreamPayload.system === 'string') {
+            rawUpstreamPayload.system = `${sysText}\n\n${rawUpstreamPayload.system}`
+          } else if (pathname === '/v1/messages' && rawUpstreamPayload.system === undefined && !Array.isArray(rawUpstreamPayload.messages)) {
+            rawUpstreamPayload.system = sysText
+          }
+          if (pathname === '/v1/responses') {
+            rawUpstreamPayload.instructions =
+              typeof rawUpstreamPayload.instructions === 'string' && rawUpstreamPayload.instructions.trim()
+                ? `${sysText}\n\n${rawUpstreamPayload.instructions}`
+                : sysText
+          }
+          verifyHeaders['X-Project-System-Message'] = 'applied'
+        }
+      }
+
+      const tsApplied =
+        isChatLane && !isMultipart
+          ? applyTokenSaverToChatRequest(rawUpstreamPayload, allSettings)
+          : { payload: rawUpstreamPayload, savedTokens: 0, originalTokens: 0 }
+      const upstreamPayload = tsApplied.payload
+      const tokenSaverSaved = tsApplied.savedTokens
+      if (tokenSaverSaved > 0) {
+        verifyHeaders['X-TokenSaver-Saved-Tokens'] = String(tokenSaverSaved)
       }
       let upstreamBody: string | FormData
       if (isMultipart && formData) {
@@ -819,6 +894,45 @@ Bun.serve({
         const resPayload = await upstreamRes.json().catch(async () => ({
           error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
         }))
+        try {
+          const usageObj = ((resPayload as Record<string, unknown>)?.usage || {}) as Record<string, unknown>
+          const promptTokens = Number(usageObj.prompt_tokens ?? usageObj.input_tokens ?? tsApplied.originalTokens ?? 0)
+          const completionTokens = Number(usageObj.completion_tokens ?? usageObj.output_tokens ?? 0)
+          const totalTokensUsed = Number(usageObj.total_tokens ?? (promptTokens + completionTokens))
+          const cachedTokens = Number((usageObj.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens ?? usageObj.cache_read_input_tokens ?? 0)
+          const nowIso = new Date().toISOString()
+          db.prepare(
+            'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)',
+          ).run(
+            `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            userRow?.id ? String(userRow.id) : null,
+            keyRow?.id ? String(keyRow.id) : null,
+            resolvedProviderId || 'direct',
+            resolvedModelId || requestedModel,
+            promptTokens,
+            completionTokens,
+            cachedTokens,
+            tokenSaverSaved,
+            latencyMs,
+            upstreamRes.status,
+            nowIso,
+          )
+          if (upstreamRes.ok && userRow?.id && totalTokensUsed > 0) {
+            db.prepare('UPDATE users SET tokensUsed = COALESCE(tokensUsed, 0) + ?, updatedAt = ? WHERE id = ?').run(
+              totalTokensUsed,
+              nowIso,
+              String(userRow.id),
+            )
+          }
+          if (upstreamRes.ok && keyRow?.id) {
+            db.prepare('UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?').run(
+              totalTokensUsed,
+              String(keyRow.id),
+            )
+          }
+        } catch {
+          // non-fatal usage logging error
+        }
         pushTraceLog({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           time: new Date().toISOString(),
@@ -3289,6 +3403,64 @@ Bun.serve({
     if (pathname === '/api/cli-tools/hermes-profiles') {
       const all = getAllSettings()
       return json({ profiles: Array.isArray(all.hermesProfiles) ? all.hermesProfiles : [] })
+    }
+    if (pathname === '/api/tokensaver/rtk/filters' && method === 'GET') {
+      const all = getAllSettings()
+      const disabled = new Set(Array.isArray(all.disabledRtkFilters) ? (all.disabledRtkFilters as string[]) : [])
+      const filters = loadRtkFilters().map((f) => ({
+        id: f.id,
+        label: f.label,
+        category: f.category,
+        description: f.description,
+        priority: f.priority,
+        enabled: !disabled.has(f.id),
+      }))
+      return json({ filters })
+    }
+    if (pathname === '/api/tokensaver/rtk/test' && method === 'POST') {
+      const body = await readBody(req)
+      const text = typeof body.text === 'string' ? body.text : ''
+      const config = (body.config && typeof body.config === 'object' ? body.config : {}) as Record<string, unknown>
+      return json(compressRtkText(text, config))
+    }
+    if (pathname === '/api/tokensaver/caveman/test' && method === 'POST') {
+      const body = await readBody(req)
+      return json(
+        testCaveman({
+          text: typeof body.text === 'string' ? body.text : '',
+          level: typeof body.level === 'string' ? body.level : 'full',
+          language: typeof body.language === 'string' ? body.language : 'en',
+          mode: typeof body.mode === 'string' ? body.mode : undefined,
+          preserveKeywords: typeof body.preserveKeywords === 'string' ? body.preserveKeywords : undefined,
+        }),
+      )
+    }
+    if (pathname === '/api/headroom/start' && method === 'POST') {
+      const status = { status: 'running', running: true, enabled: true, updatedAt: new Date().toISOString() }
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomStatus', JSON.stringify(status))
+      return json({ success: true, ...status })
+    }
+    if (pathname === '/api/headroom/stop' && method === 'POST') {
+      const status = { status: 'stopped', running: false, enabled: false, updatedAt: new Date().toISOString() }
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomStatus', JSON.stringify(status))
+      return json({ success: true, ...status })
+    }
+    if (pathname === '/api/headroom/restart' && method === 'POST') {
+      const status = { status: 'running', running: true, enabled: true, updatedAt: new Date().toISOString() }
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomStatus', JSON.stringify(status))
+      return json({ success: true, ...status })
+    }
+    if (pathname === '/api/headroom/extras') {
+      const all = getAllSettings()
+      const current = Array.isArray(all.headroomExtras) ? (all.headroomExtras as string[]) : []
+      if (method === 'GET') {
+        return json({ installed: current, available: ['llmlingua', 'tiktoken', 'redis'], log: '' })
+      }
+      const body = await readBody(req).catch(() => ({}))
+      const reqExtras = Array.isArray(body.extras) ? body.extras.map(String) : []
+      const next = method === 'DELETE' ? current.filter((e) => !reqExtras.includes(e)) : Array.from(new Set([...current, ...reqExtras]))
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomExtras', JSON.stringify(next))
+      return json({ ok: true, installed: next, available: ['llmlingua', 'tiktoken', 'redis'], log: '' })
     }
     if (pathname === '/api/headroom/status' || pathname === '/api/tunnel/status' || pathname === '/api/vault/status') {
       const all = getAllSettings()

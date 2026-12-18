@@ -189,11 +189,6 @@
       description: 'Configure web search and scrape tools',
       icon: 'travel_explore',
     },
-    'proxy-pools': {
-      title: 'Proxy Pools',
-      description: 'Manage your proxy pool configurations',
-      icon: 'lan',
-    },
     'proxy-ip': {
       title: 'Proxy IP',
       description: 'Route providers through Proxy or Cloudflare WARP',

@@ -320,7 +320,7 @@
         {/if}
 
         {#if groupOpen || group.label?.toLowerCase() === 'cheapproxy'}
-          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'proxy-pools' && e.id !== 'console-log' && e.id !== 'logs' && e.id !== 'endpoint')) as entry (entry.id)}
+          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'console-log' && e.id !== 'logs' && e.id !== 'endpoint')) as entry (entry.id)}
             {#if entry.id === 'cli-tools' && !iconRail}
               <div class="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/60">
                 Outgoing Data
@@ -464,29 +464,6 @@
         {/if}
 
         {#if settingsGroupOpen || iconRail}
-
-        <!-- Proxy Pools tab -->
-        <a
-          href={TAB_ROUTES['proxy-pools']}
-          onclick={(e) => handleNav('proxy-pools', e)}
-          title={iconRail ? 'Proxy Pools' : undefined}
-          class="w-full flex items-center {iconRail
-            ? 'justify-center'
-            : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'proxy-pools'
-            ? 'bg-primary/10 text-primary font-medium'
-            : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
-        >
-          <span
-            class="material-symbols-outlined text-[18px] {activeTab === 'proxy-pools'
-              ? 'fill-1'
-              : 'group-hover:text-primary transition-colors'}"
-          >
-            lan
-          </span>
-          {#if !iconRail}
-            <span class="text-[13px] flex-1">Proxy Pools</span>
-          {/if}
-        </a>
 
         <!-- Proxy IP tab -->
         <a

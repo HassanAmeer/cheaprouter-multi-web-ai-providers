@@ -142,7 +142,6 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'bottom',
     label: 'Settings',
     entries: [
-      { kind: 'link', id: 'proxy-pools', label: 'Proxy Pools', icon: 'lan' },
       { kind: 'link', id: 'database', label: 'Database', icon: 'database' },
       // Settings is the one entry that must never disappear — it is the final
       // row, out of the way of the delete/arrange gestures above it.

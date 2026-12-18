@@ -29,7 +29,6 @@
   import LoginView from './components/LoginView.svelte'
   import MediaKindView from './components/media/MediaKindView.svelte'
   import MediaProviderDetail from './components/media/MediaProviderDetail.svelte'
-  import ProxyPoolsView from './components/ProxyPoolsView.svelte'
   import ProxyIpView from './components/ProxyIpView.svelte'
   import DatabaseView from './components/DatabaseView.svelte'
   import ProfileSettingsView from './components/ProfileSettingsView.svelte'
@@ -303,7 +302,6 @@
       'endpoint',
       'connections',
       'combos',
-      'proxy-pools',
       'proxy-ip',
     'database',
       'media-embedding',
@@ -347,7 +345,6 @@
   const GLOBAL_TABS = new Set<ActiveTab>([
     'flow',
     'connections',
-    'proxy-pools',
     'proxy-ip',
     'database',
     'media-providers',
@@ -476,7 +473,6 @@
     'media-stt': { title: 'Speech to Text', description: 'Audio transcription and speech recognition models' },
     'media-systemone': { title: 'System One', description: 'Structured state evaluation models' },
     'media-web': { title: 'Web Fetch & Search', description: 'Configure web search and scrape tools' },
-    'proxy-pools': { title: 'Proxy Pools', description: 'Manage your proxy pool configurations' },
     'proxy-ip': { title: 'Proxy IP', description: 'Route providers through Proxy or Cloudflare WARP' },
     database: { title: 'Database', description: 'SQLite + WAL backup, import, seed, and format' },
     'console-log': { title: 'Console Log', description: 'Live server console output' },
@@ -621,9 +617,9 @@
            register, a 390px viewport gets half of it, and the bottom inset
            keeps the iOS home indicator off the last control. -->
       <main
-        class="flex-1 overflow-y-auto {activeTab === 'users' ? 'no-scrollbar' : 'custom-scrollbar'} pb-safe {activeTab === 'connections' && selectedProviderId ? 'px-6 py-6 sm:px-10 sm:py-8' : activeTab === 'combos' ? 'px-3 py-4 sm:px-5 sm:py-6 lg:px-6' : activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' ? 'px-4 py-4 sm:px-6 sm:py-6 lg:py-8' : 'px-4 py-4 sm:p-6 lg:p-8'}"
+        class="flex-1 overflow-y-auto {activeTab === 'users' ? 'no-scrollbar' : 'custom-scrollbar'} pb-safe {activeTab === 'connections' && selectedProviderId ? 'px-6 py-6 sm:px-10 sm:py-8' : activeTab === 'combos' ? 'px-3 py-4 sm:px-5 sm:py-6 lg:px-6' : activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' ? 'px-4 py-4 sm:px-6 sm:py-6 lg:py-8' : 'px-4 py-4 sm:p-6 lg:p-8'}"
       >
-        <div class={activeTab === 'combos' || activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : activeTab === 'projects' ? 'max-w-[92rem] mx-auto' : 'max-w-7xl mx-auto'}>
+        <div class={activeTab === 'combos' || activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : activeTab === 'projects' ? 'max-w-[92rem] mx-auto' : 'max-w-7xl mx-auto'}>
           {#if isLoading}
             <div class="space-y-6 py-2" role="status" aria-label="Loading dashboard">
               <div class="flex flex-wrap items-center justify-between gap-4">
@@ -867,8 +863,6 @@
                   onSelectProvider={(kind, id) => navigateMediaProvider(kind, id)}
                 />
               {/if}
-            {:else if activeTab === 'proxy-pools'}
-              <ProxyPoolsView />
             {:else if activeTab === 'proxy-ip'}
               <ProxyIpView {connections} />
             {:else if activeTab === 'database'}

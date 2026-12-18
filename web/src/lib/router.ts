@@ -20,7 +20,6 @@ export type ActiveTab =
   | 'media-video'
   | 'media-systemone'
   | 'media-web'
-  | 'proxy-pools'
   | 'proxy-ip'
   | 'database'
   | 'console-log'
@@ -58,7 +57,6 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   'media-video': '/dashboard/media-providers/video',
   'media-systemone': '/dashboard/media-providers/systemone',
   'media-web': '/dashboard/media-providers/web',
-  'proxy-pools': '/dashboard/proxy-pools',
   'proxy-ip': '/dashboard/proxy-ip',
   database: '/dashboard/database',
   'console-log': '/dashboard/console-log',
@@ -177,8 +175,6 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/media': 'media-web',
 
   // proxy pools
-  '/dashboard/proxy-pools': 'proxy-pools',
-  '/proxy-pools': 'proxy-pools',
   '/dashboard/proxy-ip': 'proxy-ip',
   '/proxy-ip': 'proxy-ip',
   '/dashboard/settings': 'global-settings',
@@ -274,7 +270,6 @@ export function pathToTab(pathname: string): ActiveTab {
   if (normalized.includes('media')) return 'media-web'
   if (normalized.includes('token-saver')) return 'token-saver'
   if (normalized.includes('cli-tools')) return 'cli-tools'
-  if (normalized.includes('proxy-pools')) return 'proxy-pools'
   if (normalized.includes('proxy-ip')) return 'proxy-ip'
   if (normalized.includes('database')) return 'database'
   if (normalized.includes('console-log') || normalized.includes('terminal')) {
