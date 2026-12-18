@@ -50,7 +50,7 @@
     'text' | 'code' | 'vision' | 'image' | 'audio' | 'video' | 'tts' | 'stt' | 'reasoning' | 'search' | 'embedded' | 'jailbreak'
   >('text')
   let selectedCapabilities = $state<string[]>(['text'])
-  let openMenu = $state<'user' | 'plan' | 'model' | null>(null)
+  let openMenu = $state<'user' | 'model' | null>(null)
 
   let allUsers = $state<ResellerUser[]>([])
   let allApiKeys = $state<APIKey[]>([])
@@ -142,9 +142,6 @@
           selectedUserId = matchedUser.id
           selectedPlanId = resolveUserPlanId(matchedUser)
         }
-      }
-      if (!selectedUserId && !selectedPlanId && scopedPlans.length > 0) {
-        selectedPlanId = scopedPlans[0].id
       }
       if (!model && visibleModelOptions.length > 0) {
         selectModelOption(visibleModelOptions[0])
@@ -346,14 +343,6 @@
         keyLookupTimer = null
       }
     }, 1000)
-  }
-
-  function selectPlan(planId: string) {
-    selectedPlanId = planId
-    openMenu = null
-    if (visibleModelOptions.length > 0 && !visibleModelOptions.some((m) => m.id === model)) {
-      selectModelOption(visibleModelOptions[0])
-    }
   }
 
   function selectModelOption(opt: PlaygroundModelOption) {
@@ -934,43 +923,21 @@
       </div>
     </label>
 
-    <!-- Plan Selector (Real Plans) -->
-    <div class="relative space-y-1.5">
-      <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Plan (Models Filter)</span>
-      <button
-        type="button"
-        onclick={() => (openMenu = openMenu === 'plan' ? null : 'plan')}
-        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
-      >
+    <!-- User's Assigned Plan (Auto-selected, read-only) -->
+    <div class="space-y-1.5">
+      <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Assigned Plan</span>
+      <div class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border-subtle bg-surface-2/60 px-3 py-2 text-xs text-text-main">
         <span class="truncate font-medium">
-          {selectedPlan ? `${selectedPlan.name} (${selectedPlan.modelRules?.length ?? selectedPlan.allowedModels?.length ?? 0} models)` : 'All Active Models'}
+          {selectedPlan
+            ? `${selectedPlan.name} (${selectedPlan.modelRules?.length ?? selectedPlan.allowedModels?.length ?? 0} models)`
+            : selectedUser
+              ? `${selectedUser.planTier || 'No plan assigned'}`
+              : 'Auto-selected with user'}
         </span>
-        <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'plan' ? 'rotate-180' : ''}">expand_more</span>
-      </button>
-      {#if openMenu === 'plan'}
-        <div class="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-[10px] border border-border bg-surface-2 p-1 shadow-[var(--shadow-elev)] space-y-0.5">
-          <button
-            type="button"
-            onclick={() => selectPlan('')}
-            class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-xs cursor-pointer {selectedPlanId === '' ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
-          >
-            <span>All Active Models</span>
-            {#if selectedPlanId === ''}<span class="material-symbols-outlined text-[15px]">check</span>{/if}
-          </button>
-          {#each scopedPlans as p (p.id)}
-            <button
-              type="button"
-              onclick={() => selectPlan(p.id)}
-              class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-xs cursor-pointer {selectedPlanId === p.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
-            >
-              <span class="truncate">{p.name}</span>
-              <span class="text-[10px] text-text-subtle font-code shrink-0">
-                {p.modelRules?.length ?? p.allowedModels?.length ?? 0} models
-              </span>
-            </button>
-          {/each}
-        </div>
-      {/if}
+        {#if selectedPlan}
+          <span class="rounded-full bg-brand-500/15 px-2 py-0.5 text-[10px] font-semibold text-brand-400 shrink-0">Auto</span>
+        {/if}
+      </div>
     </div>
 
     <!-- AI Model Selector -->
