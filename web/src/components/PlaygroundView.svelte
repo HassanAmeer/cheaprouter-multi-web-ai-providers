@@ -191,6 +191,9 @@
           selectedPlanId = resolveUserPlanId(matchedUser)
         }
       }
+      if (selectedUserId && !filteredNewestUsers.some((u) => u.id === selectedUserId)) {
+        selectedUserId = ''
+      }
       if (!model && visibleModelOptions.length > 0) {
         selectModelOption(visibleModelOptions[0])
       }
@@ -202,6 +205,17 @@
   let filteredNewestUsers = $derived.by(() => {
     // Exclude top-level project rows (e.g. usr-1 / usr-2 whose email is a domain without '@')
     let list = allUsers.filter((u) => Boolean(u.email && u.email.includes('@')) || u.id.startsWith('usr_'))
+    if (scope.selectedWebsiteId !== 'all') {
+      const projSub = scope.activeWebsite?.subdomain || ''
+      list = list.filter((u) => {
+        const uWebsiteId = (u as unknown as { websiteId?: string | null }).websiteId
+        return (
+          u.subdomain === scope.selectedWebsiteId ||
+          (projSub && u.subdomain === projSub) ||
+          uWebsiteId === scope.selectedWebsiteId
+        )
+      })
+    }
     const q = userSearch.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
