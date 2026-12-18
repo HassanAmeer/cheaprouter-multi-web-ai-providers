@@ -1,5 +1,3 @@
-import { getMockResponse } from './mockData'
-
 export interface DatabaseStats {
   databaseSizeBytes: number
   reclaimableBytes: number
@@ -1518,7 +1516,6 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const method = (options.method || 'GET').toUpperCase()
   const headers: Record<string, string> = { ...getAuthHeaders() }
   // A FormData body must carry its own boundary. Forcing application/json here
   // makes the server fail to parse the upload, so the header is dropped for
@@ -1526,30 +1523,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (options.body instanceof FormData) delete headers['Content-Type']
   Object.assign(headers, (options.headers as Record<string, string>) || {})
 
-  let res: Response
-  try {
-    res = await fetch(path, { ...options, headers })
-  } catch (err) {
-    if (!(err instanceof DOMException && err.name === 'AbortError')) {
-      const mock = getMockResponse(path, method, options.body)
-      if (mock !== undefined) return mock as T
-    }
-    throw err
-  }
+  const res = await fetch(path, { ...options, headers })
 
   if (res.status === 401) {
     handleUnauthorized(path)
   }
-  const contentType = res.headers.get('content-type') || ''
-  if (
-    res.status >= 500 ||
-    res.status === 404 ||
-    (res.ok && !contentType.includes('application/json'))
-  ) {
-    const mock = getMockResponse(path, method, options.body)
-    if (mock !== undefined) return mock as T
-  }
   if (!res.ok) throw new ApiError(await responseErrorMessage(res), res.status)
+  const contentType = res.headers.get('content-type') || ''
+  if (!contentType.includes('application/json')) {
+    throw new ApiError(
+      `Expected JSON response from ${path} (received ${contentType || 'unknown content-type'})`,
+      res.status,
+    )
+  }
   return res.json()
 }
 

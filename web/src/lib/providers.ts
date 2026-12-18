@@ -1,5 +1,3 @@
-import { getMockResponse } from '../api/mockData'
-
 // The provider catalog is served by GET /api/providers/catalog, which reads the
 // Go registry in internal/providers. The dashboard used to ship a second copy
 // of this data as a TypeScript literal, so a provider added to one and not the
@@ -116,19 +114,12 @@ export async function loadProviderCatalog(): Promise<void> {
   if (loaded) return
   if (inflight) return inflight
   inflight = (async () => {
-    let data: ProviderCatalog | undefined
-    try {
-      const res = await fetch('/api/providers/catalog')
-      const contentType = res.headers.get('content-type') || ''
-      if (res.ok && contentType.includes('application/json')) {
-        data = (await res.json()) as ProviderCatalog
-      }
-    } catch {
-      // Fall back to demo catalog below.
+    const res = await fetch('/api/providers/catalog')
+    const contentType = res.headers.get('content-type') || ''
+    if (!res.ok || !contentType.includes('application/json')) {
+      throw new Error(`provider catalog: unavailable (HTTP ${res.status})`)
     }
-    if (!data) {
-      data = getMockResponse('/api/providers/catalog', 'GET') as ProviderCatalog | undefined
-    }
+    const data = (await res.json()) as ProviderCatalog
     if (!data) throw new Error('provider catalog: unavailable')
     const seenAlias = new Set<string>()
     PROVIDER_CATALOG.length = 0

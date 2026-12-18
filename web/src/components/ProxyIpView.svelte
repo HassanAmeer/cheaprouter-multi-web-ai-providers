@@ -104,7 +104,7 @@
     for (const c of connections) {
       const id = String(c.provider || '').trim()
       if (!id) continue
-      const keyless = c.authType === 'none' || !c.apiKey || String(c.apiKey).startsWith('sk-demo')
+      const keyless = c.authType === 'none' || !c.apiKey
       const existing = map.get(id)
       if (!existing) {
         map.set(id, {

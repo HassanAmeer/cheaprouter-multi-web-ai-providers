@@ -105,32 +105,7 @@
       newKeyName = 'Code Work'
       newKeyExpiry = ''
       const allKeys = await api.getApiKeys()
-      const filtered = (allKeys || []).filter((k) => k.userId === user!.id)
-      if (created?.id && !filtered.some((k) => k.id === created.id)) {
-        const randPart = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
-        const keyStr = created.key && !created.key.startsWith('demo') ? created.key : `cr-${randPart}`
-        const uniqueId = userApiKeys.some((k) => k.id === created.id) || created.id.startsWith('demo') ? `cr-${randPart}` : created.id
-        userApiKeys = [
-          {
-            id: uniqueId,
-            key: keyStr,
-            keyDisplay: `cr-••••••••••••${keyStr.slice(-4)}`,
-            name: label,
-            userId: user.id,
-            isActive: 1,
-            rateLimitRpm: 60,
-            rateLimitTpm: 100000,
-            rateLimitConcurrency: 8,
-            tokenQuota: 0,
-            usedTokens: 0,
-            usedCount: 0,
-            createdAt: new Date().toISOString(),
-          },
-          ...userApiKeys,
-        ]
-      } else {
-        userApiKeys = filtered
-      }
+      userApiKeys = (allKeys || []).filter((k) => k.userId === user!.id)
       notifications.success('API key created')
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
