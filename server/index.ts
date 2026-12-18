@@ -444,11 +444,41 @@ Bun.serve({
       )
     }
 
-    if (pathname === '/v1/chat/completions' && method === 'POST') {
+    const V1_PROXY_SUBPATHS: Record<string, string> = {
+      '/v1/chat/completions': '/chat/completions',
+      '/v1/messages': '/messages',
+      '/v1/responses': '/responses',
+      '/v1/embeddings': '/embeddings',
+      '/v1/images/generations': '/images/generations',
+      '/v1/audio/speech': '/audio/speech',
+      '/v1/audio/transcriptions': '/audio/transcriptions',
+      '/v1/videos/generations': '/videos/generations',
+      '/v1/systemone': '/systemone',
+      '/v1/search': '/search',
+      '/v1/web/fetch': '/web/fetch',
+    }
+
+    if (method === 'POST' && V1_PROXY_SUBPATHS[pathname]) {
+      const upstreamSubpath = V1_PROXY_SUBPATHS[pathname]
       const started = Date.now()
       const auth = req.headers.get('authorization') || ''
       const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
-      const body = await readBody(req)
+      const reqContentType = (req.headers.get('content-type') || '').toLowerCase()
+      const isMultipart = reqContentType.includes('multipart/form-data')
+
+      let body: Record<string, unknown> = {}
+      let formData: FormData | null = null
+      if (isMultipart) {
+        formData = await req.formData().catch(() => null)
+        if (!formData) {
+          return json({ error: { message: 'Invalid multipart/form-data body', type: 'invalid_request_error' } }, 400)
+        }
+        for (const [k, v] of formData.entries()) {
+          if (typeof v === 'string') body[k] = v
+        }
+      } else {
+        body = await readBody(req)
+      }
       const requestedModel = String(body.model || '').trim()
       if (!requestedModel) {
         return json({ error: { message: 'model is required', type: 'invalid_request_error' } }, 400)
@@ -669,11 +699,13 @@ Bun.serve({
       }
 
       const cleanBase = baseUrl.replace(/\/+$/, '')
-      const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`
+      const endpoint = cleanBase.endsWith(upstreamSubpath) ? cleanBase : `${cleanBase}${upstreamSubpath}`
       verifyHeaders['X-Upstream-Url'] = endpoint
       const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
         ...((node?.customHeaders as Record<string, string>) || {}),
+      }
+      if (!isMultipart) {
+        headers['Content-Type'] = 'application/json'
       }
       const isKeyless = !upstreamKey
       if (!isKeyless) {
@@ -683,6 +715,16 @@ Bun.serve({
       const upstreamPayload = {
         ...cleanBody,
         model: resolvedModelId,
+      }
+      let upstreamBody: string | FormData
+      if (isMultipart && formData) {
+        const forwardedForm = new FormData()
+        for (const [k, v] of formData.entries()) {
+          forwardedForm.append(k, k === 'model' ? resolvedModelId : v)
+        }
+        upstreamBody = forwardedForm
+      } else {
+        upstreamBody = JSON.stringify(upstreamPayload)
       }
       const proxyInfo = resolveProviderProxyUrls(resolvedProviderId, isKeyless)
       const maskedUpstreamToken = isKeyless
@@ -719,15 +761,18 @@ Bun.serve({
           {
             method: 'POST',
             headers,
-            body: JSON.stringify(upstreamPayload),
-            signal: AbortSignal.timeout(30000),
+            body: upstreamBody,
+            signal: AbortSignal.timeout(60000),
           },
           isKeyless,
         )
         const latencyMs = Date.now() - started
-        const resPayload = await upstreamRes.json().catch(async () => ({
-          error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
-        }))
+        const respContentType = (upstreamRes.headers.get('content-type') || '').toLowerCase()
+        const isBinaryAudio =
+          upstreamRes.ok &&
+          pathname === '/v1/audio/speech' &&
+          !respContentType.includes('application/json')
+
         publicHeaders['X-Latency-Ms'] = String(latencyMs)
         publicHeaders['X-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
         verifyHeaders['X-Latency-Ms'] = String(latencyMs)
@@ -742,6 +787,38 @@ Bun.serve({
           provider: resolvedProviderId || 'direct',
           model: resolvedModelId || requestedModel,
         })
+        if (isBinaryAudio) {
+          const audioBuf = await upstreamRes.arrayBuffer()
+          pushTraceLog({
+            id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            time: new Date().toISOString(),
+            method,
+            path: pathname,
+            status: upstreamRes.status,
+            ok: true,
+            latencyMs,
+            userId: verifyHeaders['X-User-Id'],
+            userName: verifyHeaders['X-User-Name'],
+            plan: verifyHeaders['X-Plan'],
+            keyId: verifyHeaders['X-Key-Id'],
+            provider: verifyHeaders['X-Provider'],
+            model: verifyHeaders['X-Model'],
+            requestHeaders: maskHeaders(req.headers),
+            requestBody: body,
+            responseHeaders: verifyHeaders,
+            responseBody: { binaryAudioBytes: audioBuf.byteLength, contentType: respContentType || 'audio/mpeg' },
+          })
+          return new Response(audioBuf, {
+            status: upstreamRes.status,
+            headers: {
+              'Content-Type': respContentType || 'audio/mpeg',
+              ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
+            },
+          })
+        }
+        const resPayload = await upstreamRes.json().catch(async () => ({
+          error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
+        }))
         pushTraceLog({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           time: new Date().toISOString(),

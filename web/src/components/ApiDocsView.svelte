@@ -3,17 +3,40 @@
   // "API Reference" page. Every path below is a real route registered by
   // internal/handlers/router.go, grouped by what a client uses it for so a
   // website integrating with the gateway can see the whole a-to-z surface.
+  import { onMount } from 'svelte'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
 
   const scope = getWebsiteScope()
-  const base = $derived.by(() => {
-    const siteName = scope.activeWebsite?.name?.trim()
-    if (siteName && siteName.includes('.')) {
-      return siteName.startsWith('http://') || siteName.startsWith('https://')
-        ? siteName.replace(/\/+$/, '')
-        : `https://${siteName.replace(/\/+$/, '')}`
+
+  onMount(() => {
+    if (scope.websites.length === 0) {
+      void scope.loadWebsites()
     }
-    return typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'
+  })
+
+  function resolveProjectBase(site: typeof scope.activeWebsite): string | null {
+    if (!site) return null
+    const candidates = [
+      site.subdomain?.trim(),
+      site.email && !site.email.includes('@') ? site.email.trim() : '',
+      site.name?.trim(),
+    ]
+    for (const raw of candidates) {
+      if (!raw || (!raw.includes('.') && !raw.startsWith('http://') && !raw.startsWith('https://'))) {
+        continue
+      }
+      const withScheme = raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw}`
+      return withScheme.replace(/\/v1\/?$/i, '').replace(/\/+$/, '')
+    }
+    return null
+  }
+
+  const base = $derived.by(() => {
+    const activeBase = resolveProjectBase(scope.activeWebsite)
+    if (activeBase) return activeBase
+    const firstProjectBase = scope.websites.map((w) => resolveProjectBase(w)).find(Boolean)
+    if (firstProjectBase) return firstProjectBase
+    return 'https://api.example.com'
   })
 
   interface Endpoint {
