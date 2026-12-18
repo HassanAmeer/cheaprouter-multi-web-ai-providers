@@ -122,9 +122,22 @@
       if (apiKey.trim()) {
         const trimmed = apiKey.trim()
         const matchedKey = allApiKeys.find((k) => k.key === trimmed)
-        const matchedUser =
+        let matchedUser =
           (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
           allUsers.find((u) => u.apiKey === trimmed)
+        if (!matchedUser) {
+          const freshUsersRes = await api.getResellerUsers().catch(() => null)
+          if (freshUsersRes?.users) {
+            allUsers = freshUsersRes.users.slice().sort((a, b) => {
+              const ta = Date.parse(a.createdAt || a.updatedAt || '') || 0
+              const tb = Date.parse(b.createdAt || b.updatedAt || '') || 0
+              return tb - ta
+            })
+            matchedUser =
+              (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
+              allUsers.find((u) => u.apiKey === trimmed)
+          }
+        }
         if (matchedUser) {
           selectedUserId = matchedUser.id
           selectedPlanId = resolveUserPlanId(matchedUser)
@@ -256,7 +269,7 @@
     return match?.id ?? ''
   }
 
-  function selectUser(u: ResellerUser) {
+  async function selectUser(u: ResellerUser) {
     if (keyLookupTimer) {
       clearTimeout(keyLookupTimer)
       keyLookupTimer = null
@@ -264,7 +277,14 @@
     lookingUpUserByKey = false
     selectedUserId = u.id
     openMenu = null
-    const userKeys = allApiKeys.filter((k) => k.userId === u.id)
+    let userKeys = allApiKeys.filter((k) => k.userId === u.id)
+    if (userKeys.length === 0) {
+      const freshKeys = await api.getApiKeys().catch(() => null)
+      if (Array.isArray(freshKeys)) {
+        allApiKeys = freshKeys
+        userKeys = freshKeys.filter((k) => k.userId === u.id)
+      }
+    }
     const activeKey = userKeys.find((k) => k.isActive) || userKeys[0]
     apiKey = activeKey?.key || u.apiKey || ''
     saveKey()
@@ -298,9 +318,22 @@
             matchedKey = keysList.find((k) => k.key === trimmed)
           }
         }
-        const matchedUser =
+        let matchedUser =
           (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
           allUsers.find((u) => u.apiKey === trimmed)
+        if (!matchedUser) {
+          const freshUsersRes = await api.getResellerUsers().catch(() => null)
+          if (freshUsersRes?.users) {
+            allUsers = freshUsersRes.users.slice().sort((a, b) => {
+              const ta = Date.parse(a.createdAt || a.updatedAt || '') || 0
+              const tb = Date.parse(b.createdAt || b.updatedAt || '') || 0
+              return tb - ta
+            })
+            matchedUser =
+              (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
+              allUsers.find((u) => u.apiKey === trimmed)
+          }
+        }
         if (matchedUser) {
           selectedUserId = matchedUser.id
           selectedPlanId = resolveUserPlanId(matchedUser)
@@ -805,7 +838,25 @@
       </div>
       <button
         type="button"
-        onclick={() => (openMenu = openMenu === 'user' ? null : 'user')}
+        onclick={() => {
+          const next = openMenu === 'user' ? null : 'user'
+          openMenu = next
+          if (next === 'user') {
+            void Promise.all([
+              api.getResellerUsers().catch(() => null),
+              api.getApiKeys().catch(() => null),
+            ]).then(([uRes, kRes]) => {
+              if (uRes?.users) {
+                allUsers = uRes.users.slice().sort((a, b) => {
+                  const ta = Date.parse(a.createdAt || a.updatedAt || '') || 0
+                  const tb = Date.parse(b.createdAt || b.updatedAt || '') || 0
+                  return tb - ta
+                })
+              }
+              if (Array.isArray(kRes)) allApiKeys = kRes
+            })
+          }
+        }}
         class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
       >
         <span class="truncate font-medium">
