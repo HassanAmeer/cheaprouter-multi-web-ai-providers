@@ -788,23 +788,9 @@
         responseHeadersObj['x-finalrouter-upstream-response-meta'],
       )
       const fullResponsePayload = {
-        timestamp: new Date().toISOString(),
-        ok: res.ok,
         status: res.status,
         statusText: res.statusText,
-        responseUrl: res.url,
-        latencyMs: totalMs,
-        latencySeconds: Number((totalMs / 1000).toFixed(3)),
-        requestId: res.headers.get('x-request-id') || body?.id || null,
-        modelId: String(body?.model || model),
-        modelName,
-        finishReason,
-        usage: {
-          prompt_tokens: inTok,
-          completion_tokens: outTok,
-          cache_tokens: cacheTok,
-          total_tokens: totTok,
-        },
+        headers: publicResponseHeadersObj,
         body: body ?? rawResponseText,
       }
       const completedDebugInfo: MessageDebugInfo = {
@@ -894,21 +880,15 @@
         responseHeadersObj['x-finalrouter-upstream-response-meta'],
       )
       const errorResponsePayload = {
-        timestamp: new Date().toISOString(),
-        ok: responseOk ?? false,
         status: lastStatus ?? null,
         statusText: responseStatusText || null,
-        responseUrl: responseUrl || fullUrl,
-        latencyMs: totalMs,
-        latencySeconds: Number((totalMs / 1000).toFixed(3)),
-        requestId: responseHeadersObj['x-request-id'] || null,
-        modelId: model,
-        modelName,
-        error: errorPayload ?? {
-          name: err instanceof Error ? err.name : 'Error',
-          message: msg,
-        },
-        ...(rawResponseText && !errorPayload ? { rawBody: rawResponseText } : {}),
+        headers: publicResponseHeadersObj,
+        body: errorPayload ?? (rawResponseText || {
+          error: {
+            name: err instanceof Error ? err.name : 'Error',
+            message: msg,
+          },
+        }),
       }
       const failedDebugInfo: MessageDebugInfo = {
         fromUser: {
@@ -1171,10 +1151,10 @@
                           >
                             From Upstream
                           </button>
-                          <div class="flex flex-1 items-center px-1.5 min-w-[44px] max-w-[96px]" aria-hidden="true">
+                          <div class="flex flex-1 items-center px-1 min-w-[32px] max-w-[64px]" aria-hidden="true">
                             <span class="h-[2px] flex-1 rounded-full bg-zinc-500/50"></span>
-                            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 bg-transparent text-zinc-400">
-                              <span class="material-symbols-outlined text-[12px]">arrow_forward</span>
+                            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 bg-transparent text-zinc-400">
+                              <span class="material-symbols-outlined text-[7px]">arrow_forward</span>
                             </span>
                             <span class="h-[2px] flex-1 rounded-full bg-zinc-500/50"></span>
                           </div>
