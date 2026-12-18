@@ -256,12 +256,13 @@ function listUsersWithStats() {
     }
   })
 
+  const endUsers = users.filter((u) => typeof u.email === 'string' && u.email.includes('@'))
   const stats = {
-    totalUsers: users.length,
-    activeUsers: users.filter((u) => !u.isBanned).length,
-    bannedUsers: users.filter((u) => u.isBanned).length,
-    totalBudget: users.reduce((sum, u) => sum + Number(u.tokenBudget || 0), 0),
-    totalTokensUsed: users.reduce((sum, u) => sum + Number(u.tokensUsed || 0), 0),
+    totalUsers: endUsers.length,
+    activeUsers: endUsers.filter((u) => !u.isBanned).length,
+    bannedUsers: endUsers.filter((u) => u.isBanned).length,
+    totalBudget: endUsers.reduce((sum, u) => sum + Number(u.tokenBudget || 0), 0),
+    totalTokensUsed: endUsers.reduce((sum, u) => sum + Number(u.tokensUsed || 0), 0),
   }
 
   return { users, stats }
@@ -3474,19 +3475,297 @@ Bun.serve({
       const val = all[key]
       return json(val && typeof val === 'object' ? val : fallback)
     }
-    if (pathname === '/api/usage/stats' || pathname === '/api/usage/dashboard') {
-      const agg = db
-        .query(
-          'SELECT COUNT(*) as totalRequests, COALESCE(SUM(promptTokens),0) as promptTokens, COALESCE(SUM(completionTokens),0) as completionTokens, COALESCE(SUM(cachedTokens),0) as cachedTokens, COALESCE(SUM(savedTokens),0) as savedTokens, COALESCE(SUM(costMicros),0) as costMicros FROM usage_logs',
-        )
-        .get() as Record<string, number>
-      return json({ ok: true, ...agg, stats: agg, data: [] })
+    const getPeriodCutoff = (p: string | null): string | null => {
+      const norm = (p || '').toLowerCase()
+      const now = Date.now()
+      if (norm === 'today' || norm === '24h' || norm === '1d') return new Date(now - 86_400_000).toISOString()
+      if (norm === '7d') return new Date(now - 7 * 86_400_000).toISOString()
+      if (norm === '14d') return new Date(now - 14 * 86_400_000).toISOString()
+      if (norm === '30d' || norm === '1m') return new Date(now - 30 * 86_400_000).toISOString()
+      if (norm === '90d' || norm === '3m') return new Date(now - 90 * 86_400_000).toISOString()
+      return null
     }
+
+    const resolveUsageScope = (targetUserId: string | null) => {
+      const pid = targetUserId && targetUserId !== 'all' ? targetUserId.trim() : ''
+      if (!pid) return { userIds: null as string[] | null, allowedProviders: null as Set<string> | null }
+      const ids = new Set<string>([pid])
+      const projRow = db.query('SELECT id, subdomain FROM users WHERE id = ?').get(pid) as { id?: string; subdomain?: string } | null
+      const projSub = projRow?.subdomain ? String(projRow.subdomain).trim() : ''
+      const subRows = db
+        .query('SELECT id FROM users WHERE subdomain = ? OR ( ? != "" AND subdomain = ? )')
+        .all(pid, projSub, projSub) as Array<{ id: string }>
+      for (const r of subRows) {
+        if (r.id) ids.add(String(r.id))
+      }
+      const allSettings = getAllSettings()
+      const rawAllowed = allSettings[`projectProviders_${pid}`]
+      let allowedProviders: Set<string> | null = null
+      if (Array.isArray(rawAllowed) && rawAllowed.length > 0) {
+        allowedProviders = new Set(rawAllowed.map((s) => String(s).toLowerCase()))
+      }
+      return { userIds: Array.from(ids), allowedProviders }
+    }
+
+    const queryScopedUsageRows = (period: string | null, targetUserId: string | null, limit?: number, offset?: number) => {
+      const cutoff = getPeriodCutoff(period)
+      const { userIds, allowedProviders } = resolveUsageScope(targetUserId)
+      const clauses: string[] = []
+      const params: Array<string | number> = []
+      if (cutoff) {
+        clauses.push('createdAt >= ?')
+        params.push(cutoff)
+      }
+      if (userIds && userIds.length > 0) {
+        clauses.push(`userId IN (${userIds.map(() => '?').join(',')})`)
+        params.push(...userIds)
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+      const sql = `SELECT * FROM usage_logs ${whereSql} ORDER BY createdAt DESC${limit ? ` LIMIT ${limit}` : ''}${offset ? ` OFFSET ${offset}` : ''}`
+      const rawRows = db.query(sql).all(...params) as Array<Record<string, unknown>>
+      const rows = allowedProviders
+        ? rawRows.filter((r) => !r.provider || allowedProviders.has(String(r.provider).toLowerCase()))
+        : rawRows
+      return { rows, userIds, allowedProviders }
+    }
+
+    if (pathname === '/api/usage/stats') {
+      const period = url.searchParams.get('period') || 'today'
+      const views = url.searchParams.get('views') || ''
+      const targetUserId = url.searchParams.get('userId')
+      const { rows } = queryScopedUsageRows(period, targetUserId)
+
+      let totalRequests = 0
+      let totalPromptTokens = 0
+      let totalCompletionTokens = 0
+      let totalCachedTokens = 0
+      let totalSavedTokens = 0
+      let totalCost = 0
+      let totalErrors = 0
+      const byProvider: Record<string, { requests: number; errors: number; promptTokens: number; completionTokens: number; cachedTokens: number; cost: number }> = {}
+      const byModel: Record<string, { requests: number; errors: number; promptTokens: number; completionTokens: number; cachedTokens: number; cost: number; provider: string }> = {}
+      const byApiKey: Record<string, { requests: number; errors: number; promptTokens: number; completionTokens: number; cachedTokens: number; cost: number }> = {}
+
+      for (const r of rows) {
+        const status = Number(r.status || 200)
+        const isErr = status >= 400
+        const pTok = Number(r.promptTokens || 0)
+        const cTok = Number(r.completionTokens || 0)
+        const caTok = Number(r.cachedTokens || 0)
+        const sTok = Number(r.savedTokens || 0)
+        const cost = Number(r.costMicros || 0) / 1_000_000
+        const prov = String(r.provider || 'direct')
+        const mod = String(r.model || 'unknown')
+        const modKey = mod.includes('/') ? mod : `${prov}/${mod}`
+        const kId = String(r.apiKeyId || 'manual')
+
+        totalRequests++
+        totalPromptTokens += pTok
+        totalCompletionTokens += cTok
+        totalCachedTokens += caTok
+        totalSavedTokens += sTok
+        totalCost += cost
+        if (isErr) totalErrors++
+
+        if (!byProvider[prov]) byProvider[prov] = { requests: 0, errors: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 }
+        byProvider[prov].requests++
+        if (isErr) byProvider[prov].errors++
+        byProvider[prov].promptTokens += pTok
+        byProvider[prov].completionTokens += cTok
+        byProvider[prov].cachedTokens += caTok
+        byProvider[prov].cost += cost
+
+        if (views !== 'none') {
+          if (!byModel[modKey]) byModel[modKey] = { requests: 0, errors: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, provider: prov }
+          byModel[modKey].requests++
+          if (isErr) byModel[modKey].errors++
+          byModel[modKey].promptTokens += pTok
+          byModel[modKey].completionTokens += cTok
+          byModel[modKey].cachedTokens += caTok
+          byModel[modKey].cost += cost
+
+          if (!byApiKey[kId]) byApiKey[kId] = { requests: 0, errors: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 }
+          byApiKey[kId].requests++
+          if (isErr) byApiKey[kId].errors++
+          byApiKey[kId].promptTokens += pTok
+          byApiKey[kId].completionTokens += cTok
+          byApiKey[kId].cachedTokens += caTok
+          byApiKey[kId].cost += cost
+        }
+      }
+
+      const successRate = totalRequests > 0 ? Number((((totalRequests - totalErrors) / totalRequests) * 100).toFixed(1)) : 100
+      const recentRequests = rows.slice(0, 20).map((r) => ({
+        id: String(r.id || ''),
+        timestamp: String(r.createdAt || ''),
+        provider: String(r.provider || 'direct'),
+        model: String(r.model || ''),
+        status: Number(r.status || 200),
+        latencyMs: Number(r.latencyMs || 0),
+        promptTokens: Number(r.promptTokens || 0),
+        completionTokens: Number(r.completionTokens || 0),
+      }))
+      const errorRow = rows.find((r) => Number(r.status || 200) >= 400)
+
+      return json({
+        ok: true,
+        totalRequests,
+        totalPromptTokens,
+        totalCompletionTokens,
+        totalCachedTokens,
+        totalSavedTokens,
+        totalCost,
+        totalErrors,
+        successRate,
+        byProvider,
+        byModel,
+        byApiKey,
+        recentRequests,
+        activeRequests: [],
+        errorProvider: errorRow ? String(errorRow.provider || '') : '',
+      })
+    }
+
+    if (pathname === '/api/usage/dashboard') {
+      const targetUserId = url.searchParams.get('userId')
+      const { rows } = queryScopedUsageRows('all', targetUserId)
+
+      const dailyMap = new Map<string, { date: string; requests: number; tokens: number; promptTokens: number; completionTokens: number; cost: number }>()
+      const nodeMap = new Map<string, { provider: string; model?: string; requests: number; errors: number; latencySum: number; promptTokens: number; completionTokens: number; cost: number }>()
+      const modelMap = new Map<string, { provider: string; model: string; requests: number; errors: number; latencySum: number; promptTokens: number; completionTokens: number; cost: number }>()
+      const last7Cutoff = new Date(Date.now() - 7 * 86_400_000).toISOString()
+      const topModel7d = new Map<string, { model: string; provider: string; tokens: number }>()
+
+      let totalRequests = 0
+      let totalTokens = 0
+      let totalPrompt = 0
+      let totalCached = 0
+      let totalErrors = 0
+
+      for (const r of rows) {
+        const dt = String(r.createdAt || '').slice(0, 10)
+        const pTok = Number(r.promptTokens || 0)
+        const cTok = Number(r.completionTokens || 0)
+        const caTok = Number(r.cachedTokens || 0)
+        const tok = pTok + cTok
+        const cost = Number(r.costMicros || 0) / 1_000_000
+        const lat = Number(r.latencyMs || 0)
+        const isErr = Number(r.status || 200) >= 400
+        const prov = String(r.provider || 'direct')
+        const mod = String(r.model || 'unknown')
+
+        totalRequests++
+        totalTokens += tok
+        totalPrompt += pTok
+        totalCached += caTok
+        if (isErr) totalErrors++
+
+        if (dt) {
+          const d = dailyMap.get(dt) || { date: dt, requests: 0, tokens: 0, promptTokens: 0, completionTokens: 0, cost: 0 }
+          d.requests++
+          d.tokens += tok
+          d.promptTokens += pTok
+          d.completionTokens += cTok
+          d.cost += cost
+          dailyMap.set(dt, d)
+        }
+
+        const n = nodeMap.get(prov) || { provider: prov, requests: 0, errors: 0, latencySum: 0, promptTokens: 0, completionTokens: 0, cost: 0 }
+        n.requests++
+        if (isErr) n.errors++
+        n.latencySum += lat
+        n.promptTokens += pTok
+        n.completionTokens += cTok
+        n.cost += cost
+        nodeMap.set(prov, n)
+
+        const mk = `${prov}/${mod}`
+        const m = modelMap.get(mk) || { provider: prov, model: mod, requests: 0, errors: 0, latencySum: 0, promptTokens: 0, completionTokens: 0, cost: 0 }
+        m.requests++
+        if (isErr) m.errors++
+        m.latencySum += lat
+        m.promptTokens += pTok
+        m.completionTokens += cTok
+        m.cost += cost
+        modelMap.set(mk, m)
+
+        if (String(r.createdAt || '') >= last7Cutoff) {
+          const tm = topModel7d.get(mk) || { model: mod, provider: prov, tokens: 0 }
+          tm.tokens += tok
+          topModel7d.set(mk, tm)
+        }
+      }
+
+      const daily = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date))
+      let peakTokens = 0
+      let peakDate = ''
+      for (const d of daily) {
+        if (d.tokens > peakTokens) {
+          peakTokens = d.tokens
+          peakDate = d.date
+        }
+      }
+      let topModel: { model: string; provider: string; tokens: number } | null = null
+      for (const tm of topModel7d.values()) {
+        if (!topModel || tm.tokens > topModel.tokens) topModel = tm
+      }
+
+      const toHealth = (x: { provider: string; model?: string; requests: number; errors: number; latencySum: number; promptTokens: number; completionTokens: number; cost: number }) => ({
+        name: x.provider,
+        model: x.model,
+        provider: x.provider,
+        requests: x.requests,
+        errors: x.errors,
+        successRate: x.requests > 0 ? Number((((x.requests - x.errors) / x.requests) * 100).toFixed(1)) : 100,
+        avgLatencyMs: x.requests > 0 ? Math.round(x.latencySum / x.requests) : null,
+        avgTtftMs: null,
+        avgSpeed: null,
+        hasPerfData: x.requests > 0,
+        score: x.requests > 0 ? Math.round(((x.requests - x.errors) / x.requests) * 100) : null,
+        promptTokens: x.promptTokens,
+        completionTokens: x.completionTokens,
+        cost: x.cost,
+      })
+
+      return json({
+        daily,
+        nodes: Array.from(nodeMap.values()).map(toHealth),
+        models: Array.from(modelMap.values()).map(toHealth),
+        lifetime: {
+          totalRequests,
+          totalTokens,
+          peakTokens,
+          peakDate,
+          currentStreak: daily.length > 0 ? 1 : 0,
+          longestStreak: daily.length > 0 ? 1 : 0,
+          topModel,
+          cacheHitRate: totalPrompt > 0 ? Number(((totalCached / totalPrompt) * 100).toFixed(1)) : null,
+          successRate: totalRequests > 0 ? Number((((totalRequests - totalErrors) / totalRequests) * 100).toFixed(1)) : null,
+        },
+      })
+    }
+
     if (pathname === '/api/usage/request-details') {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50)))
       const offset = Math.max(0, Number(url.searchParams.get('offset') || 0))
-      const rows = db.query('SELECT * FROM usage_logs ORDER BY createdAt DESC LIMIT ? OFFSET ?').all(limit, offset)
-      return json({ ok: true, data: rows, entries: rows })
+      const windowParam = url.searchParams.get('window') || url.searchParams.get('period') || 'all'
+      const targetUserId = url.searchParams.get('userId')
+      const { rows } = queryScopedUsageRows(windowParam, targetUserId)
+      const slice = rows.slice(offset, offset + limit).map((r) => ({
+        id: String(r.id || ''),
+        timestamp: String(r.createdAt || ''),
+        provider: String(r.provider || 'direct'),
+        model: String(r.model || ''),
+        status: Number(r.status || 200),
+        latencyMs: Number(r.latencyMs || 0),
+        promptTokens: Number(r.promptTokens || 0),
+        completionTokens: Number(r.completionTokens || 0),
+        cachedTokens: Number(r.cachedTokens || 0),
+        savedTokens: Number(r.savedTokens || 0),
+        apiKeyId: r.apiKeyId ? String(r.apiKeyId) : '',
+        userId: r.userId ? String(r.userId) : '',
+      }))
+      return json({ ok: true, details: slice, total: rows.length, limit, offset })
     }
     if (pathname === '/api/cache/entries') {
       if (method === 'GET') {
@@ -3504,18 +3783,50 @@ Bun.serve({
       }
     }
     if (pathname === '/api/usage/chart') {
-      const rows = db
-        .query(
-          'SELECT substr(createdAt, 1, 10) as date, COUNT(*) as requests, COALESCE(SUM(promptTokens),0) as promptTokens, COALESCE(SUM(completionTokens),0) as completionTokens, COALESCE(SUM(costMicros),0) as costMicros FROM usage_logs GROUP BY date ORDER BY date ASC',
-        )
-        .all()
-      return json({ ok: true, data: rows, buckets: rows })
+      const period = url.searchParams.get('period') || '7d'
+      const targetUserId = url.searchParams.get('userId')
+      const { rows } = queryScopedUsageRows(period, targetUserId)
+      const bucketMap = new Map<string, { label: string; tokens: number; cost: number; byModel: Record<string, number> }>()
+      for (const r of rows) {
+        const label = String(r.createdAt || '').slice(0, 10) || 'unknown'
+        const tok = Number(r.promptTokens || 0) + Number(r.completionTokens || 0)
+        const cost = Number(r.costMicros || 0) / 1_000_000
+        const mod = String(r.model || 'unknown')
+        const b = bucketMap.get(label) || { label, tokens: 0, cost: 0, byModel: {} }
+        b.tokens += tok
+        b.cost += cost
+        b.byModel[mod] = (b.byModel[mod] || 0) + tok
+        bucketMap.set(label, b)
+      }
+      const points = Array.from(bucketMap.values()).sort((a, b) => a.label.localeCompare(b.label))
+      return json(points)
     }
     if (pathname === '/api/usage/api-keys') {
-      const rows = db
-        .query('SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys ORDER BY usedTokens DESC')
-        .all()
-      return json({ ok: true, data: rows, keys: rows })
+      const targetUserId = url.searchParams.get('userId')
+      const { userIds } = resolveUsageScope(targetUserId)
+      const rows = (
+        userIds && userIds.length > 0
+          ? db.query(`SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys WHERE userId IN (${userIds.map(() => '?').join(',')}) ORDER BY usedTokens DESC`).all(...userIds)
+          : db.query('SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys ORDER BY usedTokens DESC').all()
+      ) as Array<Record<string, unknown>>
+      return json({
+        ok: true,
+        data: rows,
+        keys: rows.map((r) => ({
+          id: String(r.id || ''),
+          name: String(r.name || ''),
+          key: String(r.keyDisplay || ''),
+          keyDisplay: String(r.keyDisplay || ''),
+          active: r.isActive === 1,
+          requests: Number(r.usedCount || 0),
+          errors: 0,
+          promptTokens: Number(r.usedTokens || 0),
+          completionTokens: 0,
+          cachedTokens: 0,
+          cost: 0,
+          lastUsed: '',
+        })),
+      })
     }
     if (pathname === '/api/analytics/compression') {
       const agg = db

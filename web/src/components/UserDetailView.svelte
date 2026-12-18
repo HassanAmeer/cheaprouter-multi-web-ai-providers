@@ -800,10 +800,6 @@
 
   async function saveChanges() {
     if (!user) return
-    if (!formEmail.trim()) {
-      error = 'Email / Web ID is required'
-      return
-    }
     saving = true
     error = null
     try {
@@ -1157,11 +1153,11 @@
         </label>
 
         <label class="block space-y-1.5">
-          <span class="text-xs font-medium text-text-muted">Email / Web ID</span>
+          <span class="text-xs font-medium text-text-muted">Email (Optional)</span>
           <input
-            type="text"
+            type="email"
             bind:value={formEmail}
-            placeholder="user@example.com or domain"
+            placeholder="user@example.com (optional)"
             class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>

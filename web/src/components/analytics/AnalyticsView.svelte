@@ -445,29 +445,19 @@
       }
     }
 
-    connectStream()
-
-    // Auto-poll stats every 5s so KPI counters smoothly increment in real time.
-    //
-    // The poll asks for totals only. The four per-model breakdown maps are 98%
-    // of the payload (415 KB at 411 models) and the breakdown table draws one
-    // of them at a time, so rebuilding all four every five seconds was 29 MB a
-    // minute of JSON nobody was looking at. They are refreshed below on a
-    // slower tick, and on a period change (which reads everything).
+    // SQLite backend uses lightweight periodic polling instead of an SSE stream
+    // so there are no 404 reconnect loops or persistent open connections.
     const pollTimer = setInterval(() => {
       if (section === 'overview' && (typeof document === 'undefined' || !document.hidden)) {
         loadStats(period, 'none')
       }
-    }, 5000)
+    }, 15000)
 
-    // The breakdown maps change slowly enough that a table four seconds stale
-    // reads the same as a fresh one, and this keeps them current without
-    // paying the per-poll cost.
     const breakdownTimer = setInterval(() => {
       if (section === 'overview' && (typeof document === 'undefined' || !document.hidden)) {
         loadStats(period)
       }
-    }, 30000)
+    }, 60000)
 
     return () => {
       isCancelled = true
@@ -589,17 +579,6 @@
       for (const prov of Object.keys(stats.byProvider)) {
         addProvider(prov, 'stats')
       }
-    }
-
-    // 5. Free/no-auth defaults, but only once they have actually been used.
-    //    Upstream #4615: no-auth providers store no connection, so the old
-    //    unconditional pass drew every catalog free provider on a map that
-    //    reads as "who is on the bus" — including ones never routed a request.
-    //    Providers with real usage already entered above via stats.byProvider,
-    //    so this only has to cover the ids whose usage key the map lacks.
-    const FREE_DEFAULTS = ['antigravity', 'opencode', 'nvidia', 'openrouter', 'clinepass']
-    for (const f of FREE_DEFAULTS) {
-      if (usedInPeriod(f)) addProvider(f, 'default')
     }
 
     return list

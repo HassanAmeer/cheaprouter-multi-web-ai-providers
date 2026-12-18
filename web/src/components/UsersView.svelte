@@ -359,8 +359,8 @@
 
   onMount(loadUsers)
 
-  let filteredUsers = $derived.by(() => {
-    // Only show end-users (with '@' email), excluding top-level project/website rows
+  let scopedUsers = $derived.by(() => {
+    // Only count end-users (with '@' email), excluding top-level project/website rows
     let list = users.filter((u) => Boolean(u.email && u.email.includes('@')))
     if (scope.selectedWebsiteId !== 'all') {
       const projSub = scope.activeWebsite?.subdomain || ''
@@ -370,6 +370,18 @@
           (projSub && u.subdomain === projSub),
       )
     }
+    return list
+  })
+
+  let displayStats = $derived({
+    totalUsers: scopedUsers.length,
+    activeUsers: scopedUsers.filter((u) => !u.isBanned).length,
+    bannedUsers: scopedUsers.filter((u) => u.isBanned).length,
+    totalTokensUsed: scopedUsers.reduce((sum, u) => sum + Number(u.tokensUsed || 0), 0),
+  })
+
+  let filteredUsers = $derived.by(() => {
+    let list = scopedUsers
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
@@ -859,25 +871,25 @@
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
         <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Total Users</p>
         <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-text-main">
-          <Users class="h-5 w-5 text-brand-400" />{stats.totalUsers}
+          <Users class="h-5 w-5 text-brand-400" />{displayStats.totalUsers}
         </p>
       </div>
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
         <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Active Users</p>
         <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-emerald-400">
-          <UserCheck class="h-5 w-5" />{stats.activeUsers}
+          <UserCheck class="h-5 w-5" />{displayStats.activeUsers}
         </p>
       </div>
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
         <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Banned Users</p>
         <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-red-400">
-          <UserX class="h-5 w-5" />{stats.bannedUsers}
+          <UserX class="h-5 w-5" />{displayStats.bannedUsers}
         </p>
       </div>
       <div class="rounded-[12px] border border-border-subtle bg-surface p-4">
         <p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">Tokens Used</p>
         <p class="mt-1.5 flex items-center gap-2 text-2xl font-bold text-cyan-400">
-          <Zap class="h-5 w-5" />{formatTokens(stats.totalTokensUsed)}
+          <Zap class="h-5 w-5" />{formatTokens(displayStats.totalTokensUsed)}
         </p>
       </div>
     </div>
