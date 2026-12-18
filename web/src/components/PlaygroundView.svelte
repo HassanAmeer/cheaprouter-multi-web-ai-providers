@@ -119,7 +119,18 @@
       allPlans = plansRes?.plans ?? []
       curationModels = curationRes?.models ?? []
 
-      if (!selectedPlanId && scopedPlans.length > 0) {
+      if (apiKey.trim()) {
+        const trimmed = apiKey.trim()
+        const matchedKey = allApiKeys.find((k) => k.key === trimmed)
+        const matchedUser =
+          (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
+          allUsers.find((u) => u.apiKey === trimmed)
+        if (matchedUser) {
+          selectedUserId = matchedUser.id
+          selectedPlanId = resolveUserPlanId(matchedUser)
+        }
+      }
+      if (!selectedUserId && !selectedPlanId && scopedPlans.length > 0) {
         selectedPlanId = scopedPlans[0].id
       }
       if (!model && visibleModelOptions.length > 0) {
@@ -236,6 +247,15 @@
     return parts.join(', ')
   })
 
+  function resolveUserPlanId(u: ResellerUser): string {
+    const tier = (u.planTier || '').trim().toLowerCase()
+    if (!tier) return ''
+    const match =
+      scopedPlans.find((p) => p.id.toLowerCase() === tier || p.name.toLowerCase() === tier) ||
+      allPlans.find((p) => p.id.toLowerCase() === tier || p.name.toLowerCase() === tier)
+    return match?.id ?? ''
+  }
+
   function selectUser(u: ResellerUser) {
     if (keyLookupTimer) {
       clearTimeout(keyLookupTimer)
@@ -248,12 +268,7 @@
     const activeKey = userKeys.find((k) => k.isActive) || userKeys[0]
     apiKey = activeKey?.key || u.apiKey || ''
     saveKey()
-    const matchingPlan =
-      scopedPlans.find((p) => p.name.toLowerCase() === (u.planTier || '').toLowerCase()) ||
-      allPlans.find((p) => p.name.toLowerCase() === (u.planTier || '').toLowerCase())
-    if (matchingPlan) {
-      selectedPlanId = matchingPlan.id
-    }
+    selectedPlanId = resolveUserPlanId(u)
     if (visibleModelOptions.length > 0 && !visibleModelOptions.some((m) => m.id === model)) {
       selectModelOption(visibleModelOptions[0])
     }
@@ -288,11 +303,9 @@
           allUsers.find((u) => u.apiKey === trimmed)
         if (matchedUser) {
           selectedUserId = matchedUser.id
-          const matchingPlan =
-            scopedPlans.find((p) => p.name.toLowerCase() === (matchedUser.planTier || '').toLowerCase()) ||
-            allPlans.find((p) => p.name.toLowerCase() === (matchedUser.planTier || '').toLowerCase())
-          if (matchingPlan) {
-            selectedPlanId = matchingPlan.id
+          selectedPlanId = resolveUserPlanId(matchedUser)
+          if (visibleModelOptions.length > 0 && !visibleModelOptions.some((m) => m.id === model)) {
+            selectModelOption(visibleModelOptions[0])
           }
         }
       } finally {
