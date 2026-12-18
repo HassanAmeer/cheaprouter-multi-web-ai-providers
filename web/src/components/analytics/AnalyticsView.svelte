@@ -315,9 +315,16 @@
     // The paged request table is one of the panels the arrangement can hide.
     // With it hidden the section draws no rows, so the read would only cost a
     // request and the page weight of a table nobody sees (issue #506).
-    if (section === 'details' && isPanelVisible('details.requests')) {
-      loadDetails(detailsPage, period)
-    }
+    if (section !== 'details' || !isPanelVisible('details.requests')) return
+    const currentPage = detailsPage
+    const currentPeriod = period
+    loadDetails(currentPage, currentPeriod)
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadDetails(currentPage, currentPeriod)
+      }
+    }, 10000)
+    return () => clearInterval(timer)
   })
 
   // Loaded once: editing a combo is rare, and a reload picks up the change. The

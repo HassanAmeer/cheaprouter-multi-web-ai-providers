@@ -107,6 +107,28 @@ db.exec(`
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS trace_logs (
+    id TEXT PRIMARY KEY,
+    time TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 1,
+    latencyMs INTEGER NOT NULL DEFAULT 0,
+    userId TEXT,
+    userName TEXT,
+    plan TEXT,
+    keyId TEXT,
+    provider TEXT,
+    model TEXT,
+    requestHeaders TEXT,
+    requestBody TEXT,
+    responseHeaders TEXT,
+    responseBody TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_trace_logs_time ON trace_logs(time);
 `)
 
 let cachedProviderCatalog: unknown = null
@@ -146,16 +168,121 @@ function broadcastConsoleEvent(payload: unknown) {
   }
 }
 
-function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
-  traceLogsBuffer.unshift(trace)
-  if (traceLogsBuffer.length > 200) traceLogsBuffer.length = 200
-
+function formatConsoleLine(trace: (typeof traceLogsBuffer)[number]) {
   const level = trace.status >= 500 ? 'error' : trace.status >= 400 ? 'warn' : 'info'
-  const entry = {
+  return {
     time: trace.time,
     level,
     line: `${trace.method} ${trace.path} -> HTTP ${trace.status} (${trace.latencyMs}ms) | user=${trace.userId || 'guest'} plan=${trace.plan || 'None'} model=${trace.model || '-'}`,
   }
+}
+
+function hydrateTraceLogs() {
+  try {
+    const saved = db.query('SELECT * FROM trace_logs ORDER BY time DESC LIMIT 200').all() as Array<Record<string, unknown>>
+    const parseJson = (v: unknown, fallback: unknown) => {
+      if (typeof v !== 'string') return fallback
+      try {
+        return JSON.parse(v)
+      } catch {
+        return fallback
+      }
+    }
+    if (saved.length > 0) {
+      for (const r of saved) {
+        traceLogsBuffer.push({
+          id: String(r.id || ''),
+          time: String(r.time || ''),
+          method: String(r.method || 'POST'),
+          path: String(r.path || '/v1/chat/completions'),
+          status: Number(r.status || 200),
+          ok: Boolean(r.ok),
+          latencyMs: Number(r.latencyMs || 0),
+          userId: r.userId ? String(r.userId) : undefined,
+          userName: r.userName ? String(r.userName) : undefined,
+          plan: r.plan ? String(r.plan) : undefined,
+          keyId: r.keyId ? String(r.keyId) : undefined,
+          provider: r.provider ? String(r.provider) : undefined,
+          model: r.model ? String(r.model) : undefined,
+          requestHeaders: parseJson(r.requestHeaders, {}) as Record<string, string>,
+          requestBody: parseJson(r.requestBody, {}),
+          responseHeaders: parseJson(r.responseHeaders, {}) as Record<string, string>,
+          responseBody: parseJson(r.responseBody, {}),
+        })
+      }
+    } else {
+      const hist = db.query('SELECT * FROM usage_logs ORDER BY createdAt DESC LIMIT 200').all() as Array<Record<string, unknown>>
+      for (const r of hist) {
+        const status = Number(r.status || 200)
+        traceLogsBuffer.push({
+          id: String(r.id || ''),
+          time: String(r.createdAt || ''),
+          method: 'POST',
+          path: '/v1/chat/completions',
+          status,
+          ok: status < 400,
+          latencyMs: Number(r.latencyMs || 0),
+          userId: r.userId ? String(r.userId) : undefined,
+          keyId: r.apiKeyId ? String(r.apiKeyId) : undefined,
+          provider: r.provider ? String(r.provider) : undefined,
+          model: r.model ? String(r.model) : undefined,
+          requestHeaders: {},
+          requestBody: { note: 'Loaded from usage_logs history' },
+          responseHeaders: {},
+          responseBody: {
+            prompt_tokens: Number(r.promptTokens || 0),
+            completion_tokens: Number(r.completionTokens || 0),
+            cached_tokens: Number(r.cachedTokens || 0),
+            saved_tokens: Number(r.savedTokens || 0),
+          },
+        })
+      }
+    }
+    for (let i = traceLogsBuffer.length - 1; i >= 0; i--) {
+      consoleLogBuffer.push(formatConsoleLine(traceLogsBuffer[i]))
+    }
+  } catch {
+    // non-fatal hydration error
+  }
+}
+
+hydrateTraceLogs()
+
+function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
+  traceLogsBuffer.unshift(trace)
+  if (traceLogsBuffer.length > 200) traceLogsBuffer.length = 200
+
+  try {
+    db.prepare(
+      `INSERT OR REPLACE INTO trace_logs (
+        id, time, method, path, status, ok, latencyMs, userId, userName, plan, keyId, provider, model,
+        requestHeaders, requestBody, responseHeaders, responseBody
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      trace.id,
+      trace.time,
+      trace.method,
+      trace.path,
+      trace.status,
+      trace.ok ? 1 : 0,
+      trace.latencyMs,
+      trace.userId || null,
+      trace.userName || null,
+      trace.plan || null,
+      trace.keyId || null,
+      trace.provider || null,
+      trace.model || null,
+      JSON.stringify(trace.requestHeaders || {}),
+      JSON.stringify(trace.requestBody ?? null),
+      JSON.stringify(trace.responseHeaders || {}),
+      JSON.stringify(trace.responseBody ?? null),
+    )
+    db.exec('DELETE FROM trace_logs WHERE id NOT IN (SELECT id FROM trace_logs ORDER BY time DESC LIMIT 200)')
+  } catch {
+    // non-fatal trace persistence error
+  }
+
+  const entry = formatConsoleLine(trace)
   consoleLogBuffer.push(entry)
   if (consoleLogBuffer.length > 200) consoleLogBuffer.shift()
   broadcastConsoleEvent({ type: 'line', entry })
@@ -546,8 +673,10 @@ Bun.serve({
         const comboTargetName = resolvedProviderId.toLowerCase() === 'combo' ? resolvedModelId : requestedModel
         const matchedCombo = combos.find(
           (c) =>
-            String(c.name || '').toLowerCase() === comboTargetName.toLowerCase() ||
-            String(c.id || '').toLowerCase() === comboTargetName.toLowerCase(),
+            c.isActive !== false &&
+            c.isActive !== 0 &&
+            (String(c.name || '').toLowerCase() === comboTargetName.toLowerCase() ||
+              String(c.id || '').toLowerCase() === comboTargetName.toLowerCase()),
         )
         const rawComboModels =
           typeof matchedCombo?.models === 'string'
@@ -865,6 +994,26 @@ Bun.serve({
         })
         if (isBinaryAudio) {
           const audioBuf = await upstreamRes.arrayBuffer()
+          try {
+            db.prepare(
+              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)',
+            ).run(
+              `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              userRow?.id ? String(userRow.id) : null,
+              keyRow?.id ? String(keyRow.id) : null,
+              resolvedProviderId || 'direct',
+              resolvedModelId || requestedModel,
+              Number(tsApplied.originalTokens ?? 0),
+              0,
+              0,
+              tokenSaverSaved,
+              latencyMs,
+              upstreamRes.status,
+              new Date().toISOString(),
+            )
+          } catch {
+            // non-fatal usage logging error
+          }
           pushTraceLog({
             id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             time: new Date().toISOString(),
@@ -975,6 +1124,26 @@ Bun.serve({
         verifyHeaders['X-Status'] = 'upstream_error'
         const custom502 = await resolveCustomStatusError(502)
         const errBody = { error: { message: custom502 || (err instanceof Error ? err.message : 'Upstream request failed') } }
+        try {
+          db.prepare(
+            'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)',
+          ).run(
+            `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            userRow?.id ? String(userRow.id) : null,
+            keyRow?.id ? String(keyRow.id) : null,
+            resolvedProviderId || 'direct',
+            resolvedModelId || requestedModel,
+            0,
+            0,
+            0,
+            0,
+            latencyMs,
+            502,
+            new Date().toISOString(),
+          )
+        } catch {
+          // non-fatal usage logging error
+        }
         pushTraceLog({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           time: new Date().toISOString(),
@@ -1056,6 +1225,11 @@ Bun.serve({
     if (pathname === '/api/translator/console-logs' && method === 'DELETE') {
       consoleLogBuffer.length = 0
       traceLogsBuffer.length = 0
+      try {
+        db.exec('DELETE FROM trace_logs;')
+      } catch {
+        // non-fatal
+      }
       broadcastConsoleEvent({ type: 'clear' })
       return json({ success: true })
     }
@@ -1091,7 +1265,7 @@ Bun.serve({
         walBytes,
         counts: {
           projects: counts.projects || 0,
-          providers: (counts.connections || 0) + (counts['provider-nodes'] || 0),
+          providers: counts['provider-nodes'] || 0,
           connections: counts.connections || 0,
           providerNodes: counts['provider-nodes'] || 0,
           combos: counts.combos || 0,
@@ -1110,6 +1284,7 @@ Bun.serve({
       const users = db.query('SELECT * FROM users').all()
       const apiKeys = db.query('SELECT * FROM api_keys').all()
       const usageLogs = db.query('SELECT * FROM usage_logs').all()
+      const traceLogs = db.query('SELECT * FROM trace_logs ORDER BY time DESC LIMIT 200').all()
       const cacheEntries = db.query('SELECT * FROM cache_entries').all()
       const settings = getAllSettings()
       const resourceRows = db.query('SELECT collection, id, data, sortOrder, updatedAt FROM resources').all() as Array<{
@@ -1131,6 +1306,7 @@ Bun.serve({
         users,
         api_keys: apiKeys,
         usage_logs: usageLogs,
+        trace_logs: traceLogs,
         cache_entries: cacheEntries,
         settings,
         resources,
@@ -1144,7 +1320,7 @@ Bun.serve({
 
       db.transaction(() => {
         if (mode === 'replace') {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM cache_entries;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
         }
         if (Array.isArray(body.users)) {
           const insUser = db.prepare(`
@@ -1254,6 +1430,37 @@ Bun.serve({
             )
           }
         }
+        if (Array.isArray(body.trace_logs)) {
+          const insTrace = db.prepare(`
+            INSERT OR REPLACE INTO trace_logs (
+              id, time, method, path, status, ok, latencyMs, userId, userName, plan, keyId, provider, model,
+              requestHeaders, requestBody, responseHeaders, responseBody
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          for (const raw of body.trace_logs) {
+            if (!raw || typeof raw !== 'object') continue
+            const t = raw as Record<string, unknown>
+            insTrace.run(
+              String(t.id || `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+              String(t.time || now),
+              String(t.method || 'POST'),
+              String(t.path || '/v1/chat/completions'),
+              Number(t.status || 200),
+              t.ok ? 1 : 0,
+              Number(t.latencyMs || 0),
+              t.userId ? String(t.userId) : null,
+              t.userName ? String(t.userName) : null,
+              t.plan ? String(t.plan) : null,
+              t.keyId ? String(t.keyId) : null,
+              t.provider ? String(t.provider) : null,
+              t.model ? String(t.model) : null,
+              typeof t.requestHeaders === 'string' ? t.requestHeaders : JSON.stringify(t.requestHeaders || {}),
+              typeof t.requestBody === 'string' ? t.requestBody : JSON.stringify(t.requestBody ?? null),
+              typeof t.responseHeaders === 'string' ? t.responseHeaders : JSON.stringify(t.responseHeaders || {}),
+              typeof t.responseBody === 'string' ? t.responseBody : JSON.stringify(t.responseBody ?? null),
+            )
+          }
+        }
         if (Array.isArray(body.cache_entries)) {
           const insCache = db.prepare(`
             INSERT OR REPLACE INTO cache_entries (
@@ -1291,7 +1498,9 @@ Bun.serve({
 
       db.transaction(() => {
         if (formatAll) {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM cache_entries;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
+          consoleLogBuffer.length = 0
+          traceLogsBuffer.length = 0
           return
         }
         const colMap: Record<string, string[]> = {
@@ -1320,7 +1529,9 @@ Bun.serve({
             db.exec('DELETE FROM api_keys;')
           }
           if (cat === 'usageLogs') {
-            db.exec('DELETE FROM usage_logs;')
+            db.exec('DELETE FROM usage_logs; DELETE FROM trace_logs;')
+            consoleLogBuffer.length = 0
+            traceLogsBuffer.length = 0
           }
           if (cat === 'cacheEntries') {
             db.exec('DELETE FROM cache_entries;')
@@ -3645,17 +3856,22 @@ Bun.serve({
       return null
     }
 
+    const normalizeSubdomainKey = (s: string) =>
+      s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
+
     const resolveUsageScope = (targetUserId: string | null) => {
       const pid = targetUserId && targetUserId !== 'all' ? targetUserId.trim() : ''
       if (!pid) return { userIds: null as string[] | null, allowedProviders: null as Set<string> | null }
       const ids = new Set<string>([pid])
       const projRow = db.query('SELECT id, subdomain FROM users WHERE id = ?').get(pid) as { id?: string; subdomain?: string } | null
-      const projSub = projRow?.subdomain ? String(projRow.subdomain).trim() : ''
-      const subRows = db
-        .query('SELECT id FROM users WHERE subdomain = ? OR ( ? != "" AND subdomain = ? )')
-        .all(pid, projSub, projSub) as Array<{ id: string }>
-      for (const r of subRows) {
-        if (r.id) ids.add(String(r.id))
+      const projSubNorm = projRow?.subdomain ? normalizeSubdomainKey(String(projRow.subdomain)) : ''
+      const allUsers = db.query('SELECT id, subdomain FROM users').all() as Array<{ id: string; subdomain?: string }>
+      for (const r of allUsers) {
+        if (!r.id || !r.subdomain) continue
+        const uSubNorm = normalizeSubdomainKey(String(r.subdomain))
+        if (r.subdomain === pid || (projSubNorm && uSubNorm === projSubNorm)) {
+          ids.add(String(r.id))
+        }
       }
       const allSettings = getAllSettings()
       const rawAllowed = allSettings[`projectProviders_${pid}`]

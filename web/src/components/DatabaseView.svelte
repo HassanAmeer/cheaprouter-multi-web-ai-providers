@@ -33,16 +33,11 @@
   }
 
   const CATEGORIES: CategoryItem[] = [
+    { id: 'providers', label: 'Custom Provider', description: 'Custom API providers', countKey: 'providers' },
     { id: 'projects', label: 'Projects', description: 'Websites & project scopes', countKey: 'projects' },
-    { id: 'providers', label: 'Custom Providers & Nodes', description: 'Connections & provider nodes', countKey: 'providers' },
     { id: 'combos', label: 'Combos', description: 'Model routing combos', countKey: 'combos' },
     { id: 'pipeModels', label: 'Pipe Models', description: 'Custom model mappings', countKey: 'pipeModels' },
-    { id: 'users', label: 'End Users', description: 'Users scoped by project', countKey: 'users' },
-    { id: 'apiKeys', label: 'API Keys', description: 'Gateway client keys (cr-)', countKey: 'apiKeys' },
-    { id: 'plans', label: 'Plans', description: 'Subscription plan tiers', countKey: 'plans' },
-    { id: 'usageLogs', label: 'Usage Logs', description: 'Live token & request ledger', countKey: 'usageLogs' },
-    { id: 'cacheEntries', label: 'Cache Entries', description: 'Cached prompt entries', countKey: 'cacheEntries' },
-    { id: 'settings', label: 'Settings & Prompts', description: 'Global, Token Saver & project system messages', countKey: 'settings' },
+    { id: 'users', label: 'Users & Keys', description: 'Users scoped by project', countKey: 'users' },
   ]
 
   let overview = $state<DbOverview | null>(null)
@@ -54,11 +49,6 @@
     combos: true,
     pipeModels: true,
     users: true,
-    apiKeys: true,
-    plans: true,
-    usageLogs: true,
-    cacheEntries: true,
-    settings: true,
   })
   let importMode = $state<'merge' | 'replace'>('merge')
   let fileInputEl = $state<HTMLInputElement | null>(null)
