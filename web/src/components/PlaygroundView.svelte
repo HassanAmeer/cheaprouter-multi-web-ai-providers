@@ -51,6 +51,7 @@
   >('text')
   let selectedCapabilities = $state<string[]>(['text'])
   let openMenu = $state<'user' | 'model' | null>(null)
+  let rightTab = $state<'manage' | 'logs'>('manage')
 
   let allUsers = $state<ResellerUser[]>([])
   let allApiKeys = $state<APIKey[]>([])
@@ -60,6 +61,7 @@
 
   let selectedUserId = $state('')
   let userSearch = $state('')
+  let modelSearch = $state('')
   let selectedPlanId = $state('')
 
   const scope = getWebsiteScope()
@@ -240,6 +242,14 @@
       .map((cm) => toOption(`${cm.providerId}/${cm.originalModelId}`))
   })
 
+  let filteredModelOptions = $derived.by(() => {
+    const q = modelSearch.trim().toLowerCase()
+    if (!q) return visibleModelOptions
+    return visibleModelOptions.filter((m) =>
+      [m.name, m.id, m.alias, m.providerId].some((v) => (v || '').toLowerCase().includes(q)),
+    )
+  })
+
   let selectedModelMeta = $derived(
     visibleModelOptions.find((m) => m.id === model || m.alias === model) || null,
   )
@@ -351,6 +361,7 @@
     if (opt.capabilities.length > 0) {
       capability = opt.capabilities[0] as typeof capability
     }
+    modelSearch = ''
     openMenu = null
   }
 
@@ -808,8 +819,30 @@
     {/if}
   </div>
 
-  <!-- Right Sidebar Controls -->
-  <aside class="w-full shrink-0 space-y-4 rounded-[10px] border border-border bg-surface p-4 lg:w-88 lg:overflow-y-auto custom-scrollbar">
+  <!-- Right Sidebar Controls & Logs -->
+  <aside class="w-full shrink-0 space-y-4 rounded-[10px] border border-border bg-surface p-4 lg:w-[390px] lg:overflow-y-auto custom-scrollbar">
+    <div class="grid grid-cols-2 rounded-[10px] border border-border bg-surface-2 p-1">
+      <button
+        type="button"
+        onclick={() => (rightTab = 'manage')}
+        class="w-full rounded-[8px] px-3 py-1.5 text-center text-xs font-semibold transition-colors cursor-pointer {rightTab === 'manage'
+          ? 'bg-primary text-white shadow-sm'
+          : 'text-text-muted hover:text-text-main'}"
+      >
+        Manage
+      </button>
+      <button
+        type="button"
+        onclick={() => (rightTab = 'logs')}
+        class="w-full rounded-[8px] px-3 py-1.5 text-center text-xs font-semibold transition-colors cursor-pointer {rightTab === 'logs'
+          ? 'bg-primary text-white shadow-sm'
+          : 'text-text-muted hover:text-text-main'}"
+      >
+        Logs
+      </button>
+    </div>
+
+    {#if rightTab === 'manage'}
     <!-- User Selector (Latest 10 + Search) -->
     <div class="relative space-y-1.5">
       <div class="flex items-center justify-between gap-2">
@@ -956,9 +989,9 @@
       {/if}
 
       {#if openMenu === 'model'}
-        <div class="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-[10px] border border-border bg-surface-2 p-1 shadow-[var(--shadow-elev)] space-y-0.5">
+        <div class="absolute z-30 mt-1 w-full rounded-[10px] border border-border bg-surface-2 p-1.5 shadow-[var(--shadow-elev)] space-y-1.5">
           {#if visibleModelOptions.length === 0}
-            <div class="space-y-1.5 p-2">
+            <div class="space-y-1.5 p-1">
               <p class="text-[11px] text-text-subtle">No models found in this plan. Enter a model ID:</p>
               <input
                 type="text"
@@ -968,21 +1001,33 @@
               />
             </div>
           {:else}
-            {#each visibleModelOptions as m (m.id)}
-              <button
-                type="button"
-                onclick={() => selectModelOption(m)}
-                class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {model === m.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
-              >
-                <div class="min-w-0">
-                  <div class="truncate font-medium">{m.name}</div>
-                  <div class="truncate text-[10px] text-text-subtle font-code">
-                    {m.id}{m.contextWindow > 0 ? ` · ${fmtTokens(m.contextWindow)}` : ''}
-                  </div>
-                </div>
-                {#if model === m.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}
-              </button>
-            {/each}
+            <input
+              type="text"
+              bind:value={modelSearch}
+              placeholder="Search models..."
+              class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-xs text-text-main placeholder:text-text-subtle outline-none"
+            />
+            <div class="max-h-52 overflow-y-auto space-y-0.5">
+              {#if filteredModelOptions.length === 0}
+                <div class="px-2.5 py-2 text-[11px] text-text-subtle">No matching models found</div>
+              {:else}
+                {#each filteredModelOptions as m (m.id)}
+                  <button
+                    type="button"
+                    onclick={() => selectModelOption(m)}
+                    class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {model === m.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
+                  >
+                    <div class="min-w-0">
+                      <div class="truncate font-medium">{m.name}</div>
+                      <div class="truncate text-[10px] text-text-subtle font-code">
+                        {m.id}{m.contextWindow > 0 ? ` · ${fmtTokens(m.contextWindow)}` : ''}
+                      </div>
+                    </div>
+                    {#if model === m.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}
+                  </button>
+                {/each}
+              {/if}
+            </div>
           {/if}
         </div>
       {/if}
@@ -1051,6 +1096,97 @@
       <button type="button" onclick={clearChat} class="text-[11px] font-semibold text-text-muted underline underline-offset-2 hover:text-text-main cursor-pointer">
         Clear conversation
       </button>
+    {/if}
+    {:else}
+      <div class="space-y-3">
+        {#if lastRequestDump || lastResponseDump || lastHeadersList.length > 0}
+          <div class="space-y-2 rounded-[10px] border border-border-subtle bg-surface-2/60 p-3">
+            <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+              <span>Latest Exchange</span>
+              <div class="flex items-center gap-2 font-code">
+                {#if lastStatus !== null}
+                  <span class={lastStatus >= 400 ? 'text-red-400' : 'text-emerald-400'}>HTTP {lastStatus}</span>
+                {/if}
+                {#if lastLatencyMs !== null}
+                  <span class="text-text-main">{(lastLatencyMs / 1000).toFixed(2)}s</span>
+                {/if}
+              </div>
+            </div>
+            <div class="flex gap-1 border-b border-border-subtle pb-1.5">
+              <button
+                type="button"
+                onclick={() => (inspectTab = 'headers')}
+                class="rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer {inspectTab === 'headers' ? 'bg-brand-500/15 text-brand-400' : 'text-text-muted hover:text-text-main'}"
+              >
+                Headers ({lastHeadersList.length})
+              </button>
+              <button
+                type="button"
+                onclick={() => (inspectTab = 'response')}
+                class="rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer {inspectTab === 'response' ? 'bg-brand-500/15 text-brand-400' : 'text-text-muted hover:text-text-main'}"
+              >
+                Response
+              </button>
+              <button
+                type="button"
+                onclick={() => (inspectTab = 'request')}
+                class="rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer {inspectTab === 'request' ? 'bg-brand-500/15 text-brand-400' : 'text-text-muted hover:text-text-main'}"
+              >
+                Request
+              </button>
+            </div>
+            <div class="max-h-72 overflow-y-auto font-code text-[11px] leading-relaxed">
+              {#if inspectTab === 'headers'}
+                {#if lastHeadersList.length === 0}
+                  <p class="text-text-subtle">(no response headers)</p>
+                {:else}
+                  <div class="space-y-1">
+                    {#each lastHeadersList as h (h.name)}
+                      <div class="flex items-start justify-between gap-2 border-b border-border-subtle/50 pb-1 last:border-0">
+                        <span class="shrink-0 text-brand-400">{h.name}</span>
+                        <span class="break-all text-right text-text-main">{h.value}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              {:else if inspectTab === 'response'}
+                <pre class="whitespace-pre-wrap break-all text-text-main">{lastResponseDump || '(empty)'}</pre>
+              {:else}
+                <pre class="whitespace-pre-wrap break-all text-text-main">{lastRequestDump || '(empty)'}</pre>
+              {/if}
+            </div>
+          </div>
+        {:else}
+          <div class="rounded-[10px] border border-dashed border-border p-6 text-center text-xs text-text-subtle">
+            No logs yet. Send a message in the playground to inspect request, response, and header logs here.
+          </div>
+        {/if}
+
+        {#if messages.some((m) => m.requestJson || m.responseJson || m.errorJson)}
+          <div class="space-y-2">
+            <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+              Conversation Logs
+            </span>
+            <div class="space-y-1.5">
+              {#each messages as m, idx (idx)}
+                {#if m.requestJson || m.responseJson || m.errorJson}
+                  <div class="rounded-[10px] border border-border-subtle bg-surface-2/50 p-2.5 space-y-1.5">
+                    <div class="flex items-center justify-between text-[10px] font-code">
+                      <span class="font-semibold {m.role === 'user' ? 'text-brand-400' : m.error ? 'text-red-400' : 'text-emerald-400'}">
+                        {m.role === 'user' ? 'REQUEST' : m.error ? 'ERROR' : 'RESPONSE'}
+                      </span>
+                      <span class="text-text-subtle">
+                        {m.status ? `HTTP ${m.status}` : ''}{m.latencyMs !== undefined ? ` · ${(m.latencyMs / 1000).toFixed(2)}s` : ''}
+                      </span>
+                    </div>
+                    <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all font-code text-[10px] leading-relaxed text-text-main">{m.requestJson || m.errorJson || m.responseJson}</pre>
+                  </div>
+                {/if}
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
     {/if}
   </aside>
 </div>
