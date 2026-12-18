@@ -759,6 +759,15 @@
       const cacheTok = Number(u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0)
       const totTok = Number(u.total_tokens ?? (inTok + outTok))
       lastUsage = { prompt_tokens: inTok, completion_tokens: outTok, total_tokens: totTok }
+      const publicResponseHeadersObj = Object.fromEntries(
+        Object.entries(responseHeadersObj).filter(([k]) => {
+          const low = k.toLowerCase()
+          return !low.startsWith('x-finalrouter-upstream-') && low !== 'x-finalrouter-provider'
+        }),
+      )
+      if (publicResponseHeadersObj['x-finalrouter-model']) {
+        publicResponseHeadersObj['x-finalrouter-model'] = model
+      }
       const resolvedProvider = responseHeadersObj['x-finalrouter-provider'] || currentProvider
       const resolvedNextProvider = responseHeadersObj['x-finalrouter-next-provider'] || nextProvider
       const resolvedUpstreamUrl = responseHeadersObj['x-finalrouter-upstream-url'] || null
@@ -819,7 +828,7 @@
           headers: resolvedUpstreamHeaders,
           payload: resolvedUpstreamPayload,
         },
-        responseHeaders: responseHeadersObj,
+        responseHeaders: publicResponseHeadersObj,
         fullResponse: fullResponsePayload,
         upstreamResponseHeaders: resolvedUpstreamRespHeaders,
         upstreamResponseMeta: resolvedUpstreamRespMeta,
@@ -856,6 +865,15 @@
       const msg = err instanceof Error ? err.message : String(err)
       const totalMs = Math.round(performance.now() - started)
       lastLatencyMs = totalMs
+      const publicResponseHeadersObj = Object.fromEntries(
+        Object.entries(responseHeadersObj).filter(([k]) => {
+          const low = k.toLowerCase()
+          return !low.startsWith('x-finalrouter-upstream-') && low !== 'x-finalrouter-provider'
+        }),
+      )
+      if (publicResponseHeadersObj['x-finalrouter-model']) {
+        publicResponseHeadersObj['x-finalrouter-model'] = model
+      }
       const resolvedProvider = responseHeadersObj['x-finalrouter-provider'] || currentProvider
       const resolvedNextProvider = responseHeadersObj['x-finalrouter-next-provider'] || nextProvider
       const resolvedUpstreamUrl = responseHeadersObj['x-finalrouter-upstream-url'] || null
@@ -913,7 +931,7 @@
           headers: resolvedUpstreamHeaders,
           payload: resolvedUpstreamPayload,
         },
-        responseHeaders: Object.keys(responseHeadersObj).length > 0 ? responseHeadersObj : null,
+        responseHeaders: Object.keys(publicResponseHeadersObj).length > 0 ? publicResponseHeadersObj : null,
         fullResponse: errorResponsePayload,
         upstreamResponseHeaders: resolvedUpstreamRespHeaders,
         upstreamResponseMeta: resolvedUpstreamRespMeta,
@@ -972,10 +990,10 @@
   }
 </script>
 
-<div class="flex h-[calc(100vh-7rem)] flex-col gap-2.5 lg:flex-row">
+<div class="flex h-[calc(100vh-7rem)] min-w-0 flex-col gap-2.5 overflow-hidden lg:flex-row">
   <!-- Transcript & Request/Response Inspector (Left) -->
-  <div class="flex min-h-0 flex-1 flex-col gap-2">
-    <div class="flex min-h-0 flex-1 flex-col rounded-[10px] border border-border bg-surface">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-surface">
       <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-2.5 py-1.5 lg:hidden">
         <div class="min-w-0 truncate text-xs text-text-muted">
           <span class="font-semibold text-text-main">{selectedUser?.name || 'No user'}</span>
@@ -991,7 +1009,7 @@
           <span>Manage / Logs</span>
         </button>
       </div>
-      <div class="flex-1 space-y-2 overflow-y-auto p-2.5 custom-scrollbar">
+      <div class="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2.5 custom-scrollbar">
         {#if messages.length === 0}
           <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
             <span class="material-symbols-outlined text-[36px] text-text-subtle">forum</span>
@@ -1001,9 +1019,9 @@
           </div>
         {:else}
           {#each messages as message, i (i)}
-            <div class="flex flex-col {message.role === 'user' ? 'items-end' : 'items-start'}">
+            <div class="flex min-w-0 w-full flex-col {message.role === 'user' ? 'items-end' : 'items-start'}">
               <div
-                class="max-w-[85%] whitespace-pre-wrap rounded-[14px] px-4 py-2 text-sm leading-relaxed {message.role === 'user'
+                class="max-w-[85%] min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[14px] px-4 py-2 text-sm leading-relaxed {message.role === 'user'
                   ? 'bg-brand-500/15 text-text-main'
                   : message.error
                     ? 'border border-red-500/30 bg-red-500/10 text-red-300'
@@ -1027,7 +1045,7 @@
                     {@const activeView = activeDebugViewByIndex[i] ?? 'from_user'}
                     {@const activeUserTab = activeUserTabByIndex[i] ?? 'request'}
                     {@const activeUpstreamTab = activeUpstreamTabByIndex[i] ?? 'provider'}
-                    <div class="mt-1.5 w-full max-w-[85%] overflow-hidden rounded-[10px] border border-border bg-surface-2">
+                    <div class="mt-1.5 w-full max-w-[85%] min-w-0 overflow-hidden rounded-[10px] border border-border bg-surface-2">
                       <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface px-2.5 py-2">
                         <div class="flex w-full items-center text-[10px] font-code">
                           <button
@@ -1086,10 +1104,10 @@
                           {/each}
                         {/if}
                       </div>
-                      <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{formatSentViewJson(message.debugInfo, activeView, activeUserTab, activeUpstreamTab)}</pre>
+                      <pre class="max-h-72 min-w-0 max-w-full overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{formatSentViewJson(message.debugInfo, activeView, activeUserTab, activeUpstreamTab)}</pre>
                     </div>
                   {:else}
-                    <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{message.requestJson}</pre>
+                    <pre class="mt-1.5 max-h-72 max-w-[85%] min-w-0 overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{message.requestJson}</pre>
                   {/if}
                 {/if}
               {/if}
@@ -1138,7 +1156,7 @@
                   {#if message.debugInfo}
                     {@const respPerspective = activeResponsePerspectiveByIndex[i] ?? 'from_upstream'}
                     {@const activeTab = activeResponseTabByIndex[i] ?? (respPerspective === 'from_upstream' ? 'upstream_response' : 'full_response')}
-                    <div class="mt-1.5 w-full max-w-[85%] overflow-hidden rounded-[10px] border {message.error ? 'border-red-500/30' : 'border-border'} bg-surface-2">
+                    <div class="mt-1.5 w-full max-w-[85%] min-w-0 overflow-hidden rounded-[10px] border {message.error ? 'border-red-500/30' : 'border-border'} bg-surface-2">
                       <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface px-2.5 py-2">
                         <div class="flex w-full items-center text-[10px] font-code">
                           <button
@@ -1187,12 +1205,12 @@
                           </button>
                         {/each}
                       </div>
-                      <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words p-3 font-code text-[11px] leading-relaxed {message.error && (activeTab === 'full_response' || activeTab === 'upstream_response') ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{formatResponseViewJson(message.debugInfo, activeTab)}</pre>
+                      <pre class="max-h-72 min-w-0 max-w-full overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-3 font-code text-[11px] leading-relaxed {message.error && (activeTab === 'full_response' || activeTab === 'upstream_response') ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{formatResponseViewJson(message.debugInfo, activeTab)}</pre>
                     </div>
                   {:else if message.error && message.errorJson}
-                    <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200 custom-scrollbar">{message.errorJson}</pre>
+                    <pre class="mt-1.5 max-h-72 max-w-[85%] min-w-0 overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200 custom-scrollbar">{message.errorJson}</pre>
                   {:else}
-                    <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{message.responseJson}</pre>
+                    <pre class="mt-1.5 max-h-72 max-w-[85%] min-w-0 overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{message.responseJson}</pre>
                   {/if}
                 {/if}
               {/if}
