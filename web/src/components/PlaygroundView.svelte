@@ -52,6 +52,7 @@
   let selectedCapabilities = $state<string[]>(['text'])
   let openMenu = $state<'user' | 'model' | null>(null)
   let rightTab = $state<'manage' | 'logs'>('manage')
+  let mobileSheetOpen = $state(false)
 
   let allUsers = $state<ResellerUser[]>([])
   let allApiKeys = $state<APIKey[]>([])
@@ -638,11 +639,26 @@
   }
 </script>
 
-<div class="flex h-[calc(100vh-7rem)] flex-col-reverse gap-4 lg:flex-row">
+<div class="flex h-[calc(100vh-7rem)] flex-col gap-2.5 lg:flex-row">
   <!-- Transcript & Request/Response Inspector (Left) -->
-  <div class="flex min-h-0 flex-1 flex-col gap-3">
+  <div class="flex min-h-0 flex-1 flex-col gap-2">
     <div class="flex min-h-0 flex-1 flex-col rounded-[10px] border border-border bg-surface">
-      <div class="flex-1 space-y-3 overflow-y-auto p-4">
+      <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-2.5 py-1.5 lg:hidden">
+        <div class="min-w-0 truncate text-xs text-text-muted">
+          <span class="font-semibold text-text-main">{selectedUser?.name || 'No user'}</span>
+          <span class="mx-1">·</span>
+          <span class="font-code text-[11px]">{selectedModelMeta?.name || model || 'No model'}</span>
+        </div>
+        <button
+          type="button"
+          onclick={() => (mobileSheetOpen = true)}
+          class="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-text-main hover:border-brand-500/50 cursor-pointer"
+        >
+          <span class="material-symbols-outlined text-[14px]">tune</span>
+          <span>Manage / Logs</span>
+        </button>
+      </div>
+      <div class="flex-1 space-y-2 overflow-y-auto p-2.5">
         {#if messages.length === 0}
           <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
             <span class="material-symbols-outlined text-[36px] text-text-subtle">forum</span>
@@ -728,8 +744,8 @@
           {/each}
         {/if}
       </div>
-      <div class="border-t border-border-subtle p-3">
-        <div class="flex items-end gap-2">
+      <div class="border-t border-border-subtle p-2">
+        <div class="flex items-end gap-1.5">
           <textarea
             bind:value={input}
             onkeydown={onKeydown}
@@ -819,9 +835,34 @@
     {/if}
   </div>
 
-  <!-- Right Sidebar Controls & Logs -->
-  <aside class="w-full shrink-0 space-y-4 rounded-[10px] border border-border bg-surface p-4 lg:w-[390px] lg:overflow-y-auto custom-scrollbar">
-    <div class="grid grid-cols-2 rounded-[10px] border border-border bg-surface-2 p-1">
+  <!-- Mobile backdrop for 90% sheet -->
+  {#if mobileSheetOpen}
+    <button
+      type="button"
+      aria-label="Close panel"
+      onclick={() => (mobileSheetOpen = false)}
+      class="fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] lg:hidden"
+    ></button>
+  {/if}
+
+  <!-- Right Sidebar Controls & Logs (90% sheet on mobile, compact sidebar on desktop) -->
+  <aside
+    class="{mobileSheetOpen
+      ? 'fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col rounded-t-[16px] shadow-[var(--shadow-elev)]'
+      : 'hidden'} w-full shrink-0 space-y-2.5 overflow-y-auto border border-border bg-surface p-2.5 custom-scrollbar lg:static lg:flex lg:h-auto lg:w-[390px] lg:flex-col lg:rounded-[10px]"
+  >
+    <div class="flex items-center justify-between gap-2 lg:hidden">
+      <span class="text-[11px] font-semibold uppercase tracking-wide text-text-muted">Playground Panel</span>
+      <button
+        type="button"
+        onclick={() => (mobileSheetOpen = false)}
+        class="inline-flex items-center gap-1 rounded-[8px] border border-border bg-surface-2 px-2 py-1 text-[11px] font-semibold text-text-muted hover:text-text-main cursor-pointer"
+      >
+        <span class="material-symbols-outlined text-[14px]">close</span>
+        <span>Close</span>
+      </button>
+    </div>
+    <div class="grid grid-cols-2 rounded-[10px] border border-border bg-surface-2 p-0.5">
       <button
         type="button"
         onclick={() => (rightTab = 'manage')}
@@ -1034,9 +1075,9 @@
     </div>
 
     <!-- Capabilities (auto-selected from chosen model) -->
-    <div class="space-y-1.5">
+    <div class="space-y-1">
       <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Capabilities</span>
-      <div class="grid grid-cols-2 gap-1.5">
+      <div class="grid grid-cols-2 gap-1">
         {#each CAPABILITIES as cap (cap.id)}
           {@const active = selectedCapabilities.includes(cap.id)}
           <button
@@ -1047,11 +1088,11 @@
                 ? selectedCapabilities.filter((c) => c !== cap.id)
                 : [...selectedCapabilities, cap.id]
             }}
-            class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors cursor-pointer {active
+            class="flex items-center gap-1 rounded-full border px-2 py-1 text-left text-[11px] font-medium transition-colors cursor-pointer {active
               ? 'border-brand-500 bg-brand-500/15 text-brand-400'
               : 'border-border bg-surface-2 text-text-muted hover:border-border-subtle hover:text-text-main'}"
           >
-            <span class="material-symbols-outlined text-[14px]">{cap.icon}</span>
+            <span class="material-symbols-outlined text-[13px]">{cap.icon}</span>
             <span class="truncate">{cap.label}</span>
           </button>
         {/each}
@@ -1059,14 +1100,14 @@
     </div>
 
     <!-- Session Usage Summary -->
-    <div class="rounded-[10px] border border-border-subtle bg-surface-2/60 p-3 space-y-2">
+    <div class="rounded-[10px] border border-border-subtle bg-surface-2/60 p-2 space-y-1.5">
       <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
         <span>Usage Summary</span>
         {#if lastLatencyMs !== null}
           <span class="font-code text-emerald-400">{(lastLatencyMs / 1000).toFixed(2)}s</span>
         {/if}
       </div>
-      <div class="grid grid-cols-2 gap-1.5 font-code text-[11px]">
+      <div class="grid grid-cols-2 gap-1 font-code text-[11px]">
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
           <div class="text-[9px] text-text-subtle uppercase">Input</div>
           <div class="font-semibold text-text-main">{sessionUsage.input.toLocaleString()}</div>
@@ -1098,9 +1139,9 @@
       </button>
     {/if}
     {:else}
-      <div class="space-y-3">
+      <div class="space-y-2">
         {#if lastRequestDump || lastResponseDump || lastHeadersList.length > 0}
-          <div class="space-y-2 rounded-[10px] border border-border-subtle bg-surface-2/60 p-3">
+          <div class="space-y-1.5 rounded-[10px] border border-border-subtle bg-surface-2/60 p-2">
             <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
               <span>Latest Exchange</span>
               <div class="flex items-center gap-2 font-code">
