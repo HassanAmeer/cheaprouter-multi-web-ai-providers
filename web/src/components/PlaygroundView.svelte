@@ -923,21 +923,12 @@
       </div>
     </label>
 
-    <!-- User's Assigned Plan (Auto-selected, read-only) -->
-    <div class="space-y-1.5">
-      <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Assigned Plan</span>
-      <div class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border-subtle bg-surface-2/60 px-3 py-2 text-xs text-text-main">
-        <span class="truncate font-medium">
-          {selectedPlan
-            ? `${selectedPlan.name} (${selectedPlan.modelRules?.length ?? selectedPlan.allowedModels?.length ?? 0} models)`
-            : selectedUser
-              ? `${selectedUser.planTier || 'No plan assigned'}`
-              : 'Auto-selected with user'}
-        </span>
-        {#if selectedPlan}
-          <span class="rounded-full bg-brand-500/15 px-2 py-0.5 text-[10px] font-semibold text-brand-400 shrink-0">Auto</span>
-        {/if}
-      </div>
+    <!-- User's Assigned Plan (Static text) -->
+    <div class="flex items-center justify-between gap-2 px-0.5 text-xs">
+      <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Assigned Plan</span>
+      <span class="font-semibold text-text-main">
+        {selectedPlan?.name || selectedUser?.planTier || '—'}
+      </span>
     </div>
 
     <!-- AI Model Selector -->
