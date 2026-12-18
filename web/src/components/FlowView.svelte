@@ -126,8 +126,8 @@
           tag: 'Optional',
           text: 'Create or edit pricing plans (Starter, Pro, or custom) directly inside the expanded project section — with Old vs. Current Price ($ USD), Offer Badge (e.g. 50% OFF), Recommended toggle, Announcement Message, and HTML descriptions.',
           paragraphs: [
-            'When creating or editing a plan, models and combos are loaded directly from Pipe Models (showing custom names and custom IDs/aliases when configured, or original ones otherwise).',
-            'Select which models belong to each plan and set per-model Token Limits (in millions) and Requests Per Minute (RPM) limits (0 = Unlimited) for each plan.',
+            'When creating or editing a plan, models and combos are loaded directly from Pipe Models (using their auto-populated custom names and custom IDs/aliases). Any updates in Pipe Models automatically sync to Plans, Limits, API Keys, and Playground.',
+            'Select which models belong to each plan and set per-model Token Limits (in millions) and Requests Per Minute (RPM) limits (0 = Unlimited; enforced on /v1/chat/completions with 429 rate_limit_error). Configure error handling across 12 HTTP status codes (400–504) branded with your Project Title, or leave a status message empty to pass through the original error.',
           ],
         },
         {
@@ -164,8 +164,8 @@
           summary: 'Control which models and combos pass through to clients, and configure their identity, context, pricing, offers, token pools, RPM, and exhaustion rules in one place.',
           bullets: [
             'Toggle Active ON/OFF per model or bulk-toggle — disabled models stay hidden from clients and plans.',
-            'Expand any model card to set Custom Model Name, Custom Model ID / Alias, Context Window, Input/Cache/Output Context, Input/Cache/Output $/1M pricing ($0 = FREE, >0 = PAID), and Offer Message.',
-            'Configure per-model Token Pool (M), Consumed tracking, Reset Window (Lifetime / Monthly / Weekly / Daily), RPM limit (0 = Unlimited), and On Exhaustion (Return Error with custom message or Silent Fallback to another model/combo), plus run live ping tests.',
+            'Expand any model card to set Custom Model Name, Custom Model ID / Alias, Context Window, Input/Cache/Output Context (all auto-populated from original values by default and fetched/saved from custom fields), Input/Cache/Output $/1M pricing ($0 = FREE, >0 = PAID), and Offer Message. Updates sync automatically to Plans, Limits, API Keys, and Playground.',
+            'Configure per-model Token Pool (M), Consumed tracking, Reset Window (Lifetime / Monthly / Weekly / Daily), RPM limit (0 = Unlimited), and On Exhaustion (Return Error across 400–504 status codes or Silent Fallback; leave error message empty for original error), plus run live ping tests.',
           ],
           tab: 'pipe-models',
           actionLabel: 'Open Pipe Models',
@@ -197,7 +197,7 @@
         {
           label: 'Plan & Status Visibility',
           text: 'View which Plan each user selected, how many custom providers they have connected, and which ones are enabled or disabled — with full pause/resume/revoke controls.',
-          info: 'Users & Keys acts as the live reseller/client registry synced with your external website through the CheapRouter API.',
+          info: 'API requests authenticate solely via Authorization: Bearer <key>; project, plan, allowed models, RPM limits, and token budgets are resolved automatically from the API key without sending project/plan maps or X-Plan-Id headers.',
         },
       ],
       tab: 'users',
@@ -237,7 +237,7 @@
         {
           label: 'Dev Tools (Project)',
           tag: 'Optional',
-          text: 'Token Saver (RTK + Caveman compression), Playground (live chat testing), and CLI Tools (one-click config for Claude Code, Codex, OpenCode).',
+          text: 'Token Saver (RTK + Caveman compression), Playground (live chat testing with From User API & To Upstream Router views showing Provider config, baseUrl, masked token, Headers, and Payload), and CLI Tools (one-click config for Claude Code, Codex, OpenCode).',
         },
         {
           label: 'Settings (Bottom Sidebar)',
