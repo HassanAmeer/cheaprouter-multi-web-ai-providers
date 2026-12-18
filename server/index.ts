@@ -568,6 +568,31 @@ Bun.serve({
       }
 
       // Enforce per-plan / per-key RPM limit (0 = unlimited)
+      const projectId = String(matchedPlan?.websiteId || userRow?.subdomain || userRow?.id || '').trim()
+      const resolveCustomStatusError = async (statusCode: number): Promise<string | null> => {
+        if (!projectId) return null
+        const limits = await ensureSeeded('limits', '/api/limits', 'limits')
+        const fullTarget = resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase() : requestedModel.toLowerCase()
+        const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
+        const candidateKeys = new Set([fullTarget, requestedModel.toLowerCase(), resolvedModelId.toLowerCase(), aliasLower].filter(Boolean))
+        const projectLimits = limits.filter((l) => String(l.userId || '').trim().toLowerCase() === projectId.toLowerCase())
+        const matchedLim =
+          projectLimits.find((l) => candidateKeys.has(String(l.targetId || '').trim().toLowerCase())) ||
+          projectLimits[0]
+        if (!matchedLim || (matchedLim.onExhaustion && String(matchedLim.onExhaustion) !== 'error')) return null
+        const codeStr = String(statusCode)
+        const map = matchedLim.customErrorMessages as Record<string, unknown> | undefined
+        if (map && typeof map[codeStr] === 'string' && map[codeStr].trim()) {
+          return map[codeStr].trim()
+        }
+        const configuredCode = String(matchedLim.customErrorStatus || '').trim()
+        const configuredMsg = String(matchedLim.customErrorMessage || '').trim()
+        if (configuredMsg && (configuredCode === codeStr || (!configuredCode && statusCode === 429))) {
+          return configuredMsg
+        }
+        return null
+      }
+
       const effectiveRpm = Number(matchedPlan?.rpmLimit ?? keyRow?.rateLimitRpm ?? 0)
       if (effectiveRpm > 0 && rawKey) {
         const nowMs = Date.now()
@@ -576,10 +601,11 @@ Bun.serve({
         if (!g.__rpmBuckets) g.__rpmBuckets = new Map()
         const recent = (g.__rpmBuckets.get(bucketKey) || []).filter((ts) => nowMs - ts < 60_000)
         if (recent.length >= effectiveRpm) {
+          const custom429 = await resolveCustomStatusError(429)
           return json(
             {
               error: {
-                message: `Rate limit exceeded (${effectiveRpm} RPM) for plan "${matchedPlan?.name || 'default'}"`,
+                message: custom429 || `Rate limit exceeded (${effectiveRpm} RPM) for plan "${matchedPlan?.name || 'default'}"`,
                 type: 'rate_limit_error',
               },
             },
@@ -725,12 +751,26 @@ Bun.serve({
           responseHeaders: verifyHeaders,
           responseBody: resPayload,
         })
-        return json(resPayload, upstreamRes.status, verifyHeaders)
+        let clientPayload: unknown = resPayload
+        if (!upstreamRes.ok) {
+          const customErrMsg = await resolveCustomStatusError(upstreamRes.status)
+          if (customErrMsg) {
+            clientPayload = {
+              error: {
+                message: customErrMsg,
+                type: 'custom_error',
+                code: String(upstreamRes.status),
+              },
+            }
+          }
+        }
+        return json(clientPayload, upstreamRes.status, verifyHeaders)
       } catch (err) {
         const latencyMs = Date.now() - started
         verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
         verifyHeaders['X-FinalRouter-Status'] = 'upstream_error'
-        const errBody = { error: { message: err instanceof Error ? err.message : 'Upstream request failed' } }
+        const custom502 = await resolveCustomStatusError(502)
+        const errBody = { error: { message: custom502 || (err instanceof Error ? err.message : 'Upstream request failed') } }
         pushTraceLog({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           time: new Date().toISOString(),

@@ -59,6 +59,8 @@ export interface ModelLimitPolicy {
   onExhaustion: 'error' | 'fallback'
   fallbackTarget?: string
   customErrorMessage?: string
+  customErrorStatus?: string
+  customErrorMessages?: Record<string, string>
   isActive: boolean
   userId?: string
   createdAt: string

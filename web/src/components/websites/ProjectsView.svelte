@@ -143,6 +143,8 @@
     onExhaustion: 'error' | 'fallback'
     fallbackTarget: string
     customErrorMessage: string
+    customErrorStatus?: string
+    customErrorMessages?: Record<string, string>
   }
 
   let projectLimits = $state<ModelLimitPolicy[]>([])
@@ -287,10 +289,14 @@
         if (limitsList.length > 0) {
           const first = limitsList[0]
           globalOnExhaustion = first.onExhaustion || 'error'
+          const savedCode = (first.customErrorStatus || '').trim() as ErrorStatusCode
           const savedMsg = first.customErrorMessage?.trim() || ''
-          const matchedCode = (['429', '402', '403', '503'] as ErrorStatusCode[]).find((code) => savedMsg.startsWith(code))
+          const matchedCode =
+            savedCode && savedCode in ERROR_STATUS_DEFAULTS
+              ? savedCode
+              : (Object.keys(ERROR_STATUS_DEFAULTS) as ErrorStatusCode[]).find((code) => savedMsg.startsWith(code))
           globalErrorStatus = matchedCode || '429'
-          globalCustomError = savedMsg
+          globalCustomError = first.customErrorMessages?.[globalErrorStatus] ?? savedMsg
           globalFallbackTarget = first.fallbackTarget || ''
         } else {
           globalOnExhaustion = 'error'
@@ -342,6 +348,8 @@
         onExhaustion: matchedLim?.onExhaustion || 'error',
         fallbackTarget: matchedLim?.fallbackTarget || '',
         customErrorMessage: matchedLim?.customErrorMessage?.trim() || '',
+        customErrorStatus: matchedLim?.customErrorStatus,
+        customErrorMessages: matchedLim?.customErrorMessages,
       }
     }
     limitDrafts = nextLimitDrafts
@@ -361,6 +369,12 @@
         curationModels.map((m) => {
           const key = `${m.providerId}::${m.originalModelId}`
           const draft = limitDrafts[key]
+          const nextMap: Record<string, string> = { ...(draft?.customErrorMessages || {}) }
+          if (customMsg) {
+            nextMap[globalErrorStatus] = customMsg
+          } else {
+            delete nextMap[globalErrorStatus]
+          }
           return api.saveLimit({
             ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
             targetType: m.providerId === 'combo' ? 'combo' : 'model',
@@ -374,6 +388,8 @@
             onExhaustion: globalOnExhaustion,
             fallbackTarget: fallback,
             customErrorMessage: customMsg,
+            customErrorStatus: globalErrorStatus,
+            customErrorMessages: nextMap,
             isActive: m.isActive,
             userId: selectedProject.id,
           })
@@ -386,6 +402,11 @@
           draft.onExhaustion = globalOnExhaustion
           draft.fallbackTarget = fallback
           draft.customErrorMessage = customMsg
+          draft.customErrorStatus = globalErrorStatus
+          const nextMap: Record<string, string> = { ...(draft.customErrorMessages || {}) }
+          if (customMsg) nextMap[globalErrorStatus] = customMsg
+          else delete nextMap[globalErrorStatus]
+          draft.customErrorMessages = nextMap
           if (results[idx]?.limit?.id) {
             draft.id = results[idx].limit.id
           }
@@ -1408,8 +1429,14 @@
                       onclick={() => {
                         const nextCode = code as ErrorStatusCode
                         globalErrorStatus = nextCode
-                        if (globalCustomError.trim()) {
-                          globalCustomError = getBrandedErrorMessage(nextCode)
+                        const first = projectLimits[0]
+                        const savedForCode = first?.customErrorMessages?.[nextCode]
+                        if (savedForCode !== undefined) {
+                          globalCustomError = savedForCode
+                        } else if (first?.customErrorStatus === nextCode && first?.customErrorMessage) {
+                          globalCustomError = first.customErrorMessage
+                        } else {
+                          globalCustomError = ''
                         }
                         openGlobalDropdown = null
                       }}
