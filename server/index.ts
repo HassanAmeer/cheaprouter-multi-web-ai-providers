@@ -1063,9 +1063,12 @@ Bun.serve({
     // Database Management: Overview, Export/Backup, Import, Seed Demo Data, Format
     if (pathname === '/api/database/overview' && method === 'GET') {
       const counts: Record<string, number> = {
-        users: (db.query('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt,
+        projects: (db.query("SELECT COUNT(*) as cnt FROM users WHERE email IS NULL OR email NOT LIKE '%@%'").get() as { cnt: number }).cnt,
+        users: (db.query("SELECT COUNT(*) as cnt FROM users WHERE email LIKE '%@%'").get() as { cnt: number }).cnt,
         apiKeys: (db.query('SELECT COUNT(*) as cnt FROM api_keys').get() as { cnt: number }).cnt,
         settings: (db.query('SELECT COUNT(*) as cnt FROM settings').get() as { cnt: number }).cnt,
+        usageLogs: (db.query('SELECT COUNT(*) as cnt FROM usage_logs').get() as { cnt: number }).cnt,
+        cacheEntries: (db.query('SELECT COUNT(*) as cnt FROM cache_entries').get() as { cnt: number }).cnt,
       }
       const resCounts = db
         .query('SELECT collection, COUNT(*) as cnt FROM resources GROUP BY collection')
@@ -1087,17 +1090,17 @@ Bun.serve({
         dbBytes,
         walBytes,
         counts: {
-          projects: counts.websites || 0,
+          projects: counts.projects || 0,
           providers: (counts.connections || 0) + (counts['provider-nodes'] || 0),
           connections: counts.connections || 0,
           providerNodes: counts['provider-nodes'] || 0,
           combos: counts.combos || 0,
-          limits: counts.limits || 0,
           pipeModels: (counts['custom-models'] || 0) + (counts['curation-models'] || 0),
           users: counts.users || 0,
           apiKeys: counts.apiKeys || 0,
           plans: counts.plans || 0,
-          proxyPools: counts['proxy-pools'] || 0,
+          usageLogs: counts.usageLogs || 0,
+          cacheEntries: counts.cacheEntries || 0,
           settings: counts.settings || 0,
         },
       })
@@ -1106,6 +1109,8 @@ Bun.serve({
     if (pathname === '/api/database/export' && method === 'GET') {
       const users = db.query('SELECT * FROM users').all()
       const apiKeys = db.query('SELECT * FROM api_keys').all()
+      const usageLogs = db.query('SELECT * FROM usage_logs').all()
+      const cacheEntries = db.query('SELECT * FROM cache_entries').all()
       const settings = getAllSettings()
       const resourceRows = db.query('SELECT collection, id, data, sortOrder, updatedAt FROM resources').all() as Array<{
         collection: string
@@ -1120,11 +1125,13 @@ Bun.serve({
         resources[r.collection].push(JSON.parse(r.data))
       }
       return json({
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         journalMode,
         users,
         api_keys: apiKeys,
+        usage_logs: usageLogs,
+        cache_entries: cacheEntries,
         settings,
         resources,
       })
@@ -1137,7 +1144,7 @@ Bun.serve({
 
       db.transaction(() => {
         if (mode === 'replace') {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM cache_entries;')
         }
         if (Array.isArray(body.users)) {
           const insUser = db.prepare(`
@@ -1220,6 +1227,54 @@ Bun.serve({
             })
           }
         }
+        if (Array.isArray(body.usage_logs)) {
+          const insLog = db.prepare(`
+            INSERT OR REPLACE INTO usage_logs (
+              id, userId, apiKeyId, provider, model, promptTokens, completionTokens,
+              cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          for (const raw of body.usage_logs) {
+            if (!raw || typeof raw !== 'object') continue
+            const l = raw as Record<string, unknown>
+            insLog.run(
+              String(l.id || `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+              l.userId ? String(l.userId) : null,
+              l.apiKeyId ? String(l.apiKeyId) : null,
+              String(l.provider || 'direct'),
+              String(l.model || 'unknown'),
+              Number(l.promptTokens || 0),
+              Number(l.completionTokens || 0),
+              Number(l.cachedTokens || 0),
+              Number(l.savedTokens || 0),
+              Number(l.costMicros || 0),
+              Number(l.latencyMs || 0),
+              Number(l.status || 200),
+              String(l.createdAt || now),
+            )
+          }
+        }
+        if (Array.isArray(body.cache_entries)) {
+          const insCache = db.prepare(`
+            INSERT OR REPLACE INTO cache_entries (
+              id, provider, model, promptHash, hits, savedTokens, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          for (const raw of body.cache_entries) {
+            if (!raw || typeof raw !== 'object') continue
+            const c = raw as Record<string, unknown>
+            insCache.run(
+              String(c.id || `ce_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+              c.provider ? String(c.provider) : null,
+              c.model ? String(c.model) : null,
+              c.promptHash ? String(c.promptHash) : null,
+              Number(c.hits || 0),
+              Number(c.savedTokens || 0),
+              String(c.createdAt || now),
+              String(c.updatedAt || now),
+            )
+          }
+        }
       })()
 
       return json({ success: true, mode })
@@ -1236,19 +1291,16 @@ Bun.serve({
 
       db.transaction(() => {
         if (formatAll) {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM cache_entries;')
           return
         }
         const colMap: Record<string, string[]> = {
-          projects: ['websites'],
           providers: ['connections', 'provider-nodes'],
           combos: ['combos'],
-          limits: ['limits'],
           pipeModels: ['custom-models', 'curation-models'],
           guardrails: ['guardrail-policies'],
           jailbreak: ['jailbreak-presets'],
           plans: ['plans'],
-          proxyPools: ['proxy-pools'],
         }
         for (const cat of categories) {
           const cols = colMap[cat]
@@ -1257,8 +1309,21 @@ Bun.serve({
               db.prepare('DELETE FROM resources WHERE collection = ?').run(c)
             }
           }
+          if (cat === 'projects') {
+            db.prepare('DELETE FROM resources WHERE collection = ?').run('websites')
+            db.exec("DELETE FROM users WHERE email IS NULL OR email NOT LIKE '%@%';")
+          }
           if (cat === 'users') {
-            db.exec('DELETE FROM api_keys; DELETE FROM users;')
+            db.exec("DELETE FROM users WHERE email LIKE '%@%';")
+          }
+          if (cat === 'apiKeys') {
+            db.exec('DELETE FROM api_keys;')
+          }
+          if (cat === 'usageLogs') {
+            db.exec('DELETE FROM usage_logs;')
+          }
+          if (cat === 'cacheEntries') {
+            db.exec('DELETE FROM cache_entries;')
           }
           if (cat === 'settings') {
             db.exec('DELETE FROM settings;')
@@ -1958,19 +2023,51 @@ Bun.serve({
     // Settings (SQLite only)
     if (pathname === '/api/settings') {
       if (method === 'GET') {
+        const all = { ...getAllSettings() }
+        const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
+        delete all.adminPasswordHash
+        delete all.adminPassword
+        delete all.authSessionToken
+        delete all.currentPassword
+        delete all.newPassword
         return json({
           customProvidersAllowed: true,
           requireLogin: false,
-          ...getAllSettings(),
+          hasPassword,
+          ...all,
         })
       }
       if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
         const body = await readBody(req)
         const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        if (typeof body.newPassword === 'string' && body.newPassword.length > 0) {
+          if (body.newPassword.length < 4) {
+            return json({ error: 'New password must be at least 4 characters' }, 400)
+          }
+          const all = getAllSettings()
+          const storedHash = typeof all.adminPasswordHash === 'string' ? all.adminPasswordHash : ''
+          const legacyPlain = typeof all.adminPassword === 'string' ? all.adminPassword : ''
+          const curPw = String(body.currentPassword || '')
+          if (storedHash) {
+            const ok = await Bun.password.verify(curPw, storedHash)
+            if (!ok) return json({ error: 'Current password is incorrect' }, 401)
+          } else if (legacyPlain && curPw !== legacyPlain) {
+            return json({ error: 'Current password is incorrect' }, 401)
+          }
+          const hashed = await Bun.password.hash(body.newPassword)
+          upsert.run('adminPasswordHash', JSON.stringify(hashed))
+          db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run('adminPassword', 'currentPassword', 'newPassword')
+        }
         for (const [k, v] of Object.entries(body)) {
+          if (k === 'currentPassword' || k === 'newPassword' || k === 'adminPassword' || k === 'adminPasswordHash' || k === 'authSessionToken') continue
           upsert.run(k, JSON.stringify(v))
         }
-        return json({ success: true, ...getAllSettings() })
+        const refreshed = { ...getAllSettings() }
+        const hasPassword = Boolean(refreshed.adminPasswordHash || refreshed.adminPassword || process.env.ADMIN_PASSWORD)
+        delete refreshed.adminPasswordHash
+        delete refreshed.adminPassword
+        delete refreshed.authSessionToken
+        return json({ success: true, hasPassword, ...refreshed })
       }
     }
 
@@ -3059,31 +3156,82 @@ Bun.serve({
       if (res) return res
     }
 
-    // Auth Login / Logout / Status (SQLite settings)
+    // Auth Login / Logout / Status / Change Password (SQLite settings with Bun.password hashing & 30-min session)
+    const SESSION_TTL_SECONDS = 30 * 60
+    const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000
+
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body = await readBody(req)
       const all = getAllSettings()
-      const expected = typeof all.adminPassword === 'string' && all.adminPassword ? all.adminPassword : process.env.ADMIN_PASSWORD || ''
+      const storedHash = typeof all.adminPasswordHash === 'string' ? all.adminPasswordHash : ''
+      const legacyPlain = typeof all.adminPassword === 'string' ? all.adminPassword : ''
+      const envPlain = process.env.ADMIN_PASSWORD || ''
       const password = String(body.password || '')
-      if (expected && password !== expected) {
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
+
+      const verifyPw = async (candidate: string): Promise<boolean> => {
+        if (storedHash) return await Bun.password.verify(candidate, storedHash)
+        if (legacyPlain) return candidate === legacyPlain
+        if (envPlain) return candidate === envPlain
+        return true
+      }
+
+      const hasPassword = Boolean(storedHash || legacyPlain || envPlain)
+      if (hasPassword && !(await verifyPw(password))) {
         return json({ error: 'Invalid password' }, 401)
       }
-      const token = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      if (newPassword) {
+        if (newPassword.length < 4) {
+          return json({ error: 'New password must be at least 4 characters' }, 400)
+        }
+        const hashed = await Bun.password.hash(newPassword)
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('adminPasswordHash', JSON.stringify(hashed))
+        db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run('adminPassword', 'currentPassword', 'newPassword')
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('requireLogin', JSON.stringify(true))
+      } else if (legacyPlain && password === legacyPlain) {
+        const hashed = await Bun.password.hash(password)
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('adminPasswordHash', JSON.stringify(hashed))
+        db.prepare('DELETE FROM settings WHERE key = ?').run('adminPassword')
+      }
+
+      const token = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+      const expiresAt = Date.now() + SESSION_TTL_MS
       db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
-        'authSessionToken',
-        JSON.stringify(token),
+        'authSession',
+        JSON.stringify({ token, expiresAt }),
       )
-      return new Response(JSON.stringify({ ok: true, authenticated: true, token }), {
+      return new Response(JSON.stringify({ success: true, ok: true, authenticated: true, token, expiresAt }), {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
-          'Set-Cookie': `fr_session=${token}; Path=/; HttpOnly; SameSite=Lax`,
+          'Set-Cookie': `fr_session=${token}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax`,
           'Access-Control-Allow-Origin': '*',
         },
       })
     }
+    if (pathname === '/api/auth/change-password' && method === 'POST') {
+      const body = await readBody(req)
+      const all = getAllSettings()
+      const storedHash = typeof all.adminPasswordHash === 'string' ? all.adminPasswordHash : ''
+      const legacyPlain = typeof all.adminPassword === 'string' ? all.adminPassword : ''
+      const currentPassword = String(body.currentPassword || '')
+      const newPassword = String(body.newPassword || '')
+      if (!newPassword || newPassword.length < 4) {
+        return json({ error: 'New password must be at least 4 characters' }, 400)
+      }
+      if (storedHash) {
+        const ok = await Bun.password.verify(currentPassword, storedHash)
+        if (!ok) return json({ error: 'Current password is incorrect' }, 401)
+      } else if (legacyPlain && currentPassword !== legacyPlain) {
+        return json({ error: 'Current password is incorrect' }, 401)
+      }
+      const hashed = await Bun.password.hash(newPassword)
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('adminPasswordHash', JSON.stringify(hashed))
+      db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run('adminPassword', 'currentPassword', 'newPassword')
+      return json({ success: true, ok: true })
+    }
     if (pathname === '/api/auth/logout' && method === 'POST') {
-      db.prepare('DELETE FROM settings WHERE key = ?').run('authSessionToken')
+      db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run('authSession', 'authSessionToken')
       return new Response(JSON.stringify({ ok: true, authenticated: false }), {
         status: 200,
         headers: {
@@ -3095,11 +3243,22 @@ Bun.serve({
     }
     if (pathname === '/api/auth/status') {
       const all = getAllSettings()
-      const requireLogin = Boolean(all.requireLogin)
+      const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
       const cookie = req.headers.get('cookie') || ''
-      const sessionToken = typeof all.authSessionToken === 'string' ? all.authSessionToken : ''
-      const hasValidSession = !requireLogin || (Boolean(sessionToken) && cookie.includes(`fr_session=${sessionToken}`))
-      return json({ authenticated: hasValidSession, requireLogin })
+      const sess = all.authSession as { token?: string; expiresAt?: number } | undefined
+      const sessionValid =
+        Boolean(sess?.token) &&
+        typeof sess?.expiresAt === 'number' &&
+        sess.expiresAt > Date.now() &&
+        cookie.includes(`fr_session=${sess.token}`)
+      return json({
+        authenticated: sessionValid,
+        requireLogin: true,
+        hasPassword,
+        defaultPasswordActive: false,
+        authMode: 'password',
+        sessionExpiresAt: sessionValid ? sess?.expiresAt : null,
+      })
     }
 
     // Live Provider & Model Tests (using SQLite provider-nodes & connections)
@@ -3745,26 +3904,53 @@ Bun.serve({
       })
     }
 
+    const formatRequestDetailItem = (r: Record<string, unknown>) => {
+      const code = Number(r.status || 200)
+      const latencyMs = Number(r.latencyMs || 0)
+      const pTok = Number(r.promptTokens || 0)
+      const cTok = Number(r.completionTokens || 0)
+      const caTok = Number(r.cachedTokens || 0)
+      const sTok = Number(r.savedTokens || 0)
+      return {
+        id: String(r.id || ''),
+        timestamp: String(r.createdAt || ''),
+        provider: String(r.provider || 'direct'),
+        model: String(r.model || ''),
+        status: code < 400 ? 'ok' : String(code),
+        statusCode: code,
+        latency: { total: latencyMs, ttft: null },
+        latencyMs,
+        tokens: {
+          prompt_tokens: pTok,
+          completion_tokens: cTok,
+          cached_tokens: caTok,
+          saved_tokens: sTok,
+        },
+        promptTokens: pTok,
+        completionTokens: cTok,
+        cachedTokens: caTok,
+        savedTokens: sTok,
+        cost: Number(r.costMicros || 0) / 1_000_000,
+        apiKey: r.apiKeyId ? String(r.apiKeyId) : 'Default',
+        apiKeyId: r.apiKeyId ? String(r.apiKeyId) : '',
+        userId: r.userId ? String(r.userId) : '',
+      }
+    }
+
+    if (pathname.startsWith('/api/usage/request-details/') && method === 'GET') {
+      const id = decodeURIComponent(pathname.slice('/api/usage/request-details/'.length))
+      const row = db.query('SELECT * FROM usage_logs WHERE id = ?').get(id) as Record<string, unknown> | null
+      if (!row) return json({ error: 'Request detail not found' }, 404)
+      return json({ ok: true, detail: formatRequestDetailItem(row) })
+    }
+
     if (pathname === '/api/usage/request-details') {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50)))
       const offset = Math.max(0, Number(url.searchParams.get('offset') || 0))
       const windowParam = url.searchParams.get('window') || url.searchParams.get('period') || 'all'
       const targetUserId = url.searchParams.get('userId')
       const { rows } = queryScopedUsageRows(windowParam, targetUserId)
-      const slice = rows.slice(offset, offset + limit).map((r) => ({
-        id: String(r.id || ''),
-        timestamp: String(r.createdAt || ''),
-        provider: String(r.provider || 'direct'),
-        model: String(r.model || ''),
-        status: Number(r.status || 200),
-        latencyMs: Number(r.latencyMs || 0),
-        promptTokens: Number(r.promptTokens || 0),
-        completionTokens: Number(r.completionTokens || 0),
-        cachedTokens: Number(r.cachedTokens || 0),
-        savedTokens: Number(r.savedTokens || 0),
-        apiKeyId: r.apiKeyId ? String(r.apiKeyId) : '',
-        userId: r.userId ? String(r.userId) : '',
-      }))
+      const slice = rows.slice(offset, offset + limit).map(formatRequestDetailItem)
       return json({ ok: true, details: slice, total: rows.length, limit, offset })
     }
     if (pathname === '/api/cache/entries') {
@@ -3806,26 +3992,35 @@ Bun.serve({
       const { userIds } = resolveUsageScope(targetUserId)
       const rows = (
         userIds && userIds.length > 0
-          ? db.query(`SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys WHERE userId IN (${userIds.map(() => '?').join(',')}) ORDER BY usedTokens DESC`).all(...userIds)
-          : db.query('SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys ORDER BY usedTokens DESC').all()
+          ? db.query(`SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys WHERE userId IN (${userIds.map(() => '?').join(',')}) ORDER BY usedTokens DESC, usedCount DESC LIMIT 10`).all(...userIds)
+          : db.query('SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys ORDER BY usedTokens DESC, usedCount DESC LIMIT 10').all()
       ) as Array<Record<string, unknown>>
+      const keys = rows.map((r) => ({
+        id: String(r.id || ''),
+        name: String(r.name || ''),
+        key: String(r.keyDisplay || ''),
+        keyDisplay: String(r.keyDisplay || ''),
+        active: r.isActive === 1,
+        requests: Number(r.usedCount || 0),
+        errors: 0,
+        promptTokens: Number(r.usedTokens || 0),
+        completionTokens: 0,
+        cachedTokens: 0,
+        cost: 0,
+        lastUsed: '',
+      }))
+      const totals = {
+        requests: keys.reduce((s, k) => s + k.requests, 0),
+        promptTokens: keys.reduce((s, k) => s + k.promptTokens, 0),
+        completionTokens: 0,
+        cachedTokens: 0,
+        cost: 0,
+      }
       return json({
         ok: true,
         data: rows,
-        keys: rows.map((r) => ({
-          id: String(r.id || ''),
-          name: String(r.name || ''),
-          key: String(r.keyDisplay || ''),
-          keyDisplay: String(r.keyDisplay || ''),
-          active: r.isActive === 1,
-          requests: Number(r.usedCount || 0),
-          errors: 0,
-          promptTokens: Number(r.usedTokens || 0),
-          completionTokens: 0,
-          cachedTokens: 0,
-          cost: 0,
-          lastUsed: '',
-        })),
+        keys,
+        totals,
       })
     }
     if (pathname === '/api/analytics/compression') {

@@ -179,63 +179,78 @@
   const passwordAvailable = $derived(authMode === 'password' || authMode === 'both' || !ssoAvailable)
 </script>
 
-<div class="min-h-screen flex items-center justify-center bg-bg p-4 relative overflow-hidden">
-  <div class="landing-grid absolute inset-0 pointer-events-none" aria-hidden="true"></div>
+<div class="min-h-screen flex items-center justify-center bg-black p-4 relative overflow-hidden">
+  <img
+    src="/login-bg.jpg"
+    alt=""
+    aria-hidden="true"
+    class="login-bg-rise pointer-events-none select-none fixed inset-0 w-full h-full object-cover object-bottom"
+  />
+  <div
+    class="pointer-events-none fixed inset-0 bg-gradient-to-b from-black/55 via-black/20 to-transparent"
+    aria-hidden="true"
+  ></div>
 
-  <div class="relative z-10 w-full max-w-md">
+  <div class="relative z-10 w-full max-w-[390px]">
     {#if hasPassword === null}
       <div class="text-center">
-        <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-        <p class="text-text-muted mt-4">Loading...</p>
+        <div class="inline-block animate-spin rounded-full h-8 w-8 border-2 border-brand-500/20 border-t-brand-500"></div>
+        <p class="text-text-muted mt-4 text-sm">Loading...</p>
       </div>
     {:else}
-      <div class="text-center mb-8 flex flex-col items-center">
-        <div class="size-14 rounded-2xl bg-surface border border-border-subtle shadow-[var(--shadow-warm)] flex items-center justify-center p-2.5 mb-4">
-          <img src="/favicon.svg" alt="cheaprouter-go" class="w-full h-full object-contain" />
-        </div>
-        <h1 class="text-3xl font-bold text-primary mb-2">cheaprouter-go</h1>
-        <p class="text-text-muted">
-          {#if samlAvailable}
-            Sign in with SAML 2.0 Single Sign-On
-          {:else if oidcAvailable}
-            Sign in with your OIDC provider to access the dashboard
-          {:else}
-            Enter your password to access the dashboard
-          {/if}
-        </p>
+      <!-- CheapRouter Logo & Branding -->
+      <div class="login-logo-drop text-center mb-7 flex flex-col items-center">
+        <img src="/logo.png" alt="CheapRouter" class="size-32 object-contain mb-3 drop-shadow-[0_12px_32px_rgba(168,85,247,0.35)]" />
+        <h1 class="cheaprouter-shimmer text-5xl font-extrabold tracking-tight leading-tight">CheapRouter</h1>
       </div>
 
-      <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
-        {#if mustChange}
+      <!-- Transparent gradient blurry glass card -->
+      <div class="login-card-rise bg-gradient-to-b from-white/[0.10] via-brand-500/[0.08] to-black/30 backdrop-blur-2xl border border-white/15 rounded-[28px] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)] p-6">
+        {#if mustChange || !hasPassword}
           <form onsubmit={handleSetNewPassword} class="flex flex-col gap-4">
-            <p class="text-sm text-amber-600 dark:text-amber-400 text-center">
-              Set a new password before accessing the dashboard remotely.
-            </p>
             <div class="flex flex-col gap-2">
-              <label for="login-new-password" class="text-sm font-medium text-text-main">New password</label>
-              <input
-                id="login-new-password"
-                type="password"
-                placeholder="Enter new password"
-                bind:value={newPassword}
-                required
-                data-login-focus
-                class="w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-1 focus:ring-brand-500/20 focus:border-brand-500/40 transition-colors"
-              />
+              <label for="login-new-password" class="text-[12px] font-semibold text-text-muted px-1">
+                {mustChange ? 'New Password' : 'Create Password'}
+              </label>
+              <div class="relative">
+                <input
+                  id="login-new-password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Enter new password"
+                  bind:value={newPassword}
+                  required
+                  minlength="4"
+                  data-login-focus
+                  class="w-full h-12 rounded-[16px] bg-surface-2/85 border border-white/10 px-4 pr-11 text-[15px] text-text-main placeholder:text-text-subtle/70 shadow-inner focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500/60 transition-all"
+                />
+                <button
+                  type="button"
+                  onclick={() => (showPassword = !showPassword)}
+                  class="absolute inset-y-0 right-0 flex items-center pr-3.5 text-text-muted hover:text-text-main transition-colors cursor-pointer"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  <span class="material-symbols-outlined text-[19px]">
+                    {showPassword ? 'visibility_off' : 'visibility'}
+                  </span>
+                </button>
+              </div>
               {#if errorMessage}
-                <p class="text-xs text-red-500">{errorMessage}</p>
+                <p class="text-xs text-red-400 px-1">{errorMessage}</p>
               {/if}
+              <p class="text-[11px] text-text-muted px-1">
+                {mustChange ? 'Create a new password to secure your dashboard' : 'Set a password to protect your SQLite dashboard'}
+              </p>
             </div>
             <button
               type="submit"
-              disabled={isLoading || !newPassword}
-              class="w-full h-9 px-4 text-sm rounded-[10px] font-medium bg-brand-500 hover:bg-brand-600 text-white shadow-sm disabled:bg-surface-3 disabled:text-text-muted disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              disabled={isLoading || newPassword.length < 4}
+              class="w-full h-12 px-4 text-[15px] rounded-[16px] font-semibold bg-brand-500 hover:bg-brand-600 active:scale-[0.99] text-white shadow-[0_8px_20px_-6px_rgba(99,102,241,0.55)] disabled:bg-surface-3 disabled:text-text-muted disabled:shadow-none disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               {#if isLoading}
-                <span class="inline-block animate-spin rounded-full h-4 w-4 border-2 border-white/20 border-t-white"></span>
-                <span>Setting password...</span>
+                <span class="inline-block animate-spin rounded-full h-4 w-4 border-2 border-white/25 border-t-white"></span>
+                <span>Saving...</span>
               {:else}
-                <span>Set password</span>
+                <span>Save &amp; Continue</span>
               {/if}
             </button>
           </form>
@@ -245,7 +260,7 @@
               <button
                 type="button"
                 onclick={handleSamlLogin}
-                class="w-full h-9 px-4 text-sm rounded-[10px] font-medium bg-brand-500 hover:bg-brand-600 text-white shadow-sm transition-colors cursor-pointer"
+                class="w-full h-12 px-4 text-[15px] rounded-[16px] font-semibold bg-brand-500 hover:bg-brand-600 text-white shadow-sm transition-all cursor-pointer"
               >
                 {samlLoginLabel}
               </button>
@@ -255,7 +270,7 @@
               <button
                 type="button"
                 onclick={handleOidcLogin}
-                class="w-full h-9 px-4 text-sm rounded-[10px] font-medium bg-brand-500 hover:bg-brand-600 text-white shadow-sm transition-colors cursor-pointer"
+                class="w-full h-12 px-4 text-[15px] rounded-[16px] font-semibold bg-brand-500 hover:bg-brand-600 text-white shadow-sm transition-all cursor-pointer"
               >
                 {oidcLoginLabel}
               </button>
@@ -266,85 +281,176 @@
             {/if}
 
             {#if passwordAvailable}
-              <form onsubmit={handleSubmit} class="flex flex-col gap-4">
-                {#if isSsoEnabled && !ssoAvailable}
-                  <p class="text-xs text-amber-600 dark:text-amber-400 text-center">
-                    {activeSsoType === 'saml' ? 'SAML SSO' : 'OIDC'} login is enabled, but configuration is incomplete. Password login is still available for recovery.
-                  </p>
-                {/if}
-
-                {#if authMode === 'both' && ssoAvailable}
-                  <p class="text-xs text-text-muted text-center">
-                    Password and {activeSsoType === 'saml' ? 'SAML SSO' : 'OIDC'} login are both enabled.
-                  </p>
-                {/if}
-
-                <div class="flex flex-col gap-2">
-                  <label for="login-password" class="text-sm font-medium text-text-main">Password</label>
-                  <div class="relative">
-                    <input
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      placeholder="Enter password"
-                      bind:value={password}
-                      required
-                      data-login-focus
-                      class="w-full py-2.5 px-3 pr-10 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-1 focus:ring-brand-500/20 focus:border-brand-500/40 transition-colors"
-                    />
+              <form onsubmit={handleSubmit} class="flex flex-col gap-2.5">
+                <div class="relative flex items-center">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Enter password"
+                    aria-label="Password"
+                    bind:value={password}
+                    required
+                    data-login-focus
+                    class="w-full h-12 rounded-full bg-surface-2/85 border border-white/15 pl-5 pr-24 text-[15px] text-text-main placeholder:text-text-subtle/70 shadow-inner focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500/60 transition-all"
+                  />
+                  <div class="absolute inset-y-0 right-1.5 flex items-center gap-1">
                     <button
                       type="button"
                       onclick={() => (showPassword = !showPassword)}
-                      class="absolute inset-y-0 right-0 flex items-center pr-3 text-text-muted hover:text-text-main transition-colors cursor-pointer"
+                      class="flex h-9 w-9 items-center justify-center rounded-full text-text-muted hover:text-text-main hover:bg-white/10 transition-colors cursor-pointer"
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
-                      <span class="material-symbols-outlined text-[20px]">
+                      <span class="material-symbols-outlined text-[18px]">
                         {showPassword ? 'visibility_off' : 'visibility'}
                       </span>
                     </button>
+                    <button
+                      type="submit"
+                      disabled={isLoading || !password || retryAfter > 0}
+                      aria-label="Sign in"
+                      class="flex h-9 w-9 items-center justify-center rounded-full bg-brand-500 hover:bg-brand-600 text-white shadow-[0_4px_14px_rgba(168,85,247,0.45)] disabled:bg-white/10 disabled:text-text-muted disabled:shadow-none disabled:cursor-not-allowed transition-all cursor-pointer"
+                    >
+                      {#if isLoading}
+                        <span class="inline-block animate-spin rounded-full h-4 w-4 border-2 border-white/25 border-t-white"></span>
+                      {:else}
+                        <span class="material-symbols-outlined text-[18px]">arrow_forward</span>
+                      {/if}
+                    </button>
                   </div>
-                  {#if errorMessage}
-                    <p class="text-xs text-red-500">{errorMessage}</p>
-                  {/if}
-                  {#if retryAfter > 0}
-                    <p class="text-xs text-amber-600 dark:text-amber-400">
-                      Locked. Retry in <span class="font-mono">{retryAfter}s</span>.
-                    </p>
-                  {/if}
-                  {#if resetHint}
-                    <p class="text-xs text-text-muted">{resetHint}</p>
-                  {/if}
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading || !password || retryAfter > 0}
-                  class="w-full h-9 px-4 text-sm rounded-[10px] font-medium bg-brand-500 hover:bg-brand-600 text-white shadow-sm disabled:bg-surface-3 disabled:text-text-muted disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {#if isLoading}
-                    <span class="inline-block animate-spin rounded-full h-4 w-4 border-2 border-white/20 border-t-white"></span>
-                    <span>Logging in...</span>
-                  {:else if retryAfter > 0}
-                    <span>Wait {retryAfter}s</span>
-                  {:else}
-                    <span>Login</span>
-                  {/if}
-                </button>
-
-                {#if defaultPasswordActive}
-                  <p class="text-xs text-center text-text-muted mt-2">
-                    Password is <code class="bg-surface-2 px-1.5 py-0.5 rounded text-text-main font-mono">pppp</code>
+                {#if errorMessage}
+                  <p class="text-xs text-red-400 text-center px-1">{errorMessage}</p>
+                {/if}
+                <p class="text-[11px] text-text-muted text-center px-1">
+                  Enter your password to unlock the dashboard
+                </p>
+                {#if retryAfter > 0}
+                  <p class="text-xs text-amber-400 text-center px-1">
+                    Locked. Retry in <span class="font-mono">{retryAfter}s</span>.
                   </p>
-                  <p class="text-xs text-center text-amber-600 dark:text-amber-400">
-                    Security risk: no password set. You will be asked to set one when logging in remotely.
-                  </p>
+                {/if}
+                {#if resetHint}
+                  <p class="text-xs text-text-muted text-center px-1">{resetHint}</p>
                 {/if}
               </form>
             {:else if errorMessage}
-              <p class="text-xs text-red-500">{errorMessage}</p>
+              <p class="text-xs text-red-400">{errorMessage}</p>
             {/if}
           </div>
         {/if}
       </div>
     {/if}
   </div>
+
+  {#if hasPassword !== null}
+    <footer class="pointer-events-none fixed inset-x-0 bottom-5 z-10 px-4 text-center">
+      <p class="footer-silver-shimmer text-xs font-medium tracking-wide">
+        Sale your providers by multiple projects
+      </p>
+    </footer>
+  {/if}
 </div>
+
+<style>
+  @keyframes loginBgRise {
+    from {
+      opacity: 0;
+      transform: translateY(42px) scale(1.05);
+    }
+    to {
+      opacity: 0.95;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes loginLogoDropZoom {
+    0% {
+      opacity: 0;
+      transform: translateY(-34px) scale(0.78);
+    }
+    65% {
+      opacity: 1;
+      transform: translateY(4px) scale(1.06);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) scale(1.02);
+    }
+  }
+
+  @keyframes loginCardRise {
+    from {
+      opacity: 0;
+      transform: translateY(22px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .login-bg-rise {
+    animation: loginBgRise 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .login-logo-drop {
+    animation: loginLogoDropZoom 0.95s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .login-card-rise {
+    animation: loginCardRise 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+  }
+
+  @keyframes cheaprouterShimmer {
+    0% {
+      background-position: 0% 50%;
+    }
+    100% {
+      background-position: 200% 50%;
+    }
+  }
+
+  .cheaprouter-shimmer {
+    background: linear-gradient(
+      90deg,
+      #e2e8f0 0%,
+      #c084fc 22%,
+      #f8fafc 45%,
+      #a855f7 68%,
+      #e2e8f0 100%
+    );
+    background-size: 200% auto;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: cheaprouterShimmer 3.6s linear infinite;
+  }
+
+  .footer-silver-shimmer {
+    background: linear-gradient(
+      90deg,
+      #334155 0%,
+      #0f172a 18%,
+      #cbd5e1 40%,
+      #f8fafc 50%,
+      #94a3b8 62%,
+      #0f172a 82%,
+      #334155 100%
+    );
+    background-size: 220% auto;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: cheaprouterShimmer 4.5s linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .login-bg-rise,
+    .login-logo-drop,
+    .login-card-rise,
+    .cheaprouter-shimmer,
+    .footer-silver-shimmer {
+      animation: none;
+    }
+  }
+</style>

@@ -283,7 +283,7 @@
     detailsLoading = true
     detailsError = ''
     try {
-      const limit = 20
+      const limit = 50
       const offset = (page - 1) * limit
       const res = await api.getRequestDetails(limit, offset, window, scope.selectedWebsiteId)
       if (res && Array.isArray(res.details)) {

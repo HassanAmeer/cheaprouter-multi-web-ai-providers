@@ -216,10 +216,51 @@
     }
   }
 
+  let sessionExpiryTimer: ReturnType<typeof setTimeout> | null = null
+
+  function scheduleSessionExpiryRedirect(expiresAt: number | null) {
+    if (sessionExpiryTimer) {
+      clearTimeout(sessionExpiryTimer)
+      sessionExpiryTimer = null
+    }
+    if (!expiresAt) return
+    const delay = expiresAt - Date.now()
+    if (delay <= 0) {
+      isAuthenticatedState = false
+      navigate('login', true)
+      return
+    }
+    sessionExpiryTimer = setTimeout(() => {
+      isAuthenticatedState = false
+      navigate('login', true)
+    }, delay)
+  }
+
   async function checkAuth() {
-    requireLogin = false
-    isAuthenticatedState = true
-    isAuthChecking = false
+    try {
+      const res = await fetch('/api/auth/status')
+      if (res.ok) {
+        const data = await res.json()
+        requireLogin = Boolean(data.requireLogin)
+        const authed = Boolean(data.authenticated) || !requireLogin
+        isAuthenticatedState = authed
+        if (requireLogin && !authed) {
+          navigate('login', true)
+        } else if (requireLogin && typeof data.sessionExpiresAt === 'number') {
+          scheduleSessionExpiryRedirect(data.sessionExpiresAt)
+        }
+      } else {
+        requireLogin = true
+        isAuthenticatedState = false
+        navigate('login', true)
+      }
+    } catch {
+      requireLogin = true
+      isAuthenticatedState = false
+      navigate('login', true)
+    } finally {
+      isAuthChecking = false
+    }
   }
 
   onMount(() => {

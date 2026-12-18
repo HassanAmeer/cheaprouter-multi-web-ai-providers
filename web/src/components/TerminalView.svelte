@@ -124,6 +124,7 @@
       })
       if (!res.ok) throw new Error(await responseErrorMessage(res, `HTTP ${res.status}`))
       traces = []
+      entries = []
       traceCounts = { all: 0, success: 0, error: 0 }
     } catch (err) {
       notifications.error(`Failed to clear console logs: ${err instanceof Error ? err.message : err}`)

@@ -8,7 +8,7 @@
     HardDrive,
     RefreshCw,
     RotateCcw,
-    Sprout,
+    Sparkles,
     Square,
     Trash2,
     Upload,
@@ -36,12 +36,13 @@
     { id: 'projects', label: 'Projects', description: 'Websites & project scopes', countKey: 'projects' },
     { id: 'providers', label: 'Custom Providers & Nodes', description: 'Connections & provider nodes', countKey: 'providers' },
     { id: 'combos', label: 'Combos', description: 'Model routing combos', countKey: 'combos' },
-    { id: 'limits', label: 'Limit Bank', description: 'Token & RPM rate limits', countKey: 'limits' },
     { id: 'pipeModels', label: 'Pipe Models', description: 'Custom model mappings', countKey: 'pipeModels' },
-    { id: 'users', label: 'Users & API Keys', description: 'Reseller users + cr- keys', countKey: 'users' },
+    { id: 'users', label: 'End Users', description: 'Users scoped by project', countKey: 'users' },
+    { id: 'apiKeys', label: 'API Keys', description: 'Gateway client keys (cr-)', countKey: 'apiKeys' },
     { id: 'plans', label: 'Plans', description: 'Subscription plan tiers', countKey: 'plans' },
-    { id: 'proxyPools', label: 'Proxy Pools', description: 'Outbound proxy pools', countKey: 'proxyPools' },
-    { id: 'settings', label: 'Settings & Expiries', description: 'Global settings & key expiries', countKey: 'settings' },
+    { id: 'usageLogs', label: 'Usage Logs', description: 'Live token & request ledger', countKey: 'usageLogs' },
+    { id: 'cacheEntries', label: 'Cache Entries', description: 'Cached prompt entries', countKey: 'cacheEntries' },
+    { id: 'settings', label: 'Settings & Prompts', description: 'Global, Token Saver & project system messages', countKey: 'settings' },
   ]
 
   let overview = $state<DbOverview | null>(null)
@@ -51,15 +52,16 @@
     projects: true,
     providers: true,
     combos: true,
-    limits: true,
     pipeModels: true,
     users: true,
+    apiKeys: true,
     plans: true,
-    proxyPools: true,
+    usageLogs: true,
+    cacheEntries: true,
     settings: true,
   })
   let importMode = $state<'merge' | 'replace'>('merge')
-  let fileInputEl: HTMLInputElement | null = null
+  let fileInputEl = $state<HTMLInputElement | null>(null)
 
   let selectedIds = $derived(CATEGORIES.filter((c) => selected[c.id]).map((c) => c.id))
   let allSelected = $derived(selectedIds.length === CATEGORIES.length)
@@ -97,20 +99,16 @@
     selected = { ...selected, [id]: !selected[id] }
   }
 
-  async function handleSeedSelected() {
-    if (selectedIds.length === 0 || busyAction) return
-    busyAction = 'seed'
+  async function handleVacuum() {
+    if (busyAction) return
+    busyAction = 'vacuum'
     try {
-      const res = await fetch('/api/database/seed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ categories: selectedIds }),
-      })
-      if (!res.ok) throw new Error('Failed to seed demo data')
-      notifications.success(`Seeded ${selectedIds.length} module(s) into SQLite`)
+      const res = await fetch('/api/settings/database/vacuum', { method: 'POST' })
+      if (!res.ok) throw new Error('Failed to optimize SQLite database')
+      notifications.success('SQLite database optimized (VACUUM complete)')
       await loadOverview()
     } catch (err) {
-      notifications.error(err instanceof Error ? err.message : 'Seed failed')
+      notifications.error(err instanceof Error ? err.message : 'Optimize failed')
     } finally {
       busyAction = null
     }
@@ -147,13 +145,19 @@
     busyAction = 'import'
     try {
       const text = await file.text()
-      const parsed = JSON.parse(text) as Record<string, unknown>
+      const parsed = JSON.parse(text) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid backup JSON file: expected an object snapshot')
+      }
       const res = await fetch('/api/database/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...parsed, mode: importMode }),
+        body: JSON.stringify({ ...(parsed as Record<string, unknown>), mode: importMode }),
       })
-      if (!res.ok) throw new Error('Import failed')
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(errData?.error || `Import failed (HTTP ${res.status})`)
+      }
       notifications.success(`Database imported (${importMode} mode)`)
       await loadOverview()
     } catch (err) {
@@ -168,7 +172,7 @@
     if (busyAction) return
     if (!formatAll && selectedIds.length === 0) return
     const msg = formatAll
-      ? 'Format the ENTIRE SQLite database? This will permanently delete all users, keys, providers, combos, plans, limits, and settings.'
+      ? 'Format the ENTIRE SQLite database? This will permanently delete all projects, users, keys, providers, combos, plans, usage logs, cache entries, and settings.'
       : `Format ${selectedIds.length} selected module(s)? This will delete their rows from SQLite.`
     if (!confirm(msg)) return
 
@@ -283,28 +287,30 @@
       <h2 class="text-sm font-bold text-text-main">Backup & Restore (Import / Export)</h2>
     </div>
     <p class="text-xs text-text-muted">
-      Export a full JSON snapshot of all SQLite tables, or import an existing backup file.
+      Export or restore a full JSON snapshot of all 6 SQLite tables (`users`, `api_keys`, `settings`, `resources`, `usage_logs`, `cache_entries`).
     </p>
     <div class="flex flex-wrap items-center gap-2.5">
       <button
         type="button"
         onclick={handleExportBackup}
         disabled={busyAction !== null}
-        class="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-brand-500 px-3.5 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
+        class="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-brand-500 px-3.5 text-xs font-semibold text-white hover:bg-brand-600 cursor-pointer disabled:opacity-50"
       >
         <Download class="h-3.5 w-3.5" />
         <span>{busyAction === 'export' ? 'Exporting...' : 'Download Backup'}</span>
       </button>
 
-      <div class="flex items-center gap-2 rounded-[8px] border border-border bg-surface-2/60 p-1">
-        <CustomSelect
-          bind:value={importMode}
-          ariaLabel="Backup import mode"
-          options={[
-            { value: 'merge', label: 'Merge with existing' },
-            { value: 'replace', label: 'Replace entire DB' },
-          ]}
-        />
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="w-48">
+          <CustomSelect
+            bind:value={importMode}
+            ariaLabel="Backup import mode"
+            options={[
+              { value: 'merge', label: 'Merge with existing' },
+              { value: 'replace', label: 'Replace entire DB' },
+            ]}
+          />
+        </div>
         <input
           bind:this={fileInputEl}
           type="file"
@@ -316,7 +322,7 @@
           type="button"
           onclick={() => fileInputEl?.click()}
           disabled={busyAction !== null}
-          class="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-border bg-surface-1 px-3 text-xs font-medium text-text-main hover:border-brand-500/50 cursor-pointer disabled:opacity-50"
+          class="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-border bg-surface-2 px-3.5 text-xs font-semibold text-text-main hover:border-brand-500/50 hover:bg-surface-3 cursor-pointer disabled:opacity-50"
         >
           <Upload class="h-3.5 w-3.5" />
           <span>{busyAction === 'import' ? 'Importing...' : 'Import Backup'}</span>
@@ -325,14 +331,14 @@
     </div>
   </div>
 
-  <!-- Seed Demo Data & Selective Format -->
+  <!-- SQLite Module Manager & Selective Format -->
   <div class="rounded-[14px] border border-border bg-surface-1/70 p-4 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
-        <Sprout class="h-4 w-4 text-emerald-400" />
+        <Database class="h-4 w-4 text-emerald-400" />
         <div>
-          <h2 class="text-sm font-bold text-text-main">Demo Data Seeder & Module Manager</h2>
-          <p class="text-xs text-text-muted">Select which modules to seed with demo data or format individually.</p>
+          <h2 class="text-sm font-bold text-text-main">SQLite Module Manager</h2>
+          <p class="text-xs text-text-muted">Live SQLite + WAL table counts (demo seeding is disabled). Optimize or format selected modules.</p>
         </div>
       </div>
 
@@ -380,12 +386,12 @@
     <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
       <button
         type="button"
-        onclick={handleSeedSelected}
-        disabled={selectedIds.length === 0 || busyAction !== null}
+        onclick={handleVacuum}
+        disabled={busyAction !== null}
         class="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer disabled:opacity-50"
       >
-        <Sprout class="h-3.5 w-3.5" />
-        <span>{busyAction === 'seed' ? 'Seeding...' : `Seed Selected (${selectedIds.length})`}</span>
+        <Sparkles class="h-3.5 w-3.5" />
+        <span>{busyAction === 'vacuum' ? 'Optimizing...' : 'Optimize DB (VACUUM)'}</span>
       </button>
 
       <button

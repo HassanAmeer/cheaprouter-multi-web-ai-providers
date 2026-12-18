@@ -75,7 +75,10 @@
         if (cancelled || settled) return
         settled = true
         clearTimeout(timer)
-        items = Array.isArray(res?.keys) ? res.keys : []
+        const rawKeys = Array.isArray(res?.keys) ? res.keys : []
+        items = [...rawKeys]
+          .sort((a, b) => totalTokens(b) - totalTokens(a) || (b.requests || 0) - (a.requests || 0))
+          .slice(0, 10)
         totals = res?.totals ?? null
       })
       .catch((err) => {
@@ -107,7 +110,7 @@
       <span class="material-symbols-outlined text-[18px] text-text-muted" aria-hidden="true">key</span>
       <div class="min-w-0">
         <h2 class="font-headline text-sm font-bold text-text-main">Usage per API key</h2>
-        <p class="font-body text-xs text-text-muted">Spend by the key your callers present</p>
+        <p class="font-body text-xs text-text-muted">Top 10 highest-usage keys presented by your callers</p>
       </div>
     </div>
     {#if totals && totals.requests > 0}
