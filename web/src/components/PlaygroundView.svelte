@@ -260,7 +260,7 @@
       rule?: { rpmLimit?: number; tokenLimit?: number },
     ): PlaygroundModelOption => {
       const cm = byKey.get(rawTarget.toLowerCase())
-      const id = cm ? `${cm.providerId}/${cm.originalModelId}` : rawTarget
+      const id = cm ? ((cm.customAlias || '').trim() || cm.originalModelId) : rawTarget
       const name = cm
         ? (cm.customName || cm.displayName || cm.originalModelId)
         : rawTarget.includes('/')
@@ -1308,6 +1308,14 @@
         <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
           AI Model ({visibleModelOptions.length})
         </span>
+        <button
+          type="button"
+          onclick={() => void loadPlaygroundData()}
+          disabled={loadingData}
+          class="text-[10px] font-semibold text-brand-400 hover:underline cursor-pointer disabled:opacity-50"
+        >
+          {loadingData ? 'Reloading…' : 'Reload'}
+        </button>
       </div>
       <button
         type="button"

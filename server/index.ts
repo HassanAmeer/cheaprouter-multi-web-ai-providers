@@ -462,11 +462,9 @@ Bun.serve({
           return allowedSet.has(full) || (alias !== '' && allowedSet.has(alias))
         })
         .map((m) => {
-          const pid = String(m.providerId || '').trim()
           const mid = String(m.originalModelId || '').trim()
-          const defaultAlias = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
           const customName = String(m.customName || '').trim() || String(m.displayName || '').trim() || mid
-          const customAlias = String(m.customAlias || '').trim() || defaultAlias
+          const customAlias = String(m.customAlias || '').trim() || mid
           const customCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : Number(m.contextWindow || 0)
           return {
             id: customAlias,
@@ -1924,14 +1922,12 @@ Bun.serve({
     if (pathname === '/api/models/curation') {
       const curationKey = (pid: string, mid: string) => `${pid.trim().toLowerCase()}::${mid.trim().toLowerCase()}`
       const ensureCustomFields = (m: Record<string, unknown>) => {
-        const pid = String(m.providerId || '').trim()
         const mid = String(m.originalModelId || '').trim()
-        const defaultAlias = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
         if (!String(m.customName || '').trim()) {
           m.customName = String(m.displayName || '').trim() || mid
         }
         if (!String(m.customAlias || '').trim()) {
-          m.customAlias = defaultAlias
+          m.customAlias = mid
         }
         const origCtx = Number(m.origContextWindow ?? m.contextWindow) || 0
         if (!(Number(m.customContextWindow) > 0) && origCtx > 0) {
@@ -2043,7 +2039,7 @@ Bun.serve({
             if (typeof body.customAlias === 'string' && body.customAlias.trim()) {
               target.customAlias = body.customAlias.trim()
             } else if (!String(target.customAlias || '').trim()) {
-              target.customAlias = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
+              target.customAlias = mid
             }
             if (body.contextWindow !== undefined) target.contextWindow = Number(body.contextWindow) || 0
             if (body.customContextWindow !== undefined) target.customContextWindow = Number(body.customContextWindow) || 0

@@ -622,7 +622,7 @@
               providerId: canonicalP,
               originalModelId: cm.id,
               customName: cm.name || cm.id,
-              customAlias: `${canonicalP}/${cm.id}`,
+              customAlias: cm.id,
               isActive: true,
               isFree: true,
               contextWindow: resolved.contextWindow,
@@ -662,7 +662,7 @@
                 providerId: canonicalP,
                 originalModelId: mIdStr,
                 customName: mIdStr,
-                customAlias: `${canonicalP}/${mIdStr}`,
+                customAlias: mIdStr,
                 isActive: true,
                 isFree: true,
                 contextWindow: resolved.contextWindow,
@@ -761,8 +761,7 @@
             : 0
         nextOrigCtx[k] = origCtx
         const resolvedCustomName = (m.customName || '').trim() || (m.displayName || '').trim() || m.originalModelId
-        const defaultAlias = m.providerId === 'combo' ? m.originalModelId : `${m.providerId}/${m.originalModelId}`
-        const resolvedCustomAlias = (m.customAlias || '').trim() || defaultAlias
+        const resolvedCustomAlias = (m.customAlias || '').trim() || m.originalModelId
         const resolvedCustomCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : origCtx
         const resolvedCustomMaxIn = Number(m.customMaxInputTokens) > 0 ? Number(m.customMaxInputTokens) : (Number(m.maxInputTokens) || 0)
         const origCache = Number(m.maxCacheTokens) > 0 ? Number(m.maxCacheTokens) : origCtx
@@ -1019,9 +1018,7 @@
       const effectiveMaxOut = customMaxOutVal > 0 ? customMaxOutVal : Number(item.maxOutputTokens) || 0
 
       const savedCustomName = (item.customName || '').trim() || item.displayName || item.originalModelId
-      const savedCustomAlias =
-        (item.customAlias || '').trim() ||
-        (item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`)
+      const savedCustomAlias = (item.customAlias || '').trim() || item.originalModelId
 
       const [, savedLimitRes] = await Promise.all([
         api.postModelCuration({
