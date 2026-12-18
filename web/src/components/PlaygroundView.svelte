@@ -22,8 +22,6 @@
         method: string
         url: string
         path: string
-        project: Record<string, unknown> | null
-        plan: Record<string, unknown> | null
         model: string
         payload: Record<string, unknown>
       }
@@ -575,7 +573,6 @@
       'Content-Type': 'application/json',
     }
     if (key) reqHeaders.Authorization = `Bearer ${key}`
-    if (selectedPlanId) reqHeaders['X-Plan-Id'] = selectedPlanId
 
     const reqBody = {
       model,
@@ -603,23 +600,11 @@
     const fallbackProviders = Array.from(fallbackSet)
     const nextProvider = fallbackProviders[0] ?? null
 
-    const projectMeta =
-      scope.selectedWebsiteId !== 'all'
-        ? {
-            id: scope.selectedWebsiteId,
-            name: scope.activeWebsite?.name || null,
-            subdomain: scope.activeWebsite?.subdomain || null,
-          }
-        : null
-    const planMeta = selectedPlanId ? { id: selectedPlanId, name: selectedPlan?.name || null } : null
-
     const fromUserRequest = {
       timestamp: new Date().toISOString(),
       method: 'POST',
       url: fullUrl,
       path: '/v1/chat/completions',
-      project: projectMeta,
-      plan: planMeta,
       model,
       payload: reqBody,
     }

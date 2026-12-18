@@ -436,9 +436,7 @@ Bun.serve({
         ? (db.query('SELECT * FROM users WHERE id = ?').get(String(keyRow.userId)) as Record<string, unknown> | null)
         : null
       const plans = await ensureSeeded('plans')
-      const planIdHeader = req.headers.get('x-plan-id')?.trim() || ''
       const matchedPlan =
-        (planIdHeader ? plans.find((p) => String(p.id) === planIdHeader) : null) ||
         (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
         (userRow?.planTier
           ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
@@ -515,9 +513,7 @@ Bun.serve({
       }
 
       const plans = await ensureSeeded('plans')
-      const planIdHeader = req.headers.get('x-plan-id')?.trim() || ''
       const matchedPlan =
-        (planIdHeader ? plans.find((p) => String(p.id) === planIdHeader) : null) ||
         (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
         (userRow?.planTier
           ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
@@ -629,8 +625,9 @@ Bun.serve({
       if (!isKeyless) {
         headers.Authorization = `Bearer ${upstreamKey}`
       }
+      const { project: _ignoredProject, plan: _ignoredPlan, ...cleanBody } = body
       const upstreamPayload = {
-        ...body,
+        ...cleanBody,
         model: resolvedModelId,
       }
       const proxyInfo = resolveProviderProxyUrls(resolvedProviderId, isKeyless)
