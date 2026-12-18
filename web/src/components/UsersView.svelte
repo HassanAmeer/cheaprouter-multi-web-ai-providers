@@ -360,12 +360,12 @@
   onMount(loadUsers)
 
   let filteredUsers = $derived.by(() => {
-    let list = users
+    // Only show end-users (with '@' email), excluding top-level project/website rows
+    let list = users.filter((u) => Boolean(u.email && u.email.includes('@')))
     if (scope.selectedWebsiteId !== 'all') {
       const projSub = scope.activeWebsite?.subdomain || ''
       list = list.filter(
         (u) =>
-          u.id === scope.selectedWebsiteId ||
           u.subdomain === scope.selectedWebsiteId ||
           (projSub && u.subdomain === projSub),
       )

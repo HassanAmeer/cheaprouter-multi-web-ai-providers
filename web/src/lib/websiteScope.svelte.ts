@@ -37,7 +37,9 @@ export function getWebsiteScope() {
       isLoading = true
       try {
         const res = await api.getResellerUsers()
-        websites = res.users || []
+        const allRows = res.users || []
+        // Projects are website/domain rows (email has no '@'); end-users have '@' in email
+        websites = allRows.filter((u) => !u.email || !u.email.includes('@'))
         // Restore from localStorage if valid
         if (typeof window !== 'undefined') {
           const stored = localStorage.getItem('cheaprouter_selected_website')
