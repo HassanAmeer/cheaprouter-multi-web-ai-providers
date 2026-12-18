@@ -253,6 +253,17 @@ body {
   background: var(--app-text-subtle);
 }
 
+.no-scrollbar {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
 ::selection {
   background: rgba(168, 85, 247, 0.35);
   color: #ffffff;

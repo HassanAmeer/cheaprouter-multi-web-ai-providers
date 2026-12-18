@@ -43,6 +43,7 @@
   let providerLabels = $state<Record<string, string>>({})
   let loading = $state(true)
   let hasLoaded = $state(false)
+  let hasProjectScope = $state(false)
   let lastWebsiteId: string | null | undefined = undefined
   let error = $state('')
   let searchQuery = $state('')
@@ -228,7 +229,114 @@
         })
       }
       const customNodesList = Array.isArray(nodesRes) ? nodesRes : nodesRes?.nodes || []
-      const activeConns = (Array.isArray(connectionsList) ? connectionsList : []).filter((c) => c?.isActive)
+      const pid = scope.selectedWebsiteId
+      let allowedCombos: Set<string> | null = null
+      let allowedProviders: Set<string> | null = null
+      let projectModelsMap: Map<string, Set<string>> | null = null
+      const nodeAliasMap = new Map<string, string>()
+      const settingsObj = (settingsRes && typeof settingsRes === 'object' ? settingsRes : {}) as Record<string, unknown>
+      if (pid && pid !== 'all') {
+        try {
+          const fromSettings = settingsObj[`projectCombos_${pid}`]
+          const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`cheaprouter_project_combos_${pid}`) : null
+          const list: unknown = Array.isArray(fromSettings) ? fromSettings : raw !== null ? JSON.parse(raw) : null
+          if (Array.isArray(list)) {
+            allowedCombos = new Set(list.map((s) => String(s)))
+            if (typeof localStorage !== 'undefined' && Array.isArray(fromSettings)) {
+              try {
+                localStorage.setItem(`cheaprouter_project_combos_${pid}`, JSON.stringify(list))
+              } catch {}
+            }
+          }
+        } catch {
+          allowedCombos = null
+        }
+        try {
+          const fromSettingsProv = settingsObj[`projectProviders_${pid}`]
+          const rawProv = typeof localStorage !== 'undefined' ? localStorage.getItem(`cheaprouter_project_providers_${pid}`) : null
+          const provList: unknown = Array.isArray(fromSettingsProv) ? fromSettingsProv : rawProv !== null ? JSON.parse(rawProv) : null
+          if (Array.isArray(provList)) {
+            if (typeof localStorage !== 'undefined' && Array.isArray(fromSettingsProv)) {
+              try {
+                localStorage.setItem(`cheaprouter_project_providers_${pid}`, JSON.stringify(provList))
+              } catch {}
+            }
+            allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
+            for (const n of customNodesList) {
+              const nid = n.id?.toLowerCase()
+              const nprefix = n.prefix?.toLowerCase()
+              const nname = n.name?.toLowerCase()
+              const matched =
+                (nid && allowedProviders.has(nid) && nid) ||
+                (nprefix && allowedProviders.has(nprefix) && nprefix) ||
+                (nname && allowedProviders.has(nname) && nname)
+              if (matched) {
+                if (nid) {
+                  allowedProviders.add(nid)
+                  nodeAliasMap.set(nid, matched)
+                }
+                if (nprefix) {
+                  allowedProviders.add(nprefix)
+                  nodeAliasMap.set(nprefix, matched)
+                }
+                if (nname) {
+                  allowedProviders.add(nname)
+                  nodeAliasMap.set(nname, matched)
+                }
+              }
+            }
+          }
+        } catch {
+          allowedProviders = null
+        }
+        try {
+          const fromSettingsModels = settingsObj[`projectModels_${pid}`]
+          const rawModels = typeof localStorage !== 'undefined' ? localStorage.getItem(`cheaprouter_project_models_${pid}`) : null
+          const parsed =
+            fromSettingsModels && typeof fromSettingsModels === 'object' && !Array.isArray(fromSettingsModels)
+              ? fromSettingsModels
+              : rawModels
+                ? JSON.parse(rawModels)
+                : null
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            if (
+              typeof localStorage !== 'undefined' &&
+              fromSettingsModels &&
+              typeof fromSettingsModels === 'object' &&
+              !Array.isArray(fromSettingsModels)
+            ) {
+              try {
+                localStorage.setItem(`cheaprouter_project_models_${pid}`, JSON.stringify(parsed))
+              } catch {}
+            }
+            projectModelsMap = new Map()
+            for (const [k, v] of Object.entries(parsed)) {
+              if (Array.isArray(v)) {
+                projectModelsMap.set(
+                  k.toLowerCase(),
+                  new Set(v.map((s) => String(s).toLowerCase()))
+                )
+              }
+            }
+          }
+        } catch {
+          projectModelsMap = null
+        }
+      }
+      const activeConns = (Array.isArray(connectionsList) ? connectionsList : []).filter((c) => {
+        if (!c?.isActive) return false
+        if (!allowedProviders) return true
+        const cp = String(c.provider || '').toLowerCase()
+        return allowedProviders.has(cp) || allowedProviders.has(nodeAliasMap.get(cp) || '')
+      })
+      const nodesToProbe = customNodesList.filter((n) => {
+        if (!n?.baseUrl) return false
+        if (!allowedProviders) return true
+        const nid = String(n.id || '').toLowerCase()
+        const nprefix = String(n.prefix || '').toLowerCase()
+        const nname = String(n.name || '').toLowerCase()
+        return allowedProviders.has(nid) || allowedProviders.has(nprefix) || allowedProviders.has(nname)
+      })
       const [connProbeResults, nodeProbeResults] = await Promise.all([
         Promise.allSettled(
           activeConns.map(async (conn) => ({
@@ -237,9 +345,7 @@
           }))
         ),
         Promise.allSettled(
-          customNodesList
-            .filter((n) => n?.baseUrl)
-            .map(async (n) => ({
+          nodesToProbe.map(async (n) => ({
               provider: n.prefix || n.id || n.name,
               res: await api.discoverProviderNodeModels({
                 baseUrl: n.baseUrl,
@@ -399,78 +505,7 @@
       if (savedOffers && typeof savedOffers === 'object' && !Array.isArray(savedOffers)) {
         offerMessages = { ...(savedOffers as Record<string, string>) }
       }
-      const customNodes = Array.isArray(nodesRes) ? nodesRes : nodesRes?.nodes || []
-      const pid = scope.selectedWebsiteId
-      let allowedCombos: Set<string> | null = null
-      let allowedProviders: Set<string> | null = null
-      let projectModelsMap: Map<string, Set<string>> | null = null
-      const nodeAliasMap = new Map<string, string>()
-      if (pid && pid !== 'all' && typeof localStorage !== 'undefined') {
-        try {
-          const raw = localStorage.getItem(`cheaprouter_project_combos_${pid}`)
-          if (raw !== null) {
-            const list: unknown = JSON.parse(raw)
-            if (Array.isArray(list)) {
-              allowedCombos = new Set(list.map((s) => String(s)))
-            }
-          }
-        } catch {
-          allowedCombos = null
-        }
-        try {
-          const rawProv = localStorage.getItem(`cheaprouter_project_providers_${pid}`)
-          if (rawProv !== null) {
-            const provList: unknown = JSON.parse(rawProv)
-            if (Array.isArray(provList)) {
-              allowedProviders = new Set(provList.map((s) => String(s).toLowerCase()))
-              for (const n of customNodes) {
-                const nid = n.id?.toLowerCase()
-                const nprefix = n.prefix?.toLowerCase()
-                const nname = n.name?.toLowerCase()
-                const matched =
-                  (nid && allowedProviders.has(nid) && nid) ||
-                  (nprefix && allowedProviders.has(nprefix) && nprefix) ||
-                  (nname && allowedProviders.has(nname) && nname)
-                if (matched) {
-                  if (nid) {
-                    allowedProviders.add(nid)
-                    nodeAliasMap.set(nid, matched)
-                  }
-                  if (nprefix) {
-                    allowedProviders.add(nprefix)
-                    nodeAliasMap.set(nprefix, matched)
-                  }
-                  if (nname) {
-                    allowedProviders.add(nname)
-                    nodeAliasMap.set(nname, matched)
-                  }
-                }
-              }
-            }
-          }
-        } catch {
-          allowedProviders = null
-        }
-        try {
-          const rawModels = localStorage.getItem(`cheaprouter_project_models_${pid}`)
-          if (rawModels) {
-            const parsed = JSON.parse(rawModels)
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              projectModelsMap = new Map()
-              for (const [k, v] of Object.entries(parsed)) {
-                if (Array.isArray(v)) {
-                  projectModelsMap.set(
-                    k.toLowerCase(),
-                    new Set(v.map((s) => String(s).toLowerCase()))
-                  )
-                }
-              }
-            }
-          }
-        } catch {
-          projectModelsMap = null
-        }
-      }
+      const customNodes = customNodesList
       const rawModels = (res.models || [])
         .filter((m) => {
           const rawProviderIdLower = m.providerId.toLowerCase()
@@ -530,7 +565,8 @@
           if (processedCanonicalProviders.has(canonicalP)) continue
           processedCanonicalProviders.add(canonicalP)
           const allowedModelSet = projectModelsMap?.get(canonicalP) ?? projectModelsMap?.get(p)
-          const catModels = getModelsByProviderId(canonicalP) || getModelsByProviderId(p) || []
+          const byCanonical = getModelsByProviderId(canonicalP)
+          const catModels = byCanonical.length > 0 ? byCanonical : getModelsByProviderId(p)
           for (const cm of catModels) {
             if (allowedModelSet && !allowedModelSet.has(cm.id.toLowerCase())) continue
             const key = `${canonicalP}::${cm.id.toLowerCase()}`
@@ -731,6 +767,7 @@
       }
       providerLabels = nextLabels
       providers = Array.from(provSet).filter((p) => p.toLowerCase() !== 'combo')
+      hasProjectScope = Boolean(allowedProviders || projectModelsMap || allowedCombos)
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load model curation'
     } finally {
@@ -750,7 +787,7 @@
 
   let filteredModels = $derived.by(() => {
     let list = models
-    if (scope.selectedWebsiteId !== 'all') {
+    if (scope.selectedWebsiteId !== 'all' && !hasProjectScope) {
       list = list.filter(
         (m) =>
           scope.isModelAllowed(`${m.providerId}/${m.originalModelId}`) ||

@@ -103,6 +103,8 @@ export interface ResellerUser {
   activeKeysCount?: number
   inactiveKeysCount?: number
   customProviderKeysCount?: number
+  activeCustomProvidersCount?: number
+  inactiveCustomProvidersCount?: number
   createdAt: string
   updatedAt: string
 }
@@ -2969,14 +2971,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  getWarpCliStatus: () =>
+  getWarpCliStatus: (withIp = false) =>
     request<{
       installed: boolean
       path: string | null
       version: string | null
       connected: boolean
+      connecting?: boolean
       statusText: string
-    }>('/api/proxy-ip/warp/status'),
+      exitIp?: string | null
+    }>(`/api/proxy-ip/warp/status${withIp ? '?withIp=1' : ''}`),
   installWarpCli: () =>
     request<{
       ok: boolean
@@ -2997,7 +3001,9 @@ export const api = {
       path: string | null
       version: string | null
       connected: boolean
+      connecting?: boolean
       statusText: string
+      exitIp?: string | null
       error?: string
     }>('/api/proxy-ip/warp/connect', { method: 'POST' }),
   disconnectWarpCli: () =>
@@ -3007,9 +3013,24 @@ export const api = {
       path: string | null
       version: string | null
       connected: boolean
+      connecting?: boolean
       statusText: string
       error?: string
     }>('/api/proxy-ip/warp/disconnect', { method: 'POST' }),
+  rotateWarpCli: () =>
+    request<{
+      ok: boolean
+      installed: boolean
+      path: string | null
+      version: string | null
+      connected: boolean
+      connecting?: boolean
+      statusText: string
+      oldIp?: string | null
+      newIp?: string | null
+      exitIp?: string | null
+      error?: string
+    }>('/api/proxy-ip/warp/rotate', { method: 'POST' }),
 
   // CLI Tools status
   getCliToolsStatuses: () =>

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { api, type Connection, type ProxyPool } from '../api/client'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
+  import ProviderIcon from './connections/ProviderIcon.svelte'
   import { Check, Copy, Download, Globe, Loader2, Plus, RefreshCw, Save, Search, Shield, Terminal, Trash2, Wifi } from 'lucide-svelte'
 
   interface Props {
@@ -53,14 +54,42 @@
     path: string | null
     version: string | null
     connected: boolean
+    connecting?: boolean
     statusText: string
+    exitIp?: string | null
   } | null>(null)
   let checkingWarp = $state(false)
   let installingWarp = $state(false)
   let connectingWarp = $state(false)
+  let rotatingWarp = $state(false)
+  let warpExitIp = $state<string | null>(null)
+  let warpIpHistory = $state<{ oldIp: string | null; newIp: string | null } | null>(null)
+  let warpIpLogs = $state<string[]>([])
   let warpInstallCmd = $state<string | null>(null)
   let warpFeedback = $state<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null)
   let copiedWarpCmd = $state(false)
+
+  const WARP_LOG_STORAGE_KEY = 'cheaprouter_warp_ip_logs'
+
+  function appendWarpIpLog(message: string) {
+    const time = new Date().toLocaleTimeString([], { hour12: false })
+    const next = [`[${time}] ${message}`, ...warpIpLogs].slice(0, 10)
+    warpIpLogs = next
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(WARP_LOG_STORAGE_KEY, JSON.stringify(next))
+      }
+    } catch {}
+  }
+
+  function clearWarpIpLogs() {
+    warpIpLogs = []
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(WARP_LOG_STORAGE_KEY)
+      }
+    } catch {}
+  }
 
   interface ProviderEntry {
     id: string
@@ -105,15 +134,27 @@
   let activeSelectedIds = $derived(activeSubTab === 'proxy' ? proxyProviders : warpProviders)
 
   onMount(async () => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const rawLogs = localStorage.getItem(WARP_LOG_STORAGE_KEY)
+        if (rawLogs) {
+          const parsed = JSON.parse(rawLogs)
+          if (Array.isArray(parsed)) warpIpLogs = parsed.map(String).slice(0, 10)
+        }
+      }
+    } catch {}
     loading = true
     try {
       const [cfg, poolsRes, warpRes] = await Promise.all([
         api.getProxyIpConfig().catch(() => null),
         api.getProxyPools().catch(() => ({ proxyPools: [] })),
-        api.getWarpCliStatus().catch(() => null),
+        api.getWarpCliStatus(true).catch(() => null),
       ])
       proxyPools = poolsRes?.proxyPools ?? []
-      if (warpRes) warpStatus = warpRes
+      if (warpRes) {
+        warpStatus = warpRes
+        warpExitIp = warpRes.exitIp ?? null
+      }
       if (cfg) {
         proxyEnabled = Boolean(cfg.proxyEnabled)
         proxyPoolId = cfg.proxyPoolId || ''
@@ -241,7 +282,8 @@
     checkingWarp = true
     warpFeedback = { kind: 'info', text: 'Checking warp-cli status...' }
     try {
-      warpStatus = await api.getWarpCliStatus()
+      warpStatus = await api.getWarpCliStatus(true)
+      warpExitIp = warpStatus.exitIp ?? null
       warpFeedback = warpStatus.installed
         ? { kind: 'ok', text: `Found at ${warpStatus.path}` }
         : { kind: 'info', text: 'warp-cli is not installed yet.' }
@@ -288,18 +330,66 @@
     }
   }
 
+  let warpPollTimer: ReturnType<typeof setTimeout> | null = null
+
+  function scheduleWarpPoll(attemptsLeft = 10) {
+    if (warpPollTimer) clearTimeout(warpPollTimer)
+    if (attemptsLeft <= 0) return
+    warpPollTimer = setTimeout(async () => {
+      try {
+        const next = await api.getWarpCliStatus(true)
+        warpStatus = next
+        warpExitIp = next.exitIp ?? null
+        if (next.connected) {
+          warpFeedback = { kind: 'ok', text: 'Cloudflare WARP connected.' }
+          appendWarpIpLog(`Connected -> Current IP: ${next.exitIp || 'Unknown'}`)
+          return
+        }
+        if (next.connecting) {
+          warpFeedback = { kind: 'info', text: next.statusText || 'Connecting to Cloudflare WARP...' }
+          scheduleWarpPoll(attemptsLeft - 1)
+        }
+      } catch {}
+    }, 2000)
+  }
+
   async function toggleWarpConnection() {
     if (!warpStatus?.installed) return
+    const wasActive = warpStatus.connected || Boolean(warpStatus.connecting)
     connectingWarp = true
     statusMsg = null
     try {
-      const res = warpStatus.connected ? await api.disconnectWarpCli() : await api.connectWarpCli()
+      const res = wasActive ? await api.disconnectWarpCli() : await api.connectWarpCli()
       warpStatus = {
         installed: res.installed,
         path: res.path,
         version: res.version,
         connected: res.connected,
+        connecting: Boolean(res.connecting),
         statusText: res.statusText,
+        exitIp: res.connected ? (res as { exitIp?: string | null }).exitIp ?? null : null,
+      }
+      if (!wasActive) {
+        warpExitIp = (res as { exitIp?: string | null }).exitIp ?? null
+        warpIpHistory = null
+        if (res.connected) {
+          warpFeedback = { kind: 'ok', text: 'Cloudflare WARP connected.' }
+          appendWarpIpLog(`Connected -> Current IP: ${warpExitIp || 'Unknown'}`)
+        } else if (res.connecting) {
+          warpFeedback = { kind: 'info', text: res.statusText || 'Connecting to Cloudflare WARP...' }
+          scheduleWarpPoll(10)
+        } else if (res.statusText) {
+          warpFeedback = { kind: 'err', text: res.statusText }
+        }
+      } else {
+        if (warpPollTimer) clearTimeout(warpPollTimer)
+        const prevIp = warpExitIp
+        warpExitIp = null
+        warpIpHistory = null
+        if (!res.connected && !res.connecting) {
+          warpFeedback = { kind: 'info', text: 'Cloudflare WARP disconnected.' }
+          appendWarpIpLog(`Disconnected${prevIp ? ` (Old IP: ${prevIp})` : ''}`)
+        }
       }
       if (!res.ok && res.error) {
         warpFeedback = { kind: 'err', text: res.error }
@@ -309,6 +399,43 @@
       statusMsg = { kind: 'err', text: err instanceof Error ? err.message : String(err) }
     } finally {
       connectingWarp = false
+    }
+  }
+
+  async function rotateWarpIp() {
+    if (!warpStatus?.installed || !warpStatus.connected) return
+    rotatingWarp = true
+    statusMsg = null
+    warpFeedback = null
+    try {
+      const res = await api.rotateWarpCli()
+      warpStatus = {
+        installed: res.installed,
+        path: res.path,
+        version: res.version,
+        connected: res.connected,
+        statusText: res.statusText,
+        exitIp: res.newIp ?? res.exitIp ?? null,
+      }
+      warpExitIp = res.newIp ?? res.exitIp ?? null
+      warpIpHistory = {
+        oldIp: res.oldIp ?? null,
+        newIp: res.newIp ?? null,
+      }
+      if (res.ok) {
+        appendWarpIpLog(`Rotated -> Old IP: ${res.oldIp || 'Unknown'} | New IP: ${res.newIp || 'Unknown'}`)
+      } else {
+        const msg = res.error || 'Failed to rotate WARP IP'
+        warpFeedback = { kind: 'err', text: msg }
+        statusMsg = { kind: 'err', text: msg }
+        appendWarpIpLog(`Rotate failed -> ${msg}`)
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      warpFeedback = { kind: 'err', text: msg }
+      statusMsg = { kind: 'err', text: msg }
+    } finally {
+      rotatingWarp = false
     }
   }
 
@@ -415,79 +542,42 @@
         </button>
       </div>
 
-      <div class="space-y-2.5">
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div class="flex flex-col gap-1">
-            <span class="text-xs font-medium text-text-muted">IP Rotation Condition</span>
-            <CustomSelect
-              bind:value={rotationTrigger}
-              ariaLabel="IP Rotation Condition"
-              size="md"
-              options={[
-                { value: 'on_limit', label: 'On Limit / Error Conditions' },
-                { value: 'every_request', label: 'Every Request' },
-              ]}
-              onChange={() => void saveConfig(false)}
-            />
-          </div>
+      <div class="space-y-2">
+        <div class="text-xs font-medium text-text-muted">IP Rotation Condition</div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onclick={() => {
+              rotationTrigger = rotationTrigger === 'every_request' ? 'on_limit' : 'every_request'
+              void saveConfig(false)
+            }}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer {rotationTrigger === 'every_request'
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+              : 'border-border bg-surface text-text-muted hover:text-text-main'}"
+          >
+            <Check class="w-3 h-3 {rotationTrigger === 'every_request' ? 'opacity-100' : 'opacity-25'}" />
+            <span>Every Request</span>
+          </button>
 
-          <div class="flex flex-col gap-1">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-text-muted">Auto-Rotate Keyless / Free Providers on 429</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoRotateKeylessOn429}
-                aria-label="Auto-Rotate Keyless / Free Providers on 429"
-                onclick={() => {
-                  autoRotateKeylessOn429 = !autoRotateKeylessOn429
-                  void saveConfig(false)
-                }}
-                class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {autoRotateKeylessOn429 ? 'bg-emerald-500' : 'bg-zinc-700'}"
-              >
-                <span
-                  class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {autoRotateKeylessOn429 ? 'translate-x-4' : 'translate-x-0'}"
-                ></span>
-              </button>
-            </div>
-            <CustomSelect
-              bind:value={keylessRouteTarget}
-              ariaLabel="Keyless 429 rotation target"
-              disabled={!autoRotateKeylessOn429}
-              size="md"
-              align="right"
-              options={[
-                { value: 'proxy', label: 'Proxy IP Only' },
-                { value: 'warp', label: 'Cloudflare WARP Only' },
-                { value: 'both', label: 'Proxy IP + Cloudflare WARP' },
-              ]}
-              onChange={() => void saveConfig(false)}
-            />
-          </div>
+          {#each ROTATION_CONDITIONS as cond (cond.id)}
+            {@const active = fallbackConditions.includes(cond.id)}
+            <button
+              type="button"
+              onclick={() => {
+                fallbackConditions = active
+                  ? fallbackConditions.filter((c) => c !== cond.id)
+                  : [...fallbackConditions, cond.id]
+                void saveConfig(false)
+              }}
+              class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer {active
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-border bg-surface text-text-muted hover:text-text-main'}"
+            >
+              <Check class="w-3 h-3 {active ? 'opacity-100' : 'opacity-25'}" />
+              <span>{cond.label}</span>
+            </button>
+          {/each}
         </div>
-
-        {#if rotationTrigger === 'on_limit'}
-          <div class="flex flex-wrap items-center gap-1.5">
-            {#each ROTATION_CONDITIONS as cond (cond.id)}
-              {@const active = fallbackConditions.includes(cond.id)}
-              <button
-                type="button"
-                onclick={() => {
-                  fallbackConditions = active
-                    ? fallbackConditions.filter((c) => c !== cond.id)
-                    : [...fallbackConditions, cond.id]
-                  void saveConfig(false)
-                }}
-                class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer {active
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                  : 'border-border bg-surface text-text-muted hover:text-text-main'}"
-              >
-                <Check class="w-3 h-3 {active ? 'opacity-100' : 'opacity-25'}" />
-                <span>{cond.label}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
       </div>
 
       <!-- List of Proxies -->
@@ -558,7 +648,7 @@
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-border/70 bg-surface px-3 py-2.5">
         <div>
-          <div class="text-xs font-semibold text-text-main">Auto-Fallback on Limit / Ban (429 / 403)</div>
+          <div class="text-xs font-semibold text-text-main">Proxy Selection By</div>
           <div class="text-[11px] text-text-muted">
             Automatically switch to the provider's configured Proxy / WARP IP when a rate limit or IP ban occurs.
           </div>
@@ -587,31 +677,66 @@
     </div>
   {:else}
     <div class="rounded-2xl border border-border bg-surface-1 p-4 space-y-4">
+      <!-- Top Header: Title + Status Badge + Connect/Disconnect Switch -->
       <div class="flex items-center justify-between gap-3">
-        <div>
-          <h2 class="text-sm font-semibold text-text-main">Cloudflare WARP Settings</h2>
+        <div class="space-y-0.5">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold text-text-main">Cloudflare WARP Settings</h2>
+            {#if connectingWarp}
+              <span class="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                <Loader2 class="w-2.5 h-2.5 animate-spin" />
+                <span>{warpStatus?.connected ? 'Disconnecting...' : 'Connecting...'}</span>
+              </span>
+            {:else if !warpStatus?.installed}
+              <span class="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                Not Installed
+              </span>
+            {:else if warpStatus.connected}
+              <span class="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                Connected
+              </span>
+            {:else if warpStatus.connecting}
+              <span class="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                <Loader2 class="w-2.5 h-2.5 animate-spin" />
+                <span>Connecting...</span>
+              </span>
+            {:else}
+              <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-text-muted">
+                Disconnected
+              </span>
+            {/if}
+          </div>
           <p class="text-xs text-text-muted">
-            Route checked providers through Cloudflare WARP local SOCKS5 proxy.
+            Toggle to connect or disconnect Cloudflare WARP and route checked providers.
           </p>
         </div>
+
         <button
           type="button"
           role="switch"
-          aria-checked={warpEnabled}
-          aria-label="Enable Cloudflare WARP"
-          onclick={() => {
-            warpEnabled = !warpEnabled
-            void saveConfig(false)
+          aria-checked={warpStatus?.installed ? (warpStatus.connected || Boolean(warpStatus.connecting)) : warpEnabled}
+          aria-label="Connect or Disconnect Cloudflare WARP"
+          disabled={connectingWarp || rotatingWarp}
+          onclick={async () => {
+            if (warpStatus?.installed) {
+              const targetOn = !(warpStatus.connected || Boolean(warpStatus.connecting))
+              warpEnabled = targetOn
+              await saveConfig(false)
+              await toggleWarpConnection()
+            } else {
+              warpEnabled = !warpEnabled
+              await saveConfig(false)
+            }
           }}
-          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {warpEnabled ? 'bg-emerald-500' : 'bg-zinc-700'}"
+          class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 {(warpStatus?.installed ? (warpStatus.connected || Boolean(warpStatus.connecting)) : warpEnabled) ? 'bg-emerald-500' : 'bg-zinc-700'}"
         >
           <span
-            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {warpEnabled ? 'translate-x-4' : 'translate-x-0'}"
+            class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {(warpStatus?.installed ? (warpStatus.connected || Boolean(warpStatus.connecting)) : warpEnabled) ? 'translate-x-4' : 'translate-x-0'}"
           ></span>
         </button>
       </div>
 
-      <!-- WARP CLI Install, Check & Path -->
+      <!-- Block 1: CLI Status & Install Instructions -->
       <div class="rounded-xl border border-border/80 bg-surface p-3.5 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="space-y-0.5">
@@ -620,7 +745,7 @@
               <span class="text-xs font-semibold text-text-main">Cloudflare WARP CLI (`warp-cli`)</span>
               {#if warpStatus?.installed}
                 <span class="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                  {warpStatus.connected ? 'Connected' : 'Installed'}
+                  Installed
                 </span>
               {:else}
                 <span class="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
@@ -628,13 +753,10 @@
                 </span>
               {/if}
             </div>
-            <div class="text-[11px] font-mono text-text-muted">
-              Path: <span class="text-text-main">{warpStatus?.path || 'Not found'}</span>
+            <div class="text-[11px] font-mono text-text-muted flex flex-wrap items-center gap-x-1.5 gap-y-1">
+              <span>Path: <span class="text-text-main">{warpStatus?.path || 'Not found'}</span></span>
               {#if warpStatus?.version}
-                · {warpStatus.version}
-              {/if}
-              {#if warpStatus?.statusText && warpStatus.installed}
-                · {warpStatus.statusText}
+                <span>· {warpStatus.version}</span>
               {/if}
             </div>
           </div>
@@ -664,31 +786,35 @@
                 {/if}
                 <span>{installingWarp ? 'Installing...' : 'Install WARP CLI'}</span>
               </button>
-            {:else}
-              <button
-                type="button"
-                onclick={toggleWarpConnection}
-                disabled={connectingWarp}
-                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 {warpStatus.connected ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500'}"
-              >
-                {#if connectingWarp}
-                  <Loader2 class="w-3.5 h-3.5 animate-spin" />
-                {/if}
-                <span>{warpStatus.connected ? 'Disconnect WARP' : 'Connect WARP'}</span>
-              </button>
             {/if}
           </div>
         </div>
 
         {#if warpFeedback}
           <div
-            class="rounded-lg border px-2.5 py-1.5 text-[11px] font-medium {warpFeedback.kind === 'ok'
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium {warpFeedback.kind === 'ok'
               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
               : warpFeedback.kind === 'err'
                 ? 'border-red-500/30 bg-red-500/10 text-red-300'
                 : 'border-border bg-surface-2 text-text-muted'}"
           >
-            {warpFeedback.text}
+            <span>{warpFeedback.text}</span>
+            {#if warpFeedback.kind === 'err' && !warpAcceptTos}
+              <button
+                type="button"
+                disabled={connectingWarp || saving}
+                onclick={async () => {
+                  warpAcceptTos = true
+                  warpEnabled = true
+                  await saveConfig(false)
+                  await toggleWarpConnection()
+                }}
+                class="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Check class="w-3 h-3" />
+                <span>Accept & Connect WARP</span>
+              </button>
+            {/if}
           </div>
         {/if}
 
@@ -715,6 +841,65 @@
         {/if}
       </div>
 
+      <!-- Block 2: Separate WARP IP & Rotation Section -->
+      <div class="rounded-xl border border-border/80 bg-surface p-3.5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="space-y-1.5 min-w-0">
+            <div class="text-xs font-semibold text-text-main">WARP IP Address</div>
+            <div class="flex flex-wrap items-center gap-3 text-xs font-mono">
+              {#if warpIpHistory}
+                <span class="text-text-muted">
+                  Old IP: <span class="text-text-main">{warpIpHistory.oldIp || 'Unknown'}</span>
+                </span>
+                <span class="text-text-muted">→</span>
+                <span class="text-text-muted">
+                  New IP: <span class="text-emerald-300 font-semibold">{warpIpHistory.newIp || 'Unknown'}</span>
+                </span>
+              {:else if warpStatus?.connected}
+                <span class="text-text-muted">
+                  Current IP: <span class="text-emerald-300 font-semibold">{warpExitIp || 'Checking...'}</span>
+                </span>
+              {:else}
+                <span class="text-text-muted">
+                  Current IP: <span class="text-text-subtle">Disconnected (turn on switch above to connect)</span>
+                </span>
+              {/if}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onclick={rotateWarpIp}
+            disabled={!warpStatus?.installed || !warpStatus?.connected || rotatingWarp || connectingWarp}
+            class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-brand-500/40 bg-brand-600/20 hover:bg-brand-600/30 px-3.5 py-2 text-xs font-semibold text-brand-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+          >
+            <RefreshCw class="w-3.5 h-3.5 {rotatingWarp ? 'animate-spin' : ''}" />
+            <span>{rotatingWarp ? 'Rotating...' : 'Rotate IP'}</span>
+          </button>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-medium text-text-muted">IP Rotation Log (Last 10)</span>
+            {#if warpIpLogs.length > 0}
+              <button
+                type="button"
+                onclick={clearWarpIpLogs}
+                class="text-[11px] text-text-subtle hover:text-text-main cursor-pointer"
+              >
+                Clear
+              </button>
+            {/if}
+          </div>
+          <textarea
+            readonly
+            rows="4"
+            value={warpIpLogs.length > 0 ? warpIpLogs.join('\n') : 'No IP rotation logs yet. Connect or rotate WARP IP to record history.'}
+            class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-[11px] font-mono text-text-muted resize-y"
+          ></textarea>
+        </div>
+      </div>
+
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div class="flex flex-col gap-1">
           <span class="text-xs font-medium text-text-muted">WARP Mode</span>
@@ -729,6 +914,15 @@
             ]}
             onChange={() => void saveConfig(false)}
           />
+          <p class="text-[11px] text-text-muted leading-snug">
+            {#if warpMode === 'proxy'}
+              Recommended for per-provider routing: creates a local SOCKS5 proxy so only checked providers use WARP IP.
+            {:else if warpMode === 'warp'}
+              Routes all system traffic through Cloudflare's encrypted WARP tunnel (device-wide).
+            {:else}
+              Routes all system traffic through the WARP tunnel with encrypted DNS-over-HTTPS (DoH) for DNS privacy.
+            {/if}
+          </p>
         </div>
 
         <label class="flex flex-col gap-1">
@@ -833,17 +1027,20 @@
               ? 'border-emerald-500/45 bg-emerald-500/10'
               : 'border-border bg-surface hover:bg-surface-2'}"
           >
-            <div class="min-w-0">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-xs font-semibold text-text-main truncate">{prov.name}</span>
-                {#if prov.hasKeyless}
-                  <span class="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300 shrink-0">
-                    No API Key
-                  </span>
-                {/if}
-              </div>
-              <div class="text-[11px] text-text-subtle truncate font-mono">
-                {prov.activeConnections}/{prov.totalConnections} active connections
+            <div class="flex items-center gap-2.5 min-w-0">
+              <ProviderIcon id={prov.id} name={prov.name} size="md" class="shrink-0" />
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="text-xs font-semibold text-text-main truncate">{prov.name}</span>
+                  {#if prov.hasKeyless}
+                    <span class="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300 shrink-0">
+                      No API Key
+                    </span>
+                  {/if}
+                </div>
+                <div class="text-[11px] text-text-subtle truncate font-mono">
+                  {prov.activeConnections}/{prov.totalConnections} active connections
+                </div>
               </div>
             </div>
             <span

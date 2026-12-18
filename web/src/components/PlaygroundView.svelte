@@ -1,20 +1,30 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
-  import { api } from '../api/client'
+  import {
+    api,
+    type APIKey,
+    type CurationModelItem,
+    type Plan,
+    type ResellerUser,
+  } from '../api/client'
+  import { fmtTokens } from '../lib/compactNumber'
 
-  // Playground — a live testbench against the gateway's own /v1 lane.
-  // Auth: a client API key (the same keys the API Keys page mints). The key is
-  // persisted in this browser's localStorage only; it never leaves the machine.
   interface ChatMessage {
     role: 'user' | 'assistant'
     content: string
     pending?: boolean
     error?: boolean
-  }
-
-  interface ProviderOption {
-    id: string
-    name: string
+    requestJson?: string
+    responseJson?: string
+    errorJson?: string
+    latencyMs?: number
+    model?: string
+    status?: number
+    inputTokens?: number
+    outputTokens?: number
+    cacheTokens?: number
+    totalTokens?: number
   }
 
   interface ConnectionItem {
@@ -30,19 +40,29 @@
   let { connections = [] }: Props = $props()
 
   const storedKey = typeof localStorage !== 'undefined' ? (localStorage.getItem('cheaprouter_key') ?? '') : ''
-  const storedProvider = typeof localStorage !== 'undefined' ? (localStorage.getItem('cheaprouter_playground_provider') ?? '') : ''
 
-  let catalogProviders = $state<ProviderOption[]>([])
-  let provider = $state(storedProvider)
   let apiKey = $state(storedKey)
-  let models = $state<string[]>([])
+  let showApiKey = $state(false)
+  let lookingUpUserByKey = $state(false)
+  let keyLookupTimer: ReturnType<typeof setTimeout> | null = null
   let model = $state('')
   let capability = $state<
     'text' | 'code' | 'vision' | 'image' | 'audio' | 'video' | 'tts' | 'stt' | 'reasoning' | 'search' | 'embedded' | 'jailbreak'
   >('text')
-  let modelsLoading = $state(false)
-  let modelsError = $state<string | null>(null)
-  let openMenu = $state<'provider' | 'model' | null>(null)
+  let selectedCapabilities = $state<string[]>(['text'])
+  let openMenu = $state<'user' | 'plan' | 'model' | null>(null)
+
+  let allUsers = $state<ResellerUser[]>([])
+  let allApiKeys = $state<APIKey[]>([])
+  let allPlans = $state<Plan[]>([])
+  let curationModels = $state<CurationModelItem[]>([])
+  let loadingData = $state(false)
+
+  let selectedUserId = $state('')
+  let userSearch = $state('')
+  let selectedPlanId = $state('')
+
+  const scope = getWebsiteScope()
 
   const CAPABILITIES = [
     { id: 'text', label: 'Text', icon: 'chat' },
@@ -59,128 +79,285 @@
     { id: 'jailbreak', label: 'Jailbreak', icon: 'lock_open' },
   ] as const
 
-  const selectedProviderLabel = $derived(
-    providers.length === 0
-      ? 'No connected providers'
-      : (providers.find((p) => p.id === provider)?.name ?? 'Select provider…')
+  function inferModelCapabilities(m: { id: string; name: string; rawCaps?: string[] }): string[] {
+    if (Array.isArray(m.rawCaps) && m.rawCaps.length > 0) {
+      return m.rawCaps
+    }
+    const hay = `${m.id} ${m.name}`.toLowerCase()
+    const caps = new Set<string>(['text'])
+    if (/(code|coder|codex|deepseek|sonnet|opus|grok|glm)/.test(hay)) caps.add('code')
+    if (/(reason|think|o1|o3|r1|grok-4|deepseek-v4)/.test(hay)) caps.add('reasoning')
+    if (/(vision|vl|4o|gemini|claude|grok-4)/.test(hay)) caps.add('vision')
+    if (/(embed|embedding)/.test(hay)) caps.add('embedded')
+    if (/(tts|speech|voice)/.test(hay)) caps.add('tts')
+    if (/(stt|whisper|transcribe)/.test(hay)) caps.add('stt')
+    if (/(image|dall|flux|midjourney|banana)/.test(hay)) caps.add('image')
+    if (/(video|sora|veo|runway)/.test(hay)) caps.add('video')
+    if (/(search|perplexity|sonar)/.test(hay)) caps.add('search')
+    return Array.from(caps)
+  }
+
+  onMount(() => {
+    void loadPlaygroundData()
+  })
+
+  async function loadPlaygroundData() {
+    loadingData = true
+    try {
+      const [usersRes, keysRes, plansRes, curationRes] = await Promise.all([
+        api.getResellerUsers().catch(() => ({ users: [] })),
+        api.getApiKeys().catch(() => []),
+        api.getPlans().catch(() => ({ plans: [] })),
+        api.getModelCuration().catch(() => ({ models: [], providers: [] })),
+      ])
+      allUsers = (usersRes?.users ?? []).slice().sort((a, b) => {
+        const ta = Date.parse(a.createdAt || a.updatedAt || '') || 0
+        const tb = Date.parse(b.createdAt || b.updatedAt || '') || 0
+        return tb - ta
+      })
+      allApiKeys = Array.isArray(keysRes) ? keysRes : []
+      allPlans = plansRes?.plans ?? []
+      curationModels = curationRes?.models ?? []
+
+      if (!selectedPlanId && scopedPlans.length > 0) {
+        selectedPlanId = scopedPlans[0].id
+      }
+      if (!model && visibleModelOptions.length > 0) {
+        selectModelOption(visibleModelOptions[0])
+      }
+    } finally {
+      loadingData = false
+    }
+  }
+
+  let filteredNewestUsers = $derived.by(() => {
+    // Exclude top-level project rows (e.g. usr-1 / usr-2 whose email is a domain without '@')
+    let list = allUsers.filter((u) => Boolean(u.email && u.email.includes('@')) || u.id.startsWith('usr_'))
+    const q = userSearch.trim().toLowerCase()
+    if (q) {
+      list = list.filter((u) =>
+        [u.name, u.id, u.email, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+      )
+    }
+    return list.slice(0, 10)
+  })
+
+  let selectedUser = $derived(allUsers.find((u) => u.id === selectedUserId) || null)
+
+  let scopedPlans = $derived.by(() =>
+    allPlans.filter(
+      (p) => scope.selectedWebsiteId === 'all' || !p.websiteId || p.websiteId === scope.selectedWebsiteId,
+    ),
   )
 
-  $effect(() => {
-    if (providers.length > 0 && !providers.some((p) => p.id === provider)) {
-      provider = providers[0].id
-      saveProvider()
+  let selectedPlan = $derived(allPlans.find((p) => p.id === selectedPlanId) || null)
+
+  interface PlaygroundModelOption {
+    id: string
+    name: string
+    alias: string
+    providerId: string
+    contextWindow: number
+    rpmLimit?: number
+    tokenLimit?: number
+    capabilities: string[]
+  }
+
+  let visibleModelOptions = $derived.by((): PlaygroundModelOption[] => {
+    const byKey = new Map<string, CurationModelItem>()
+    for (const cm of curationModels) {
+      const full = `${cm.providerId}/${cm.originalModelId}`.toLowerCase()
+      byKey.set(full, cm)
+      byKey.set(cm.originalModelId.toLowerCase(), cm)
+      if (cm.customAlias) byKey.set(cm.customAlias.toLowerCase(), cm)
     }
-  })
 
-  const scope = getWebsiteScope()
-  let fetchedConnections = $state<ConnectionItem[]>([])
-  const effectiveConnections = $derived(connections.length > 0 ? connections : fetchedConnections)
-
-  $effect(() => {
-    if (connections.length === 0) {
-      api.getConnections()
-        .then((res) => {
-          if (Array.isArray(res)) fetchedConnections = res
-        })
-        .catch(() => {})
-    }
-  })
-
-  const providers = $derived.by(() => {
-    const connectedIds = new Set(
-      effectiveConnections
-        .filter((c) => c?.provider && c.isActive !== false && (c as { isActive?: unknown }).isActive !== 0)
-        .map((c) => c.provider as string)
-    )
-    const projectId = scope.selectedWebsiteId
-    let allowedSet: Set<string> | null = null
-    if (projectId && typeof localStorage !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(`cheaprouter_project_providers_${projectId}`)
-        if (raw) {
-          const parsed = JSON.parse(raw)
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            allowedSet = new Set(parsed)
-          }
-        }
-      } catch {
-        // ignore
+    const toOption = (
+      rawTarget: string,
+      rule?: { rpmLimit?: number; tokenLimit?: number },
+    ): PlaygroundModelOption => {
+      const cm = byKey.get(rawTarget.toLowerCase())
+      const id = cm ? `${cm.providerId}/${cm.originalModelId}` : rawTarget
+      const name = cm
+        ? (cm.customName || cm.displayName || cm.originalModelId)
+        : rawTarget.includes('/')
+          ? rawTarget.slice(rawTarget.indexOf('/') + 1)
+          : rawTarget
+      const contextWindow = cm ? Number(cm.customContextWindow || cm.contextWindow || 0) : 0
+      const rawCaps = (cm as unknown as { capabilities?: string[] } | undefined)?.capabilities
+      return {
+        id,
+        name,
+        alias: cm?.customAlias || '',
+        providerId: cm?.providerId || (rawTarget.includes('/') ? rawTarget.split('/')[0] : ''),
+        contextWindow,
+        rpmLimit: rule?.rpmLimit,
+        tokenLimit: rule?.tokenLimit,
+        capabilities: inferModelCapabilities({ id, name, rawCaps }),
       }
     }
-    const nameById = new Map(catalogProviders.map((p) => [p.id, p.name]))
-    return Array.from(connectedIds)
-      .filter((id) => !allowedSet || allowedSet.has(id))
-      .map((id) => ({ id, name: nameById.get(id) ?? id }))
-      .sort((a, b) => a.name.localeCompare(b.name))
+
+    if (selectedPlan) {
+      const map = new Map<string, PlaygroundModelOption>()
+      for (const r of selectedPlan.modelRules ?? []) {
+        if (!r.model) continue
+        const opt = toOption(r.model, r)
+        map.set(opt.id.toLowerCase(), opt)
+      }
+      for (const am of selectedPlan.allowedModels ?? []) {
+        if (!am) continue
+        const opt = toOption(am)
+        if (!map.has(opt.id.toLowerCase())) {
+          map.set(opt.id.toLowerCase(), opt)
+        }
+      }
+      return Array.from(map.values())
+    }
+
+    return curationModels
+      .filter((m) => m.isActive !== false)
+      .map((cm) => toOption(`${cm.providerId}/${cm.originalModelId}`))
   })
 
-  const filteredModels = $derived(
-    provider === 'all' ? models : models.filter((id) => id.startsWith(`${provider}/`))
+  let selectedModelMeta = $derived(
+    visibleModelOptions.find((m) => m.id === model || m.alias === model) || null,
   )
 
-  $effect(() => {
-    fetch('/api/providers/catalog')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        const list = Array.isArray(data) ? data : (data?.providers ?? [])
-        catalogProviders = list
-          .filter((p: { id?: string; name?: string }) => p?.id)
-          .map((p: { id: string; name?: string }) => ({ id: p.id, name: p.name || p.id }))
-      })
-      .catch(() => {
-        catalogProviders = []
-      })
+  let modelSummaryLine = $derived.by(() => {
+    if (!selectedModelMeta) return ''
+    const parts = [
+      selectedModelMeta.name,
+      selectedModelMeta.id,
+      selectedModelMeta.contextWindow > 0 ? `${fmtTokens(selectedModelMeta.contextWindow)} ctx` : 'N/A ctx',
+      ...selectedModelMeta.capabilities.map(
+        (c) => CAPABILITIES.find((x) => x.id === c)?.label || c,
+      ),
+    ]
+    return parts.join(', ')
   })
 
-  function saveProvider() {
-    try {
-      localStorage.setItem('cheaprouter_playground_provider', provider)
-    } catch {
-      // storage unavailable
+  function selectUser(u: ResellerUser) {
+    if (keyLookupTimer) {
+      clearTimeout(keyLookupTimer)
+      keyLookupTimer = null
     }
-    if (filteredModels.length > 0 && !filteredModels.includes(model)) {
-      model = filteredModels[0]
+    lookingUpUserByKey = false
+    selectedUserId = u.id
+    openMenu = null
+    const userKeys = allApiKeys.filter((k) => k.userId === u.id)
+    const activeKey = userKeys.find((k) => k.isActive) || userKeys[0]
+    apiKey = activeKey?.key || u.apiKey || ''
+    saveKey()
+    const matchingPlan =
+      scopedPlans.find((p) => p.name.toLowerCase() === (u.planTier || '').toLowerCase()) ||
+      allPlans.find((p) => p.name.toLowerCase() === (u.planTier || '').toLowerCase())
+    if (matchingPlan) {
+      selectedPlanId = matchingPlan.id
     }
+    if (visibleModelOptions.length > 0 && !visibleModelOptions.some((m) => m.id === model)) {
+      selectModelOption(visibleModelOptions[0])
+    }
+  }
+
+  function handleApiKeyInput() {
+    saveKey()
+    if (keyLookupTimer) {
+      clearTimeout(keyLookupTimer)
+      keyLookupTimer = null
+    }
+    const trimmed = apiKey.trim()
+    if (!trimmed) {
+      lookingUpUserByKey = false
+      return
+    }
+    lookingUpUserByKey = true
+    keyLookupTimer = setTimeout(async () => {
+      try {
+        let keysList = allApiKeys
+        let matchedKey = keysList.find((k) => k.key === trimmed)
+        if (!matchedKey) {
+          const freshKeys = await api.getApiKeys().catch(() => null)
+          if (Array.isArray(freshKeys)) {
+            allApiKeys = freshKeys
+            keysList = freshKeys
+            matchedKey = keysList.find((k) => k.key === trimmed)
+          }
+        }
+        const matchedUser =
+          (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
+          allUsers.find((u) => u.apiKey === trimmed)
+        if (matchedUser) {
+          selectedUserId = matchedUser.id
+          const matchingPlan =
+            scopedPlans.find((p) => p.name.toLowerCase() === (matchedUser.planTier || '').toLowerCase()) ||
+            allPlans.find((p) => p.name.toLowerCase() === (matchedUser.planTier || '').toLowerCase())
+          if (matchingPlan) {
+            selectedPlanId = matchingPlan.id
+          }
+        }
+      } finally {
+        lookingUpUserByKey = false
+        keyLookupTimer = null
+      }
+    }, 1000)
+  }
+
+  function selectPlan(planId: string) {
+    selectedPlanId = planId
+    openMenu = null
+    if (visibleModelOptions.length > 0 && !visibleModelOptions.some((m) => m.id === model)) {
+      selectModelOption(visibleModelOptions[0])
+    }
+  }
+
+  function selectModelOption(opt: PlaygroundModelOption) {
+    model = opt.id
+    selectedCapabilities = opt.capabilities
+    if (opt.capabilities.length > 0) {
+      capability = opt.capabilities[0] as typeof capability
+    }
+    openMenu = null
   }
 
   let input = $state('')
   let messages = $state<ChatMessage[]>([])
+  let expandedDebugIndices = $state<Record<number, boolean>>({})
   let sending = $state(false)
+  let elapsedMs = $state(0)
   let lastLatencyMs = $state<number | null>(null)
   let lastUsage = $state<{ prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null>(null)
 
-  const canSend = $derived(!!model && input.trim().length > 0 && !sending)
-
-  async function fetchModels() {
-    const key = apiKey.trim()
-    if (!key) {
-      modelsError = 'Enter a client API key first'
-      return
-    }
-    modelsLoading = true
-    modelsError = null
-    try {
-      const res = await fetch('/v1/models', { headers: { Authorization: `Bearer ${key}` } })
-      const body = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(body?.error?.message || `HTTP ${res.status}`)
-      const ids: string[] = (body?.data ?? []).map((m: { id: string }) => m.id).filter(Boolean)
-      models = ids
-      if (ids.length > 0 && !ids.includes(model)) {
-        model = ids.includes('anthropic/claude-opus-4') ? 'anthropic/claude-opus-4' : ids[0]
+  let sessionUsage = $derived.by(() => {
+    let input = 0
+    let output = 0
+    let cache = 0
+    let total = 0
+    let responses = 0
+    for (const m of messages) {
+      if (m.role === 'assistant' && !m.pending && !m.error) {
+        responses += 1
+        input += m.inputTokens ?? 0
+        output += m.outputTokens ?? 0
+        cache += m.cacheTokens ?? 0
+        total += m.totalTokens ?? ((m.inputTokens ?? 0) + (m.outputTokens ?? 0))
       }
-    } catch (err) {
-      modelsError = err instanceof Error ? err.message : String(err)
-      models = []
-    } finally {
-      modelsLoading = false
     }
-  }
+    return { input, output, cache, total, responses }
+  })
+
+  let inspectTab = $state<'headers' | 'response' | 'request'>('headers')
+  let lastStatus = $state<number | null>(null)
+  let lastRequestDump = $state<string>('')
+  let lastResponseDump = $state<string>('')
+  let lastHeadersList = $state<Array<{ name: string; value: string }>>([])
+
+  const canSend = $derived(!!model && input.trim().length > 0 && !sending)
 
   function saveKey() {
     try {
       localStorage.setItem('cheaprouter_key', apiKey.trim())
     } catch {
-      // storage unavailable — the key still works for this session
+      // storage unavailable
     }
   }
 
@@ -193,23 +370,205 @@
     messages = [...messages, { role: 'user', content: text }, { role: 'assistant', content: '', pending: true }]
     input = ''
     sending = true
+    elapsedMs = 0
     const started = performance.now()
+    const timer = setInterval(() => {
+      elapsedMs = Math.round(performance.now() - started)
+    }, 100)
+
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    }
+    if (key) reqHeaders.Authorization = `Bearer ${key}`
+    if (selectedPlanId) reqHeaders['X-Plan-Id'] = selectedPlanId
+
+    const reqBody = {
+      model,
+      messages: [...history, { role: 'user', content: text }],
+    }
+    const fullUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}/v1/chat/completions` : '/v1/chat/completions'
+    const modelName = selectedModelMeta?.name || model
+    const maskedHeaders = {
+      ...reqHeaders,
+      ...(key ? { Authorization: `Bearer ${key.slice(0, 8)}••••${key.slice(-4)}` } : {}),
+    }
+    const requestDumpObj = {
+      timestamp: new Date().toISOString(),
+      method: 'POST',
+      url: fullUrl,
+      path: '/v1/chat/completions',
+      project:
+        scope.selectedWebsiteId !== 'all'
+          ? {
+              id: scope.selectedWebsiteId,
+              name: scope.activeWebsite?.name || null,
+              subdomain: scope.activeWebsite?.subdomain || null,
+            }
+          : null,
+      plan: selectedPlanId ? { id: selectedPlanId, name: selectedPlan?.name || null } : null,
+      model: {
+        id: model,
+        name: modelName,
+        providerId: selectedModelMeta?.providerId || null,
+        contextWindow: selectedModelMeta?.contextWindow || 0,
+        capabilities: selectedModelMeta?.capabilities || [],
+      },
+      headers: maskedHeaders,
+      payload: reqBody,
+    }
+    const userRequestJson = JSON.stringify(requestDumpObj, null, 2)
+    lastRequestDump = JSON.stringify(
+      {
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: maskedHeaders,
+        body: reqBody,
+      },
+      null,
+      2,
+    )
+    messages = messages.map((m, idx) =>
+      idx === messages.length - 2 && m.role === 'user' ? { ...m, requestJson: userRequestJson } : m,
+    )
+
+    let errorPayload: unknown = null
+    let rawResponseText = ''
+    let responseHeadersObj: Record<string, string> = {}
+    let responseStatusText = ''
+    let responseUrl = ''
+    let responseOk: boolean | null = null
     try {
       const res = await fetch('/v1/chat/completions', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages: [...history, { role: 'user', content: text }] }),
+        headers: reqHeaders,
+        body: JSON.stringify(reqBody),
       })
-      const body = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(body?.error?.message || `HTTP ${res.status}`)
-      const reply: string = body?.choices?.[0]?.message?.content ?? '(empty response)'
-      lastUsage = body?.usage ?? null
-      lastLatencyMs = Math.round(performance.now() - started)
-      messages = messages.map((m) => (m.pending ? { role: 'assistant' as const, content: reply } : m))
+      lastStatus = res.status
+      responseStatusText = res.statusText
+      responseUrl = res.url
+      responseOk = res.ok
+      const hdrs: Array<{ name: string; value: string }> = []
+      res.headers.forEach((value, name) => {
+        hdrs.push({ name, value })
+      })
+      lastHeadersList = hdrs.sort((a, b) => a.name.localeCompare(b.name))
+      responseHeadersObj = Object.fromEntries(lastHeadersList.map((h) => [h.name, h.value]))
+
+      rawResponseText = await res.text().catch(() => '')
+      let body: Record<string, unknown> | null = null
+      try {
+        body = rawResponseText ? (JSON.parse(rawResponseText) as Record<string, unknown>) : null
+      } catch {
+        body = null
+      }
+      errorPayload = body
+      lastResponseDump = body ? JSON.stringify(body, null, 2) : rawResponseText
+      const totalMs = Math.round(performance.now() - started)
+      lastLatencyMs = totalMs
+
+      const errObj = body?.error as { message?: string } | undefined
+      if (!res.ok) throw new Error(errObj?.message || `HTTP ${res.status}`)
+      const choices = body?.choices as Array<{ message?: { content?: string }; finish_reason?: string }> | undefined
+      const reply: string = choices?.[0]?.message?.content ?? '(empty response)'
+      const finishReason = choices?.[0]?.finish_reason ?? null
+      const u = (body?.usage || {}) as {
+        prompt_tokens?: number
+        completion_tokens?: number
+        total_tokens?: number
+        input_tokens?: number
+        output_tokens?: number
+        cached_tokens?: number
+        cache_read_input_tokens?: number
+        prompt_tokens_details?: { cached_tokens?: number }
+      }
+      const inTok = Number(u.prompt_tokens ?? u.input_tokens ?? 0)
+      const outTok = Number(u.completion_tokens ?? u.output_tokens ?? 0)
+      const cacheTok = Number(u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0)
+      const totTok = Number(u.total_tokens ?? (inTok + outTok))
+      lastUsage = { prompt_tokens: inTok, completion_tokens: outTok, total_tokens: totTok }
+      const resolvedResponseJson = JSON.stringify(
+        {
+          timestamp: new Date().toISOString(),
+          ok: res.ok,
+          status: res.status,
+          statusText: res.statusText,
+          responseUrl: res.url,
+          latencyMs: totalMs,
+          latencySeconds: Number((totalMs / 1000).toFixed(3)),
+          requestId: res.headers.get('x-request-id') || body?.id || null,
+          modelId: String(body?.model || model),
+          modelName,
+          finishReason,
+          headers: responseHeadersObj,
+          usage: {
+            prompt_tokens: inTok,
+            completion_tokens: outTok,
+            cache_tokens: cacheTok,
+            total_tokens: totTok,
+          },
+          body: body ?? rawResponseText,
+        },
+        null,
+        2,
+      )
+      messages = messages.map((m) =>
+        m.pending
+          ? {
+              role: 'assistant' as const,
+              content: reply,
+              responseJson: resolvedResponseJson,
+              latencyMs: totalMs,
+              model: String(body?.model || model),
+              status: res.status,
+              inputTokens: inTok,
+              outputTokens: outTok,
+              cacheTokens: cacheTok,
+              totalTokens: totTok,
+            }
+          : m,
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      messages = messages.map((m) => (m.pending ? { role: 'assistant' as const, content: `Error: ${msg}`, error: true } : m))
+      const totalMs = Math.round(performance.now() - started)
+      lastLatencyMs = totalMs
+      const resolvedErrorJson = JSON.stringify(
+        {
+          timestamp: new Date().toISOString(),
+          ok: responseOk ?? false,
+          status: lastStatus ?? null,
+          statusText: responseStatusText || null,
+          responseUrl: responseUrl || fullUrl,
+          latencyMs: totalMs,
+          latencySeconds: Number((totalMs / 1000).toFixed(3)),
+          requestId: responseHeadersObj['x-request-id'] || null,
+          modelId: model,
+          modelName,
+          headers: responseHeadersObj,
+          error: errorPayload ?? {
+            name: err instanceof Error ? err.name : 'Error',
+            message: msg,
+          },
+          ...(rawResponseText && !errorPayload ? { rawBody: rawResponseText } : {}),
+        },
+        null,
+        2,
+      )
+      messages = messages.map((m) =>
+        m.pending
+          ? {
+              role: 'assistant' as const,
+              content: `Error: ${msg}`,
+              error: true,
+              errorJson: resolvedErrorJson,
+              latencyMs: totalMs,
+              model,
+              status: lastStatus ?? undefined,
+            }
+          : m,
+      )
     } finally {
+      clearInterval(timer)
       sending = false
     }
   }
@@ -223,152 +582,383 @@
 
   function clearChat() {
     messages = []
+    expandedDebugIndices = {}
     lastUsage = null
     lastLatencyMs = null
+    lastStatus = null
+    lastRequestDump = ''
+    lastResponseDump = ''
+    lastHeadersList = []
   }
 </script>
 
 <div class="flex h-[calc(100vh-7rem)] flex-col-reverse gap-4 lg:flex-row">
-  <!-- Transcript (Left) -->
-  <div class="flex min-h-0 flex-1 flex-col rounded-[10px] border border-border bg-surface">
-    <div class="flex-1 space-y-3 overflow-y-auto p-4">
-      {#if messages.length === 0}
-        <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
-          <span class="material-symbols-outlined text-[36px] text-text-subtle">forum</span>
-          <p class="text-sm text-text-subtle">Ask the gateway anything. Responses come from whatever lane you pick.</p>
-        </div>
-      {:else}
-        {#each messages as message, i (i)}
-          <div class="flex {message.role === 'user' ? 'justify-end' : 'justify-start'}">
-            <div
-              class="max-w-[85%] whitespace-pre-wrap rounded-[14px] px-4 py-2 text-sm leading-relaxed {message.role === 'user'
-                ? 'bg-brand-500/15 text-text-main'
-                : message.error
-                  ? 'border border-red-500/30 bg-red-500/10 text-red-300'
-                  : 'bg-surface-2 text-text-main'}"
-            >{#if message.pending}<span class="animate-pulse text-text-muted">Thinking…</span>{:else}{message.content}{/if}</div>
+  <!-- Transcript & Request/Response Inspector (Left) -->
+  <div class="flex min-h-0 flex-1 flex-col gap-3">
+    <div class="flex min-h-0 flex-1 flex-col rounded-[10px] border border-border bg-surface">
+      <div class="flex-1 space-y-3 overflow-y-auto p-4">
+        {#if messages.length === 0}
+          <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
+            <span class="material-symbols-outlined text-[36px] text-text-subtle">forum</span>
+            <p class="text-sm text-text-subtle">
+              Select a user or plan, pick a model, and test live requests with full header &amp; response inspection.
+            </p>
           </div>
-        {/each}
-      {/if}
-    </div>
-    <div class="border-t border-border-subtle p-3">
-      <div class="flex items-end gap-2">
-        <textarea
-          bind:value={input}
-          onkeydown={onKeydown}
-          rows="2"
-          placeholder="Type a prompt… (Enter to send, Shift+Enter for a new line)"
-          class="max-h-48 min-h-[2.75rem] flex-1 resize-y rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
-        ></textarea>
-        <button
-          type="button"
-          onclick={() => void send()}
-          disabled={!canSend}
-          class="inline-flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-40"
-        >
-          {sending ? 'Sending…' : 'Send'}
-          <span class="material-symbols-outlined text-[18px]">send</span>
-        </button>
+        {:else}
+          {#each messages as message, i (i)}
+            <div class="flex flex-col {message.role === 'user' ? 'items-end' : 'items-start'}">
+              <div
+                class="max-w-[85%] whitespace-pre-wrap rounded-[14px] px-4 py-2 text-sm leading-relaxed {message.role === 'user'
+                  ? 'bg-brand-500/15 text-text-main'
+                  : message.error
+                    ? 'border border-red-500/30 bg-red-500/10 text-red-300'
+                    : 'bg-surface-2 text-text-main'}"
+              >{#if message.pending}<span class="animate-pulse text-text-muted">Thinking… {(elapsedMs / 1000).toFixed(1)}s</span>{:else}{message.content}{/if}</div>
+              {#if message.role === 'user' && message.requestJson}
+                <div class="mt-1 flex items-center gap-2 px-1">
+                  <button
+                    type="button"
+                    onclick={() => (expandedDebugIndices = { ...expandedDebugIndices, [i]: !expandedDebugIndices[i] })}
+                    class="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-2 py-0.5 font-code text-[10px] font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer"
+                  >
+                    <span class="material-symbols-outlined text-[12px]">
+                      {expandedDebugIndices[i] ? 'expand_less' : 'data_object'}
+                    </span>
+                    <span>{expandedDebugIndices[i] ? 'Hide Request JSON' : 'View Request JSON'}</span>
+                  </button>
+                </div>
+                {#if expandedDebugIndices[i]}
+                  <pre class="mt-1.5 max-w-[85%] overflow-x-auto rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main">{message.requestJson}</pre>
+                {/if}
+              {/if}
+              {#if message.role === 'assistant' && !message.pending && message.latencyMs !== undefined}
+                <div class="mt-1 px-1 font-code text-[10px] text-text-subtle flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  {#if message.model}
+                    <span class="text-text-muted">{message.model}</span>
+                  {/if}
+                  <span class={message.error ? 'text-red-400' : 'text-emerald-400'}>
+                    {(message.latencyMs / 1000).toFixed(2)}s
+                  </span>
+                  {#if !message.error}
+                    <span>in: {message.inputTokens ?? 0}</span>
+                    <span>out: {message.outputTokens ?? 0}</span>
+                    <span>cache: {message.cacheTokens ?? 0}</span>
+                    <span class="text-text-muted">total: {message.totalTokens ?? 0}</span>
+                  {/if}
+                  {#if message.status}
+                    <span>HTTP {message.status}</span>
+                  {/if}
+                  {#if message.error && message.errorJson}
+                    <button
+                      type="button"
+                      onclick={() => (expandedDebugIndices = { ...expandedDebugIndices, [i]: !expandedDebugIndices[i] })}
+                      class="inline-flex items-center gap-1 rounded border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-medium text-red-300 hover:bg-red-500/20 transition-colors cursor-pointer"
+                    >
+                      <span class="material-symbols-outlined text-[12px]">
+                        {expandedDebugIndices[i] ? 'expand_less' : 'data_object'}
+                      </span>
+                      <span>{expandedDebugIndices[i] ? 'Hide Error JSON' : 'View Error JSON'}</span>
+                    </button>
+                  {:else if !message.error && message.responseJson}
+                    <button
+                      type="button"
+                      onclick={() => (expandedDebugIndices = { ...expandedDebugIndices, [i]: !expandedDebugIndices[i] })}
+                      class="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer"
+                    >
+                      <span class="material-symbols-outlined text-[12px]">
+                        {expandedDebugIndices[i] ? 'expand_less' : 'data_object'}
+                      </span>
+                      <span>{expandedDebugIndices[i] ? 'Hide Response JSON' : 'View Response JSON'}</span>
+                    </button>
+                  {/if}
+                </div>
+                {#if message.error && message.errorJson && expandedDebugIndices[i]}
+                  <pre class="mt-1.5 max-w-[85%] overflow-x-auto rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200">{message.errorJson}</pre>
+                {:else if !message.error && message.responseJson && expandedDebugIndices[i]}
+                  <pre class="mt-1.5 max-w-[85%] overflow-x-auto rounded-[10px] border border-border bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-text-main">{message.responseJson}</pre>
+                {/if}
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <div class="border-t border-border-subtle p-3">
+        <div class="flex items-end gap-2">
+          <textarea
+            bind:value={input}
+            onkeydown={onKeydown}
+            rows="2"
+            placeholder="Type a prompt… (Enter to send, Shift+Enter for a new line)"
+            class="max-h-48 min-h-[2.75rem] flex-1 resize-y rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
+          ></textarea>
+          <button
+            type="button"
+            onclick={() => void send()}
+            disabled={!canSend}
+            class="inline-flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-40 cursor-pointer"
+          >
+            {sending ? 'Sending…' : 'Send'}
+            <span class="material-symbols-outlined text-[18px]">send</span>
+          </button>
+        </div>
       </div>
     </div>
+
+    <!-- Full Request / Response / Headers Verification Panel -->
+    {#if lastStatus !== null || lastRequestDump}
+      <div class="rounded-[10px] border border-border bg-surface p-3 space-y-2 max-h-64 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="inline-flex rounded-lg border border-border bg-surface-2 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onclick={() => (inspectTab = 'headers')}
+              class="rounded-md px-2.5 py-1 font-semibold cursor-pointer {inspectTab === 'headers'
+                ? 'bg-brand-600 text-white'
+                : 'text-text-muted hover:text-text-main'}"
+            >
+              Response Headers ({lastHeadersList.length})
+            </button>
+            <button
+              type="button"
+              onclick={() => (inspectTab = 'response')}
+              class="rounded-md px-2.5 py-1 font-semibold cursor-pointer {inspectTab === 'response'
+                ? 'bg-brand-600 text-white'
+                : 'text-text-muted hover:text-text-main'}"
+            >
+              Full Response
+            </button>
+            <button
+              type="button"
+              onclick={() => (inspectTab = 'request')}
+              class="rounded-md px-2.5 py-1 font-semibold cursor-pointer {inspectTab === 'request'
+                ? 'bg-brand-600 text-white'
+                : 'text-text-muted hover:text-text-main'}"
+            >
+              Full Request
+            </button>
+          </div>
+          <div class="flex items-center gap-2 font-code text-[11px]">
+            {#if lastStatus !== null}
+              <span class="rounded px-2 py-0.5 font-semibold {lastStatus < 400 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'}">
+                HTTP {lastStatus}
+              </span>
+            {/if}
+            {#if lastLatencyMs !== null}
+              <span class="text-text-muted">{(lastLatencyMs / 1000).toFixed(2)}s ({lastLatencyMs} ms)</span>
+            {/if}
+          </div>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border-subtle bg-surface-2 p-2.5 font-code text-[11px]">
+          {#if inspectTab === 'headers'}
+            {#if lastHeadersList.length === 0}
+              <span class="text-text-subtle">No response headers captured yet.</span>
+            {:else}
+              <div class="space-y-1">
+                {#each lastHeadersList as h (h.name)}
+                  <div class="flex items-start justify-between gap-3 border-b border-border-subtle/50 pb-1 last:border-0">
+                    <span class="text-brand-400 shrink-0">{h.name}:</span>
+                    <span class="text-text-main break-all text-right">{h.value}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          {:else if inspectTab === 'response'}
+            <pre class="whitespace-pre-wrap break-all text-text-main">{lastResponseDump || '(empty)'}</pre>
+          {:else}
+            <pre class="whitespace-pre-wrap break-all text-text-main">{lastRequestDump || '(empty)'}</pre>
+          {/if}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <!-- Right Sidebar Controls -->
-  <aside class="w-full shrink-0 space-y-4 rounded-[10px] border border-border bg-surface p-4 lg:w-80 lg:overflow-y-auto">
+  <aside class="w-full shrink-0 space-y-4 rounded-[10px] border border-border bg-surface p-4 lg:w-88 lg:overflow-y-auto custom-scrollbar">
+    <!-- User Selector (Latest 10 + Search) -->
     <div class="relative space-y-1.5">
-      <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Provider</span>
+      <div class="flex items-center justify-between gap-2">
+        <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+          User (Latest 10)
+        </span>
+        <button
+          type="button"
+          onclick={() => void loadPlaygroundData()}
+          disabled={loadingData}
+          class="text-[10px] font-semibold text-brand-400 hover:underline cursor-pointer disabled:opacity-50"
+        >
+          {loadingData ? 'Syncing…' : 'Refresh'}
+        </button>
+      </div>
       <button
         type="button"
-        onclick={() => (openMenu = openMenu === 'provider' ? null : 'provider')}
-        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 focus:outline-none focus:ring-1 focus:ring-brand-500/20"
+        onclick={() => (openMenu = openMenu === 'user' ? null : 'user')}
+        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
       >
-        <span class="truncate font-medium">{selectedProviderLabel}</span>
-        <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'provider' ? 'rotate-180' : ''}">expand_more</span>
+        <span class="truncate font-medium">
+          {selectedUser ? `${selectedUser.name || selectedUser.id} (${selectedUser.planTier || 'Free'})` : 'Select user (auto-fills key)…'}
+        </span>
+        <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'user' ? 'rotate-180' : ''}">expand_more</span>
       </button>
-      {#if openMenu === 'provider'}
-        <div class="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-[10px] border border-border bg-surface-2 p-1 shadow-[var(--shadow-elev)]">
-          {#if providers.length === 0}
-            <div class="px-2.5 py-2 text-[11px] text-text-subtle">No connected providers found</div>
-          {:else}
-            {#each providers as p (p.id)}
-              <button
-                type="button"
-                onclick={() => {
-                  provider = p.id
-                  saveProvider()
-                  openMenu = null
-                }}
-                class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors {provider === p.id ? 'bg-brand-500/15 font-semibold text-brand-500' : 'text-text-main hover:bg-surface-3'}"
-              >
-                <span class="truncate">{p.name} <span class="text-text-subtle">({p.id})</span></span>
-                {#if provider === p.id}<span class="material-symbols-outlined text-[15px]">check</span>{/if}
-              </button>
-            {/each}
-          {/if}
+      {#if openMenu === 'user'}
+        <div class="absolute z-30 mt-1 w-full rounded-[10px] border border-border bg-surface-2 p-1.5 shadow-[var(--shadow-elev)] space-y-1.5">
+          <input
+            type="text"
+            bind:value={userSearch}
+            placeholder="Search latest 10 users..."
+            class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-xs text-text-main placeholder:text-text-subtle outline-none"
+          />
+          <div class="max-h-52 overflow-y-auto space-y-0.5">
+            {#if filteredNewestUsers.length === 0}
+              <div class="px-2.5 py-2 text-[11px] text-text-subtle">No matching users found</div>
+            {:else}
+              {#each filteredNewestUsers as u (u.id)}
+                <button
+                  type="button"
+                  onclick={() => selectUser(u)}
+                  class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {selectedUserId === u.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
+                >
+                  <div class="min-w-0">
+                    <div class="truncate">{u.name || u.id}</div>
+                    <div class="truncate text-[10px] text-text-subtle font-code">{u.id} · {u.planTier || 'Free'}</div>
+                  </div>
+                  {#if selectedUserId === u.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}
+                </button>
+              {/each}
+            {/if}
+          </div>
         </div>
       {/if}
     </div>
 
+    <!-- Client API Key -->
     <label class="block space-y-1.5">
-      <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Client API key</span>
-      <input
-        type="password"
-        bind:value={apiKey}
-        onchange={saveKey}
-        placeholder="sk-..."
-        autocomplete="off"
-        class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 font-code text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
-      />
-    </label>
-
-    <div class="relative space-y-1.5">
       <div class="flex items-center justify-between gap-2">
-        <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Model</span>
+        <span class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+          <span>Client API key</span>
+          {#if lookingUpUserByKey}
+            <span class="inline-flex items-center gap-1 text-brand-400 normal-case font-normal">
+              <span class="h-2.5 w-2.5 animate-spin rounded-full border border-brand-400 border-t-transparent"></span>
+              <span>Finding user…</span>
+            </span>
+          {/if}
+        </span>
         <button
           type="button"
-          onclick={fetchModels}
-          disabled={modelsLoading}
-          class="inline-flex items-center gap-1 rounded-[8px] border border-border bg-surface-2 px-2 py-1 text-[11px] font-semibold text-text-muted transition-colors hover:text-text-main disabled:opacity-50"
+          onclick={() => (showApiKey = !showApiKey)}
+          class="text-[10px] font-semibold text-text-muted hover:text-text-main cursor-pointer"
         >
-          <span class="material-symbols-outlined text-[14px] {modelsLoading ? 'animate-spin' : ''}">{modelsLoading ? 'progress_activity' : 'sync'}</span>
-          {modelsLoading ? 'Loading…' : filteredModels.length > 0 ? `${filteredModels.length} models` : 'Fetch models'}
+          {showApiKey ? 'Hide' : 'Show'}
         </button>
       </div>
-      {#if modelsError}
-        <p class="text-[11px] text-red-400">{modelsError}</p>
+      <div class="relative">
+        <input
+          type={showApiKey ? 'text' : 'password'}
+          bind:value={apiKey}
+          oninput={handleApiKeyInput}
+          onchange={saveKey}
+          placeholder="cr-... or paste any API key"
+          autocomplete="off"
+          class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 {lookingUpUserByKey ? 'pr-8' : ''} font-code text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
+        />
+        {#if lookingUpUserByKey}
+          <span
+            aria-label="Searching user for API key"
+            class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 animate-spin rounded-full border-2 border-brand-400 border-t-transparent"
+          ></span>
+        {/if}
+      </div>
+    </label>
+
+    <!-- Plan Selector (Real Plans) -->
+    <div class="relative space-y-1.5">
+      <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Plan (Models Filter)</span>
+      <button
+        type="button"
+        onclick={() => (openMenu = openMenu === 'plan' ? null : 'plan')}
+        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
+      >
+        <span class="truncate font-medium">
+          {selectedPlan ? `${selectedPlan.name} (${selectedPlan.modelRules?.length ?? selectedPlan.allowedModels?.length ?? 0} models)` : 'All Active Models'}
+        </span>
+        <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'plan' ? 'rotate-180' : ''}">expand_more</span>
+      </button>
+      {#if openMenu === 'plan'}
+        <div class="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-[10px] border border-border bg-surface-2 p-1 shadow-[var(--shadow-elev)] space-y-0.5">
+          <button
+            type="button"
+            onclick={() => selectPlan('')}
+            class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-xs cursor-pointer {selectedPlanId === '' ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
+          >
+            <span>All Active Models</span>
+            {#if selectedPlanId === ''}<span class="material-symbols-outlined text-[15px]">check</span>{/if}
+          </button>
+          {#each scopedPlans as p (p.id)}
+            <button
+              type="button"
+              onclick={() => selectPlan(p.id)}
+              class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-xs cursor-pointer {selectedPlanId === p.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
+            >
+              <span class="truncate">{p.name}</span>
+              <span class="text-[10px] text-text-subtle font-code shrink-0">
+                {p.modelRules?.length ?? p.allowedModels?.length ?? 0} models
+              </span>
+            </button>
+          {/each}
+        </div>
       {/if}
+    </div>
+
+    <!-- AI Model Selector -->
+    <div class="relative space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+          AI Model ({visibleModelOptions.length})
+        </span>
+      </div>
       <button
         type="button"
         onclick={() => (openMenu = openMenu === 'model' ? null : 'model')}
-        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left font-code text-xs text-text-main transition-colors hover:border-brand-500/50 focus:outline-none focus:ring-1 focus:ring-brand-500/20"
+        class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
       >
-        <span class="truncate">{model || 'Select model…'}</span>
+        <span class="truncate font-medium">
+          {selectedModelMeta ? `${selectedModelMeta.name} (${selectedModelMeta.id})` : (model || 'Select model…')}
+        </span>
         <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'model' ? 'rotate-180' : ''}">expand_more</span>
       </button>
+
+      {#if modelSummaryLine}
+        <p class="text-[11px] text-text-muted leading-snug break-words">
+          {modelSummaryLine}
+        </p>
+      {/if}
+
       {#if openMenu === 'model'}
-        <div class="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-[10px] border border-border bg-surface-2 p-1 shadow-[var(--shadow-elev)]">
-          {#if filteredModels.length === 0}
+        <div class="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-[10px] border border-border bg-surface-2 p-1 shadow-[var(--shadow-elev)] space-y-0.5">
+          {#if visibleModelOptions.length === 0}
             <div class="space-y-1.5 p-2">
-              <p class="text-[11px] text-text-subtle">Enter API key and click <strong>Fetch models</strong>, or type a model ID:</p>
+              <p class="text-[11px] text-text-subtle">No models found in this plan. Enter a model ID:</p>
               <input
                 type="text"
                 bind:value={model}
-                placeholder={provider ? `${provider}/model-id` : 'provider/model'}
-                class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 font-code text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
+                placeholder="provider/model-id"
+                class="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 font-code text-xs text-text-main placeholder:text-text-subtle outline-none"
               />
             </div>
           {:else}
-            {#each filteredModels as id (id)}
+            {#each visibleModelOptions as m (m.id)}
               <button
                 type="button"
-                onclick={() => {
-                  model = id
-                  openMenu = null
-                }}
-                class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left font-code text-xs transition-colors {model === id ? 'bg-brand-500/15 font-semibold text-brand-500' : 'text-text-main hover:bg-surface-3'}"
+                onclick={() => selectModelOption(m)}
+                class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {model === m.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
               >
-                <span class="truncate">{id}</span>
-                {#if model === id}<span class="material-symbols-outlined text-[15px]">check</span>{/if}
+                <div class="min-w-0">
+                  <div class="truncate font-medium">{m.name}</div>
+                  <div class="truncate text-[10px] text-text-subtle font-code">
+                    {m.id}{m.contextWindow > 0 ? ` · ${fmtTokens(m.contextWindow)}` : ''}
+                  </div>
+                </div>
+                {#if model === m.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}
               </button>
             {/each}
           {/if}
@@ -376,15 +966,22 @@
       {/if}
     </div>
 
+    <!-- Capabilities (auto-selected from chosen model) -->
     <div class="space-y-1.5">
       <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Capabilities</span>
       <div class="grid grid-cols-2 gap-1.5">
         {#each CAPABILITIES as cap (cap.id)}
+          {@const active = selectedCapabilities.includes(cap.id)}
           <button
             type="button"
-            onclick={() => (capability = cap.id)}
-            class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors {capability === cap.id
-              ? 'border-brand-500 bg-brand-500/15 text-brand-500'
+            onclick={() => {
+              capability = cap.id
+              selectedCapabilities = active
+                ? selectedCapabilities.filter((c) => c !== cap.id)
+                : [...selectedCapabilities, cap.id]
+            }}
+            class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors cursor-pointer {active
+              ? 'border-brand-500 bg-brand-500/15 text-brand-400'
               : 'border-border bg-surface-2 text-text-muted hover:border-border-subtle hover:text-text-main'}"
           >
             <span class="material-symbols-outlined text-[14px]">{cap.icon}</span>
@@ -394,24 +991,42 @@
       </div>
     </div>
 
-    <div class="rounded-[10px] border border-border-subtle bg-surface-2/50 p-3 text-[11px] text-text-subtle">
-      <div class="flex items-center gap-1.5 font-semibold uppercase tracking-wide text-text-muted">
-        <span class="material-symbols-outlined text-[14px] text-brand-500">bolt</span>
-        Notes
+    <!-- Session Usage Summary -->
+    <div class="rounded-[10px] border border-border-subtle bg-surface-2/60 p-3 space-y-2">
+      <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+        <span>Usage Summary</span>
+        {#if lastLatencyMs !== null}
+          <span class="font-code text-emerald-400">{(lastLatencyMs / 1000).toFixed(2)}s</span>
+        {/if}
       </div>
-      <ul class="mt-1.5 list-disc space-y-1 pl-4">
-        <li>Combo names route through the combo strategy (fallback / round-robin / fusion).</li>
-        <li>Non-streaming — the full response is shown at once.</li>
-      </ul>
-      {#if lastLatencyMs !== null}
-        <div class="mt-2 border-t border-border-subtle pt-2 font-code text-[11px] text-text-muted">
-          {lastLatencyMs} ms{lastUsage?.total_tokens ? ` · ${lastUsage.total_tokens} tokens` : ''}
+      <div class="grid grid-cols-2 gap-1.5 font-code text-[11px]">
+        <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+          <div class="text-[9px] text-text-subtle uppercase">Input</div>
+          <div class="font-semibold text-text-main">{sessionUsage.input.toLocaleString()}</div>
         </div>
-      {/if}
+        <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+          <div class="text-[9px] text-text-subtle uppercase">Output</div>
+          <div class="font-semibold text-text-main">{sessionUsage.output.toLocaleString()}</div>
+        </div>
+        <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+          <div class="text-[9px] text-text-subtle uppercase">Cache</div>
+          <div class="font-semibold text-emerald-400">{sessionUsage.cache.toLocaleString()}</div>
+        </div>
+        <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+          <div class="text-[9px] text-text-subtle uppercase">Total</div>
+          <div class="font-semibold text-brand-400">{sessionUsage.total.toLocaleString()}</div>
+        </div>
+      </div>
+      <div class="flex items-center justify-between border-t border-border-subtle pt-1.5 font-code text-[10px] text-text-muted">
+        <span>Context Window</span>
+        <span class="text-text-main">
+          {selectedModelMeta && selectedModelMeta.contextWindow > 0 ? fmtTokens(selectedModelMeta.contextWindow) : 'N/A'}
+        </span>
+      </div>
     </div>
 
-    {#if messages.length > 0}
-      <button type="button" onclick={clearChat} class="text-[11px] font-semibold text-text-muted underline underline-offset-2 hover:text-text-main">
+    {#if messages.length > 0 || lastRequestDump}
+      <button type="button" onclick={clearChat} class="text-[11px] font-semibold text-text-muted underline underline-offset-2 hover:text-text-main cursor-pointer">
         Clear conversation
       </button>
     {/if}

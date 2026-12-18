@@ -30,6 +30,7 @@
   import {
     api,
     type APIKey,
+    type Plan,
     type ResellerUser,
     type UsersSummaryStats,
     type UserCustomProviderKey,
@@ -57,23 +58,37 @@
     totalTokensUsed: 0,
   })
   let loading = $state(true)
+  let refreshing = $state(false)
   let error = $state<string | null>(null)
 
   let searchQuery = $state('')
-  let statusFilter = $state<'all' | 'active' | 'banned'>('all')
+  type UserStatusFilter =
+    | 'all'
+    | 'active'
+    | 'banned'
+    | 'active_cp'
+    | 'inactive_cp'
+    | 'no_api_key'
+    | 'only_api_key'
+    | 'max_token_usage'
+    | '7d'
+    | '15d'
+    | '30d'
+  let statusFilter = $state<UserStatusFilter>('all')
   let planFilter = $state('all')
+  let realPlans = $state<Plan[]>([])
   let currentPage = $state(1)
   const pageSize = 8
 
   let showEditModal = $state(false)
-  let showDeleteConfirm = $state(false)
   let editingUser = $state<ResellerUser | null>(null)
-  let deletingUser = $state<ResellerUser | null>(null)
   let saving = $state(false)
   let savedId = $state<string | null>(null)
 
+  let formDraftId = $state('')
   let formName = $state('')
   let formEmail = $state('')
+  let formPlanId = $state('')
   let formPlanTier = $state('Free')
   let formPlanActivatedAt = $state('')
   let formPlanExpiresAt = $state('')
@@ -299,12 +314,14 @@
     loading = true
     error = null
     try {
-      const [res, settings] = await Promise.all([
+      const [res, settings, plansRes] = await Promise.all([
         api.getResellerUsers(),
         api.getSettings().catch(() => null),
+        api.getPlans().catch(() => ({ plans: [] })),
       ])
       users = res.users || []
       stats = res.stats || stats
+      realPlans = plansRes?.plans ?? []
       const allowedSetting = (settings as Record<string, unknown> | null)?.customProvidersAllowed
       if (typeof allowedSetting === 'boolean') {
         customProvidersAllowed = allowedSetting
@@ -320,12 +337,38 @@
     }
   }
 
+  async function handleRefresh() {
+    if (loading || refreshing) return
+    refreshing = true
+    const startedAt = Date.now()
+    try {
+      await loadUsers()
+      const elapsed = Date.now() - startedAt
+      if (elapsed < 350) {
+        await new Promise((r) => setTimeout(r, 350 - elapsed))
+      }
+      if (error) {
+        notifications.error(error)
+      } else {
+        notifications.success('Users refreshed')
+      }
+    } finally {
+      refreshing = false
+    }
+  }
+
   onMount(loadUsers)
 
   let filteredUsers = $derived.by(() => {
     let list = users
     if (scope.selectedWebsiteId !== 'all') {
-      list = list.filter((u) => u.id === scope.selectedWebsiteId)
+      const projSub = scope.activeWebsite?.subdomain || ''
+      list = list.filter(
+        (u) =>
+          u.id === scope.selectedWebsiteId ||
+          u.subdomain === scope.selectedWebsiteId ||
+          (projSub && u.subdomain === projSub),
+      )
     }
     const q = searchQuery.trim().toLowerCase()
     if (q) {
@@ -334,8 +377,26 @@
       )
     }
     if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
-    if (statusFilter === 'banned') list = list.filter((u) => u.isBanned)
-    if (planFilter !== 'all') list = list.filter((u) => u.planTier === planFilter)
+    else if (statusFilter === 'banned') list = list.filter((u) => u.isBanned)
+    else if (statusFilter === 'active_cp') list = list.filter((u) => (u.activeCustomProvidersCount ?? 0) > 0)
+    else if (statusFilter === 'inactive_cp') list = list.filter((u) => (u.inactiveCustomProvidersCount ?? 0) > 0)
+    else if (statusFilter === 'no_api_key') list = list.filter((u) => (u.keysCount ?? 0) === 0)
+    else if (statusFilter === 'only_api_key') list = list.filter((u) => (u.keysCount ?? 0) > 0)
+    else if (statusFilter === '7d' || statusFilter === '15d' || statusFilter === '30d') {
+      const days = statusFilter === '7d' ? 7 : statusFilter === '15d' ? 15 : 30
+      const cutoff = Date.now() - days * 86_400_000
+      list = list.filter((u) => {
+        const ts = Date.parse(u.planActivatedAt || u.createdAt || '')
+        return Number.isFinite(ts) && ts >= cutoff
+      })
+    }
+    if (planFilter !== 'all') {
+      const target = planFilter.toLowerCase()
+      list = list.filter((u) => (u.planTier || '').toLowerCase() === target)
+    }
+    if (statusFilter === 'max_token_usage') {
+      list = [...list].sort((a, b) => (b.tokensUsed || 0) - (a.tokensUsed || 0))
+    }
     return list
   })
 
@@ -346,7 +407,61 @@
     return filteredUsers.slice(start, start + pageSize)
   })
 
-  let uniquePlans = $derived(Array.from(new Set(users.map((u) => u.planTier).filter(Boolean))))
+  let uniquePlans = $derived.by(() => {
+    const seen = new Map<string, string>()
+    for (const p of realPlans) {
+      if (scope.selectedWebsiteId !== 'all' && p.websiteId && p.websiteId !== scope.selectedWebsiteId) continue
+      const name = (p.name || '').trim()
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.set(name.toLowerCase(), name)
+      }
+    }
+    for (const u of users) {
+      const tier = (u.planTier || '').trim()
+      if (tier && !seen.has(tier.toLowerCase())) {
+        seen.set(tier.toLowerCase(), tier)
+      }
+    }
+    return Array.from(seen.values())
+  })
+
+  function getUserPlanUsageSummary(u: ResellerUser): {
+    totalTokens: number
+    unlimitedModelsCount: number
+  } {
+    const tier = (u.planTier || '').trim().toLowerCase()
+    const matched =
+      realPlans.find((p) => (p.name || '').trim().toLowerCase() === tier && p.websiteId === u.id) ||
+      realPlans.find((p) => (p.name || '').trim().toLowerCase() === tier && !p.websiteId) ||
+      realPlans.find((p) => (p.name || '').trim().toLowerCase() === tier)
+
+    if (!matched) {
+      return {
+        totalTokens: Number(u.tokenBudget || 0),
+        unlimitedModelsCount: 0,
+      }
+    }
+
+    const rules = matched.modelRules ?? []
+    if (rules.length > 0) {
+      let limitedTokens = 0
+      let unlimitedModelsCount = 0
+      for (const r of rules) {
+        const lim = Number(r.tokenLimit || 0)
+        if (lim > 0) {
+          limitedTokens += lim
+        } else {
+          unlimitedModelsCount += 1
+        }
+      }
+      const totalTokens = limitedTokens > 0 ? limitedTokens : Number(matched.limitTokens || u.tokenBudget || 0)
+      return { totalTokens, unlimitedModelsCount }
+    }
+
+    const totalTokens = Number(matched.limitTokens || 0) > 0 ? Number(matched.limitTokens) : Number(u.tokenBudget || 0)
+    const unlimitedModelsCount = totalTokens === 0 ? (matched.allowedModels?.length ?? 0) : 0
+    return { totalTokens, unlimitedModelsCount }
+  }
 
   $effect(() => {
     searchQuery
@@ -375,15 +490,24 @@
     return !Number.isNaN(d.getTime()) && d.getTime() < Date.now()
   }
 
+  let availablePlansForModal = $derived.by(() =>
+    realPlans.filter(
+      (p) => scope.selectedWebsiteId === 'all' || !p.websiteId || p.websiteId === scope.selectedWebsiteId,
+    ),
+  )
+
   function openAddModal() {
     editingUser = null
+    formDraftId = `usr_${Date.now().toString(36)}`
     formName = ''
     formEmail = ''
-    formPlanTier = 'Free'
+    const firstPlan = availablePlansForModal[0]
+    formPlanId = firstPlan?.id ?? ''
+    formPlanTier = firstPlan?.name ?? 'Free'
     formPlanActivatedAt = new Date().toISOString().slice(0, 10)
     formPlanExpiresAt = ''
-    formTokenBudget = '10'
-    formRpmLimit = '60'
+    formTokenBudget = '0'
+    formRpmLimit = '0'
     formIsBanned = false
     formAllowedModels = ''
     formError = null
@@ -396,31 +520,70 @@
   }
 
   async function saveUser() {
-    if (!formEmail.trim()) {
+    if (editingUser && !formEmail.trim()) {
       formError = 'Email / phone is required'
+      return
+    }
+    if (!editingUser && !formName.trim()) {
+      formError = 'User name is required'
       return
     }
     saving = true
     formError = null
     try {
-      const payload: Partial<ResellerUser> = {
-        email: formEmail.trim(),
-        name: formName.trim(),
-        planTier: formPlanTier,
-        planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
-        planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
-        tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
-        rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
-        isBanned: formIsBanned,
-        allowedModels: formAllowedModels.trim(),
-      }
       if (editingUser) {
-        payload.id = editingUser.id
+        const payload: Partial<ResellerUser> = {
+          id: editingUser.id,
+          email: formEmail.trim(),
+          name: formName.trim(),
+          planTier: formPlanTier,
+          planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
+          planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
+          tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
+          rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+          isBanned: formIsBanned,
+          allowedModels: formAllowedModels.trim(),
+        }
         await api.updateResellerUser(payload)
         savedId = editingUser.id
         notifications.success('User updated')
       } else {
-        payload.id = `usr_${Date.now().toString(36)}`
+        const chosenPlan =
+          availablePlansForModal.find((p) => p.id === formPlanId) ||
+          availablePlansForModal.find((p) => p.name.toLowerCase() === formPlanTier.toLowerCase()) ||
+          realPlans[0]
+        const now = new Date()
+        const nowIso = now.toISOString()
+        const expiresAt =
+          chosenPlan?.period === 'daily'
+            ? new Date(now.getTime() + 86_400_000).toISOString()
+            : chosenPlan?.period === 'weekly'
+              ? new Date(now.getTime() + 7 * 86_400_000).toISOString()
+              : chosenPlan?.period === 'monthly'
+                ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
+                : undefined
+        const ruleTokens = (chosenPlan?.modelRules ?? []).reduce((sum, r) => sum + (Number(r.tokenLimit) || 0), 0)
+        const tokenBudget = ruleTokens > 0 ? ruleTokens : Number(chosenPlan?.limitTokens || 0)
+        const newId = formDraftId || `usr_${Date.now().toString(36)}`
+        const slug = formName
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '.')
+          .replace(/^\.+|\.+$/g, '')
+        const projectLink = scope.activeWebsite?.subdomain || scope.activeWebsite?.email || ''
+        const payload: Partial<ResellerUser> = {
+          id: newId,
+          name: formName.trim(),
+          email: `${slug || newId}@user.local`,
+          subdomain: projectLink,
+          planTier: chosenPlan?.name || formPlanTier || 'Free',
+          planActivatedAt: nowIso,
+          planExpiresAt: expiresAt,
+          tokenBudget,
+          rpmLimit: Number(chosenPlan?.rpmLimit || 0),
+          isBanned: false,
+          allowedModels: (chosenPlan?.allowedModels ?? []).join(','),
+        }
         await api.createResellerUser(payload)
         notifications.success('User created')
       }
@@ -465,25 +628,19 @@
     }
   }
 
-  function confirmDelete(u: ResellerUser) {
-    deletingUser = u
-    showDeleteConfirm = true
-  }
-
-  async function deleteUser() {
-    if (!deletingUser) return
+  async function confirmDelete(u: ResellerUser) {
+    const label = u.name || u.email || u.id
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Delete "${label}"? All linked API keys and model access rules will be revoked. This cannot be undone.`)
+    ) {
+      return
+    }
     saving = true
-    const deletedId = deletingUser.id
     try {
-      await api.deleteResellerUser(deletedId)
+      await api.deleteResellerUser(u.id)
       notifications.success('User deleted and keys revoked')
-      showDeleteConfirm = false
-      deletingUser = null
-      if (scope.selectedWebsiteId === deletedId) {
-        scope.selectedWebsiteId = 'all'
-      }
       await loadUsers()
-      await scope.loadWebsites()
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
       }
@@ -691,11 +848,12 @@
     <div class="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        class="inline-flex items-center gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer"
-        onclick={loadUsers}
+        class="inline-flex items-center gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer disabled:opacity-50"
+        onclick={handleRefresh}
+        disabled={loading || refreshing}
         title="Refresh users"
       >
-        <RotateCw class="h-4 w-4" />
+        <RotateCw class="h-4 w-4 {loading || refreshing ? 'animate-spin' : ''}" />
         <span>Refresh</span>
       </button>
       <button
@@ -763,12 +921,20 @@
     <CustomSelect
       bind:value={statusFilter}
       ariaLabel="Filter by status"
-      class="w-36"
+      class="w-48"
       size="md"
       options={[
         { value: 'all', label: 'All Status' },
         { value: 'active', label: 'Active' },
         { value: 'banned', label: 'Banned' },
+        { value: 'active_cp', label: 'Active Custom Provider' },
+        { value: 'inactive_cp', label: 'Inactive Custom Provider' },
+        { value: 'no_api_key', label: 'No API Key Users' },
+        { value: 'only_api_key', label: 'Only API Key Users' },
+        { value: 'max_token_usage', label: 'By Max Token Usage' },
+        { value: '7d', label: 'Last 7 Days' },
+        { value: '15d', label: 'Last 15 Days' },
+        { value: '30d', label: 'Last 30 Days' },
       ]}
     />
     <CustomSelect
@@ -793,14 +959,13 @@
   {/if}
 
   {#if loading && users.length === 0}
-    <div class="overflow-x-auto rounded-[14px] border border-border-subtle bg-surface">
+    <div class="overflow-x-auto no-scrollbar rounded-[14px] border border-border-subtle bg-surface">
       <table class="w-full min-w-[900px] border-collapse text-left text-xs">
         <thead>
           <tr class="border-b border-border-subtle text-[11px] uppercase tracking-wide text-text-muted">
             <th class="px-4 py-3 font-semibold">User</th>
             <th class="px-4 py-3 font-semibold">Web ID</th>
             <th class="px-4 py-3 font-semibold">Current Plan</th>
-            <th class="px-4 py-3 font-semibold">Plan Type</th>
             <th class="px-4 py-3 font-semibold">Used</th>
             <th class="px-4 py-3 font-semibold">API Keys</th>
             <th class="px-4 py-3 font-semibold">Custom Provider</th>
@@ -822,9 +987,6 @@
               <td class="px-4 py-3 space-y-1.5">
                 <Skeleton class="h-3.5 w-16" rounded="sm" />
                 <Skeleton class="h-2.5 w-24" rounded="sm" />
-              </td>
-              <td class="px-4 py-3">
-                <Skeleton class="h-3.5 w-16" rounded="sm" />
               </td>
               <td class="px-4 py-3 space-y-1.5">
                 <Skeleton class="h-3.5 w-24" rounded="sm" />
@@ -862,14 +1024,13 @@
       >Add User</button>
     </div>
   {:else}
-    <div class="overflow-x-auto rounded-[12px] border border-border-subtle bg-surface">
+    <div class="overflow-x-auto no-scrollbar rounded-[12px] border border-border-subtle bg-surface">
       <table class="w-full min-w-[900px] border-collapse text-left text-xs">
         <thead>
           <tr class="border-b border-border-subtle text-[11px] uppercase tracking-wide text-text-muted">
             <th class="px-4 py-3 font-semibold">User</th>
             <th class="px-4 py-3 font-semibold">Web ID</th>
             <th class="px-4 py-3 font-semibold">Current Plan</th>
-            <th class="px-4 py-3 font-semibold">Plan Type</th>
             <th class="px-4 py-3 font-semibold">Used</th>
             <th class="px-4 py-3 font-semibold">API Keys</th>
             <th class="px-4 py-3 font-semibold">Custom Provider</th>
@@ -880,6 +1041,7 @@
         <tbody>
           {#each paginatedUsers as u (u.id)}
             {@const webLink = u.subdomain || (u.email && !u.email.includes('@') ? u.email : '')}
+            {@const planUsage = getUserPlanUsageSummary(u)}
             <tr
               class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40 cursor-pointer"
               onclick={() => onSelectUser?.(u)}
@@ -926,23 +1088,19 @@
                   </div>
                 </div>
               </td>
-              <td class="px-4 py-3">
-                {#if u.tokenBudget > 0}
-                  <span class="text-xs font-medium text-amber-400">Limited</span>
-                {:else}
-                  <span class="text-xs font-medium text-emerald-400">Unlimited</span>
-                {/if}
-              </td>
               <td class="px-4 py-3 font-code">
-                <div class="space-y-1 min-w-[110px]">
-                  <div class="text-xs text-text-main">
-                    {formatNumber(u.tokensUsed)}
-                    <span class="text-[10px] text-text-subtle">
-                      / {u.tokenBudget > 0 ? formatNumber(u.tokenBudget) : 'Unlimited'}
-                    </span>
+                <div class="space-y-1 min-w-[130px]">
+                  <div class="text-[11px] flex flex-wrap items-center gap-1">
+                    <span class="font-semibold text-emerald-400">used {formatNumber(u.tokensUsed)}</span>
+                    <span class="text-text-subtle">/</span>
+                    <span class="text-zinc-300">limit {planUsage.totalTokens > 0 ? formatNumber(planUsage.totalTokens) : 'Unlimited'}</span>
+                    {#if planUsage.unlimitedModelsCount > 0}
+                      <span class="text-text-subtle">/</span>
+                      <span class="text-zinc-500">unlim {planUsage.unlimitedModelsCount}</span>
+                    {/if}
                   </div>
-                  {#if u.tokenBudget > 0}
-                    {@const pct = Math.min(100, Math.round(((u.tokensUsed || 0) / u.tokenBudget) * 100))}
+                  {#if planUsage.totalTokens > 0}
+                    {@const pct = Math.min(100, Math.round(((u.tokensUsed || 0) / planUsage.totalTokens) * 100))}
                     <div class="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
                       <div
                         class="h-full rounded-full {pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-brand-500'}"
@@ -971,28 +1129,26 @@
               <td class="px-4 py-3">
                 <button
                   type="button"
-                  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer transition-colors {!customProvidersAllowed
-                    ? 'border-zinc-700/60 bg-zinc-900/60 text-zinc-500 opacity-60'
-                    : (u.customProviderKeysCount ?? 0) > 0
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
-                      : 'border-border bg-surface-2 text-text-muted hover:text-text-main hover:border-brand-500/40'}"
+                  class="inline-flex items-center gap-1.5 text-xs font-code cursor-pointer transition-colors {!customProvidersAllowed
+                    ? 'text-zinc-500 opacity-60'
+                    : 'text-text-main hover:text-brand-300'}"
                   onclick={(e) => {
                     e.stopPropagation()
                     openCustomProviderSheet(u)
                   }}
                   title={!customProvidersAllowed
                     ? 'Custom providers disallowed for users'
-                    : (u.customProviderKeysCount ?? 0) > 0
-                      ? `${u.customProviderKeysCount} custom provider key(s) attached`
-                      : 'No custom provider connected (0)'}
+                    : `${u.activeCustomProvidersCount ?? u.customProviderKeysCount ?? 0} active / ${u.inactiveCustomProvidersCount ?? 0} disabled custom provider(s)`}
                 >
-                  <Server class="h-3 w-3" />
+                  <Server class="h-3.5 w-3.5 {!customProvidersAllowed ? 'text-zinc-500' : 'text-brand-400'}" />
                   {#if !customProvidersAllowed}
                     <span>Off</span>
-                  {:else if (u.customProviderKeysCount ?? 0) > 0}
-                    <span>Connected · {u.customProviderKeysCount}</span>
                   {:else}
-                    <span>0</span>
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                    <span class="font-semibold text-emerald-400">{u.activeCustomProvidersCount ?? u.customProviderKeysCount ?? 0}</span>
+                    <span class="text-text-subtle">/</span>
+                    <span class="h-1.5 w-1.5 rounded-full bg-zinc-400 shrink-0"></span>
+                    <span class="text-zinc-400">{u.inactiveCustomProvidersCount ?? 0}</span>
                   {/if}
                 </button>
               </td>
@@ -1063,7 +1219,7 @@
   onClose={closeEditModal}
   title={editingUser ? 'Edit User' : 'Add User'}
   icon="person"
-  size="lg"
+  size={editingUser ? 'lg' : 'md'}
 >
   <div class="space-y-4">
     {#if formError}
@@ -1071,74 +1227,119 @@
         <AlertCircle class="h-4 w-4" />{formError}
       </div>
     {/if}
-    <div class="grid gap-4 sm:grid-cols-2">
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-name">Name</label>
-        <input id="user-name" bind:value={formName} placeholder="e.g. Hasan Ali" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+    {#if !editingUser}
+      <div class="space-y-4">
+        <div>
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <label class="text-xs font-semibold text-text-main" for="user-name">User Name <span class="text-brand-400">*</span></label>
+            <span class="font-code text-[10px] text-text-subtle">ID: {formDraftId}</span>
+          </div>
+          <input
+            id="user-name"
+            bind:value={formName}
+            placeholder="e.g. Hasan Ali"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void saveUser()
+              }
+            }}
+            class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40"
+          />
+        </div>
+
+        <div>
+          <span class="mb-1.5 block text-xs font-semibold text-text-main">Selected Project</span>
+          <div class="rounded-[10px] border border-border bg-surface-2/70 px-3 py-2.5 space-y-0.5">
+            <div class="text-xs font-semibold text-text-main">
+              {scope.activeWebsite?.name || 'All Projects (Global)'}
+            </div>
+            <div class="font-code text-[11px] text-brand-400 truncate">
+              {scope.activeWebsite?.subdomain || scope.activeWebsite?.email || 'No project link selected'}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-add">Choose Plan</label>
+          <CustomSelect
+            id="user-plan-add"
+            bind:value={formPlanId}
+            ariaLabel="Choose Plan"
+            size="md"
+            options={availablePlansForModal.length > 0
+              ? availablePlansForModal.map((p) => ({
+                  value: p.id,
+                  label: `${p.name}${p.limitMicros > 0 ? ` ($${(p.limitMicros / 1_000_000).toFixed(2)})` : ' (Free)'}`,
+                }))
+              : [{ value: '', label: 'Free' }]}
+            onChange={(val) => {
+              const p = availablePlansForModal.find((item) => item.id === val)
+              if (p) formPlanTier = p.name
+            }}
+          />
+        </div>
+      </div>
+    {:else}
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-name">Name</label>
+          <input id="user-name" bind:value={formName} placeholder="e.g. Hasan Ali" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-email">Email / Phone <span class="text-brand-400">*</span></label>
+          <input id="user-email" bind:value={formEmail} placeholder="hasan@example.com" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan">Plan Tier</label>
+          <CustomSelect
+            id="user-plan"
+            bind:value={formPlanTier}
+            ariaLabel="Plan Tier"
+            size="md"
+            options={[
+              ...planPresets.map((preset) => ({ value: preset, label: preset })),
+              ...(editingUser && !planPresets.includes(formPlanTier)
+                ? [{ value: formPlanTier, label: formPlanTier }]
+                : []),
+            ]}
+          />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-budget">Token Budget (M) <span class="font-normal text-text-muted">(0 = Unlimited)</span></label>
+          <input id="user-budget" type="number" min="0" bind:value={formTokenBudget} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-active">Active Plan Date</label>
+          <input id="user-plan-active" type="date" bind:value={formPlanActivatedAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-expiry">Plan Expiry Date <span class="font-normal text-text-muted">(Optional)</span></label>
+          <input id="user-plan-expiry" type="date" bind:value={formPlanExpiresAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-rpm">RPM Limit</label>
+          <input id="user-rpm" type="number" bind:value={formRpmLimit} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-models">Allowed Models</label>
+          <input id="user-models" bind:value={formAllowedModels} placeholder="Comma-separated IDs or * for all" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        </div>
       </div>
       <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-email">Email / Phone <span class="text-brand-400">*</span></label>
-        <input id="user-email" bind:value={formEmail} placeholder="hasan@example.com" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
+        <span class="mb-1.5 block text-xs font-semibold text-text-main">Status</span>
+        <div class="flex gap-2">
+          <button type="button" onclick={() => (formIsBanned = false)} class="rounded-[10px] border px-3 py-1.5 text-xs font-medium cursor-pointer {!formIsBanned ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300' : 'border-border text-text-muted'}">Active</button>
+          <button type="button" onclick={() => (formIsBanned = true)} class="rounded-[10px] border px-3 py-1.5 text-xs font-medium cursor-pointer {formIsBanned ? 'border-red-500/50 bg-red-500/15 text-red-300' : 'border-border text-text-muted'}">Banned</button>
+        </div>
       </div>
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan">Plan Tier</label>
-        <CustomSelect
-          id="user-plan"
-          bind:value={formPlanTier}
-          ariaLabel="Plan Tier"
-          size="md"
-          options={[
-            ...planPresets.map((preset) => ({ value: preset, label: preset })),
-            ...(editingUser && !planPresets.includes(formPlanTier)
-              ? [{ value: formPlanTier, label: formPlanTier }]
-              : []),
-          ]}
-        />
-      </div>
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-budget">Token Budget (M) <span class="font-normal text-text-muted">(0 = Unlimited)</span></label>
-        <input id="user-budget" type="number" min="0" bind:value={formTokenBudget} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
-      </div>
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-active">Active Plan Date</label>
-        <input id="user-plan-active" type="date" bind:value={formPlanActivatedAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
-      </div>
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-plan-expiry">Plan Expiry Date <span class="font-normal text-text-muted">(Optional)</span></label>
-        <input id="user-plan-expiry" type="date" bind:value={formPlanExpiresAt} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
-      </div>
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-rpm">RPM Limit</label>
-        <input id="user-rpm" type="number" bind:value={formRpmLimit} class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
-      </div>
-      <div>
-        <label class="mb-1.5 block text-xs font-semibold text-text-main" for="user-models">Allowed Models</label>
-        <input id="user-models" bind:value={formAllowedModels} placeholder="Comma-separated IDs or * for all" class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main outline-none focus:border-brand-500/40" />
-      </div>
-    </div>
-    <div>
-      <span class="mb-1.5 block text-xs font-semibold text-text-main">Status</span>
-      <div class="flex gap-2">
-        <button type="button" onclick={() => (formIsBanned = false)} class="rounded-[10px] border px-3 py-1.5 text-xs font-medium cursor-pointer {!formIsBanned ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300' : 'border-border text-text-muted'}">Active</button>
-        <button type="button" onclick={() => (formIsBanned = true)} class="rounded-[10px] border px-3 py-1.5 text-xs font-medium cursor-pointer {formIsBanned ? 'border-red-500/50 bg-red-500/15 text-red-300' : 'border-border text-text-muted'}">Banned</button>
-      </div>
-    </div>
+    {/if}
   </div>
   {#snippet footer()}
     <button type="button" onclick={closeEditModal} class="rounded-[10px] border border-border px-4 py-2 text-xs font-medium text-text-muted hover:text-text-main cursor-pointer">Cancel</button>
     <button type="button" onclick={saveUser} disabled={saving} class="rounded-[10px] bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-500 cursor-pointer disabled:opacity-50">
-      {saving ? 'Saving...' : editingUser ? 'Save Changes' : 'Create User'}
+      {saving ? 'Saving...' : editingUser ? 'Save Changes' : 'Save'}
     </button>
-  {/snippet}
-</Modal>
-
-<Modal isOpen={showDeleteConfirm} onClose={() => (showDeleteConfirm = false)} title="Delete User" icon="delete" size="sm">
-  <p class="text-sm text-text-muted">
-    Delete <span class="font-semibold text-text-main">{deletingUser?.name || deletingUser?.email}</span>? All linked API keys and model access rules will be revoked. This cannot be undone.
-  </p>
-  {#snippet footer()}
-    <button type="button" onclick={() => (showDeleteConfirm = false)} class="rounded-[10px] border border-border px-4 py-2 text-xs font-medium text-text-muted cursor-pointer">Cancel</button>
-    <button type="button" onclick={deleteUser} disabled={saving} class="rounded-[10px] bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50">Delete</button>
   {/snippet}
 </Modal>
 
@@ -1181,7 +1382,7 @@
         </button>
       </div>
 
-      <div class="flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
+      <div class="flex-1 space-y-2.5 overflow-y-auto no-scrollbar px-4 py-3">
         {#if userApiKeysError}
           <div class="flex items-center gap-2 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
             <AlertCircle class="h-4 w-4 shrink-0" />
@@ -1393,7 +1594,7 @@
         </button>
       </div>
 
-      <div class="flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
+      <div class="flex-1 space-y-2.5 overflow-y-auto no-scrollbar px-4 py-3">
         {#if sheetError}
           <div class="flex items-center gap-2 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
             <AlertCircle class="h-4 w-4 shrink-0" />

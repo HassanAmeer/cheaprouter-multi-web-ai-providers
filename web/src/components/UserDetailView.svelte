@@ -57,6 +57,7 @@
   }
 
   let loading = $state(true)
+  let refreshing = $state(false)
   let lastLoadedUserId = $state<string | null>(null)
   let lastLoadedWebsiteId = $state<string | undefined>(undefined)
   let saving = $state(false)
@@ -453,6 +454,26 @@
       error = err instanceof Error ? err.message : 'Failed to load user details'
     } finally {
       loading = false
+    }
+  }
+
+  async function handleRefresh() {
+    if (loading || refreshing) return
+    refreshing = true
+    const startedAt = Date.now()
+    try {
+      await loadDetail()
+      const elapsed = Date.now() - startedAt
+      if (elapsed < 350) {
+        await new Promise((r) => setTimeout(r, 350 - elapsed))
+      }
+      if (error) {
+        notifications.error(error)
+      } else {
+        notifications.success('User details refreshed')
+      }
+    } finally {
+      refreshing = false
     }
   }
 
@@ -897,11 +918,11 @@
     <div class="flex items-center gap-2">
       <button
         type="button"
-        onclick={loadDetail}
-        disabled={loading}
+        onclick={handleRefresh}
+        disabled={loading || refreshing}
         class="inline-flex items-center gap-1.5 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors cursor-pointer disabled:opacity-50"
       >
-        <RotateCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
+        <RotateCw class="h-3.5 w-3.5 {loading || refreshing ? 'animate-spin' : ''}" />
         <span>Refresh</span>
       </button>
       {#if user}

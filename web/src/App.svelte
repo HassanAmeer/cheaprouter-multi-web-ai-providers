@@ -621,7 +621,7 @@
            register, a 390px viewport gets half of it, and the bottom inset
            keeps the iOS home indicator off the last control. -->
       <main
-        class="flex-1 overflow-y-auto custom-scrollbar pb-safe {activeTab === 'connections' && selectedProviderId ? 'px-6 py-6 sm:px-10 sm:py-8' : activeTab === 'combos' ? 'px-3 py-4 sm:px-5 sm:py-6 lg:px-6' : activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' ? 'px-4 py-4 sm:px-6 sm:py-6 lg:py-8' : 'px-4 py-4 sm:p-6 lg:p-8'}"
+        class="flex-1 overflow-y-auto {activeTab === 'users' ? 'no-scrollbar' : 'custom-scrollbar'} pb-safe {activeTab === 'connections' && selectedProviderId ? 'px-6 py-6 sm:px-10 sm:py-8' : activeTab === 'combos' ? 'px-3 py-4 sm:px-5 sm:py-6 lg:px-6' : activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' ? 'px-4 py-4 sm:px-6 sm:py-6 lg:py-8' : 'px-4 py-4 sm:p-6 lg:p-8'}"
       >
         <div class={activeTab === 'combos' || activeTab === 'manage-models' || activeTab === 'pipe-models' || activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys' || activeTab === 'proxy-pools' || activeTab === 'api-docs' || activeTab === 'analytics' || activeTab === 'playground' || (activeTab === 'connections' && selectedProviderId) ? 'w-full' : activeTab === 'projects' ? 'max-w-[92rem] mx-auto' : 'max-w-7xl mx-auto'}>
           {#if isLoading}
