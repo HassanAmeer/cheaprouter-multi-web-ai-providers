@@ -765,74 +765,6 @@
         </div>
       </div>
     </div>
-
-    <!-- Full Request / Response / Headers Verification Panel -->
-    {#if lastStatus !== null || lastRequestDump}
-      <div class="rounded-[10px] border border-border bg-surface p-3 space-y-2 max-h-64 flex flex-col">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="inline-flex rounded-lg border border-border bg-surface-2 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onclick={() => (inspectTab = 'headers')}
-              class="rounded-md px-2.5 py-1 font-semibold cursor-pointer {inspectTab === 'headers'
-                ? 'bg-brand-600 text-white'
-                : 'text-text-muted hover:text-text-main'}"
-            >
-              Response Headers ({lastHeadersList.length})
-            </button>
-            <button
-              type="button"
-              onclick={() => (inspectTab = 'response')}
-              class="rounded-md px-2.5 py-1 font-semibold cursor-pointer {inspectTab === 'response'
-                ? 'bg-brand-600 text-white'
-                : 'text-text-muted hover:text-text-main'}"
-            >
-              Full Response
-            </button>
-            <button
-              type="button"
-              onclick={() => (inspectTab = 'request')}
-              class="rounded-md px-2.5 py-1 font-semibold cursor-pointer {inspectTab === 'request'
-                ? 'bg-brand-600 text-white'
-                : 'text-text-muted hover:text-text-main'}"
-            >
-              Full Request
-            </button>
-          </div>
-          <div class="flex items-center gap-2 font-code text-[11px]">
-            {#if lastStatus !== null}
-              <span class="rounded px-2 py-0.5 font-semibold {lastStatus < 400 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'}">
-                HTTP {lastStatus}
-              </span>
-            {/if}
-            {#if lastLatencyMs !== null}
-              <span class="text-text-muted">{(lastLatencyMs / 1000).toFixed(2)}s ({lastLatencyMs} ms)</span>
-            {/if}
-          </div>
-        </div>
-
-        <div class="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border-subtle bg-surface-2 p-2.5 font-code text-[11px]">
-          {#if inspectTab === 'headers'}
-            {#if lastHeadersList.length === 0}
-              <span class="text-text-subtle">No response headers captured yet.</span>
-            {:else}
-              <div class="space-y-1">
-                {#each lastHeadersList as h (h.name)}
-                  <div class="flex items-start justify-between gap-3 border-b border-border-subtle/50 pb-1 last:border-0">
-                    <span class="text-brand-400 shrink-0">{h.name}:</span>
-                    <span class="text-text-main break-all text-right">{h.value}</span>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          {:else if inspectTab === 'response'}
-            <pre class="whitespace-pre-wrap break-all text-text-main">{lastResponseDump || '(empty)'}</pre>
-          {:else}
-            <pre class="whitespace-pre-wrap break-all text-text-main">{lastRequestDump || '(empty)'}</pre>
-          {/if}
-        </div>
-      </div>
-    {/if}
   </div>
 
   <!-- Mobile backdrop for 90% sheet -->
@@ -849,7 +781,7 @@
   <aside
     class="{mobileSheetOpen
       ? 'fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col rounded-t-[16px] shadow-[var(--shadow-elev)]'
-      : 'hidden'} w-full shrink-0 space-y-2.5 overflow-y-auto border border-border bg-surface p-2.5 custom-scrollbar lg:static lg:flex lg:h-auto lg:w-[390px] lg:flex-col lg:rounded-[10px]"
+      : 'hidden'} w-full shrink-0 space-y-2.5 overflow-y-auto border border-border bg-surface p-2.5 custom-scrollbar lg:static lg:flex lg:h-auto lg:w-[430px] lg:flex-col lg:rounded-[10px]"
   >
     <div class="flex items-center justify-between gap-2 lg:hidden">
       <span class="text-[11px] font-semibold uppercase tracking-wide text-text-muted">Playground Panel</span>
@@ -1144,36 +1076,36 @@
           <div class="space-y-1.5 rounded-[10px] border border-border-subtle bg-surface-2/60 p-2">
             <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
               <span>Latest Exchange</span>
-              <div class="flex items-center gap-2 font-code">
+              <div class="flex items-center gap-1.5 font-code">
                 {#if lastStatus !== null}
-                  <span class={lastStatus >= 400 ? 'text-red-400' : 'text-emerald-400'}>HTTP {lastStatus}</span>
+                  <span class="rounded px-1.5 py-0.5 font-semibold {lastStatus < 400 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'}">HTTP {lastStatus}</span>
                 {/if}
                 {#if lastLatencyMs !== null}
-                  <span class="text-text-main">{(lastLatencyMs / 1000).toFixed(2)}s</span>
+                  <span class="text-text-main">{(lastLatencyMs / 1000).toFixed(2)}s ({lastLatencyMs} ms)</span>
                 {/if}
               </div>
             </div>
-            <div class="flex gap-1 border-b border-border-subtle pb-1.5">
+            <div class="inline-flex w-full rounded-lg border border-border bg-surface p-0.5 text-[10px]">
               <button
                 type="button"
                 onclick={() => (inspectTab = 'headers')}
-                class="rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer {inspectTab === 'headers' ? 'bg-brand-500/15 text-brand-400' : 'text-text-muted hover:text-text-main'}"
+                class="flex-1 rounded-md px-2 py-1 font-semibold cursor-pointer {inspectTab === 'headers' ? 'bg-brand-600 text-white' : 'text-text-muted hover:text-text-main'}"
               >
-                Headers ({lastHeadersList.length})
+                Response Headers ({lastHeadersList.length})
               </button>
               <button
                 type="button"
                 onclick={() => (inspectTab = 'response')}
-                class="rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer {inspectTab === 'response' ? 'bg-brand-500/15 text-brand-400' : 'text-text-muted hover:text-text-main'}"
+                class="flex-1 rounded-md px-2 py-1 font-semibold cursor-pointer {inspectTab === 'response' ? 'bg-brand-600 text-white' : 'text-text-muted hover:text-text-main'}"
               >
-                Response
+                Full Response
               </button>
               <button
                 type="button"
                 onclick={() => (inspectTab = 'request')}
-                class="rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer {inspectTab === 'request' ? 'bg-brand-500/15 text-brand-400' : 'text-text-muted hover:text-text-main'}"
+                class="flex-1 rounded-md px-2 py-1 font-semibold cursor-pointer {inspectTab === 'request' ? 'bg-brand-600 text-white' : 'text-text-muted hover:text-text-main'}"
               >
-                Request
+                Full Request
               </button>
             </div>
             <div class="max-h-72 overflow-y-auto font-code text-[11px] leading-relaxed">
