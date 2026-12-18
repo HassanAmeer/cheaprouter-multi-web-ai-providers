@@ -559,12 +559,12 @@
   let lastHeadersList = $state<Array<{ name: string; value: string }>>([])
 
   const INTERNAL_UPSTREAM_HEADERS = new Set([
-    'x-finalrouter-provider',
-    'x-finalrouter-next-provider',
-    'x-finalrouter-upstream-url',
-    'x-finalrouter-upstream-model',
-    'x-finalrouter-upstream-headers',
-    'x-finalrouter-upstream-payload',
+    'x-provider',
+    'x-next-provider',
+    'x-upstream-url',
+    'x-upstream-model',
+    'x-upstream-headers',
+    'x-upstream-payload',
   ])
 
   const userApiHeadersList = $derived(
@@ -712,7 +712,7 @@
         method: 'POST',
         headers: {
           ...reqHeaders,
-          'X-FinalRouter-Debug': '1',
+          'X-Gateway-Debug': '1',
         },
         body: JSON.stringify(reqBody),
       })
@@ -762,30 +762,30 @@
       const publicResponseHeadersObj = Object.fromEntries(
         Object.entries(responseHeadersObj).filter(([k]) => {
           const low = k.toLowerCase()
-          return !low.startsWith('x-finalrouter-upstream-') && low !== 'x-finalrouter-provider'
+          return !low.startsWith('x-upstream-') && low !== 'x-provider'
         }),
       )
-      if (publicResponseHeadersObj['x-finalrouter-model']) {
-        publicResponseHeadersObj['x-finalrouter-model'] = model
+      if (publicResponseHeadersObj['x-model']) {
+        publicResponseHeadersObj['x-model'] = model
       }
-      const resolvedProvider = responseHeadersObj['x-finalrouter-provider'] || currentProvider
-      const resolvedNextProvider = responseHeadersObj['x-finalrouter-next-provider'] || nextProvider
-      const resolvedUpstreamUrl = responseHeadersObj['x-finalrouter-upstream-url'] || null
-      const resolvedUpstreamModel = responseHeadersObj['x-finalrouter-upstream-model'] || null
+      const resolvedProvider = responseHeadersObj['x-provider'] || currentProvider
+      const resolvedNextProvider = responseHeadersObj['x-next-provider'] || nextProvider
+      const resolvedUpstreamUrl = responseHeadersObj['x-upstream-url'] || null
+      const resolvedUpstreamModel = responseHeadersObj['x-upstream-model'] || null
       const resolvedUpstreamHeaders = parseJsonHeader<Record<string, string>>(
-        responseHeadersObj['x-finalrouter-upstream-headers'],
+        responseHeadersObj['x-upstream-headers'],
       )
       const resolvedUpstreamPayload = parseJsonHeader<Record<string, unknown>>(
-        responseHeadersObj['x-finalrouter-upstream-payload'],
+        responseHeadersObj['x-upstream-payload'],
       )
       const resolvedUpstreamConfig = parseJsonHeader<Record<string, unknown>>(
-        responseHeadersObj['x-finalrouter-upstream-config'],
+        responseHeadersObj['x-upstream-config'],
       )
       const resolvedUpstreamRespHeaders = parseJsonHeader<Record<string, string>>(
-        responseHeadersObj['x-finalrouter-upstream-response-headers'],
+        responseHeadersObj['x-upstream-response-headers'],
       )
       const resolvedUpstreamRespMeta = parseJsonHeader<Record<string, unknown>>(
-        responseHeadersObj['x-finalrouter-upstream-response-meta'],
+        responseHeadersObj['x-upstream-response-meta'],
       )
       const fullResponsePayload = {
         status: res.status,
@@ -854,30 +854,30 @@
       const publicResponseHeadersObj = Object.fromEntries(
         Object.entries(responseHeadersObj).filter(([k]) => {
           const low = k.toLowerCase()
-          return !low.startsWith('x-finalrouter-upstream-') && low !== 'x-finalrouter-provider'
+          return !low.startsWith('x-upstream-') && low !== 'x-provider'
         }),
       )
-      if (publicResponseHeadersObj['x-finalrouter-model']) {
-        publicResponseHeadersObj['x-finalrouter-model'] = model
+      if (publicResponseHeadersObj['x-model']) {
+        publicResponseHeadersObj['x-model'] = model
       }
-      const resolvedProvider = responseHeadersObj['x-finalrouter-provider'] || currentProvider
-      const resolvedNextProvider = responseHeadersObj['x-finalrouter-next-provider'] || nextProvider
-      const resolvedUpstreamUrl = responseHeadersObj['x-finalrouter-upstream-url'] || null
-      const resolvedUpstreamModel = responseHeadersObj['x-finalrouter-upstream-model'] || null
+      const resolvedProvider = responseHeadersObj['x-provider'] || currentProvider
+      const resolvedNextProvider = responseHeadersObj['x-next-provider'] || nextProvider
+      const resolvedUpstreamUrl = responseHeadersObj['x-upstream-url'] || null
+      const resolvedUpstreamModel = responseHeadersObj['x-upstream-model'] || null
       const resolvedUpstreamHeaders = parseJsonHeader<Record<string, string>>(
-        responseHeadersObj['x-finalrouter-upstream-headers'],
+        responseHeadersObj['x-upstream-headers'],
       )
       const resolvedUpstreamPayload = parseJsonHeader<Record<string, unknown>>(
-        responseHeadersObj['x-finalrouter-upstream-payload'],
+        responseHeadersObj['x-upstream-payload'],
       )
       const resolvedUpstreamConfig = parseJsonHeader<Record<string, unknown>>(
-        responseHeadersObj['x-finalrouter-upstream-config'],
+        responseHeadersObj['x-upstream-config'],
       )
       const resolvedUpstreamRespHeaders = parseJsonHeader<Record<string, string>>(
-        responseHeadersObj['x-finalrouter-upstream-response-headers'],
+        responseHeadersObj['x-upstream-response-headers'],
       )
       const resolvedUpstreamRespMeta = parseJsonHeader<Record<string, unknown>>(
-        responseHeadersObj['x-finalrouter-upstream-response-meta'],
+        responseHeadersObj['x-upstream-response-meta'],
       )
       const errorResponsePayload = {
         status: lastStatus ?? null,

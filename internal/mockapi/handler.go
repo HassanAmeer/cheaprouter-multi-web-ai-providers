@@ -1407,7 +1407,7 @@ func handleMutation(w http.ResponseWriter, r *http.Request, path string, store *
 					}
 					reqMap["model"] = modelID
 					fwdBody, _ := json.Marshal(reqMap)
-					if r.Header.Get("X-FinalRouter-Debug") == "1" {
+					if r.Header.Get("X-Gateway-Debug") == "1" {
 						setUpstreamDebugHeaders(w, providerKey, modelID, baseURL, chatPath, apiKey, fwdBody)
 					}
 					started := time.Now()
@@ -1866,14 +1866,14 @@ func setUpstreamDebugHeaders(w http.ResponseWriter, providerKey, modelID, baseUR
 		upstreamHeaders["Authorization"] = "Bearer " + strings.ReplaceAll(maskAPIKey(apiKey), "•", "*")
 	}
 	headersJSON, _ := json.Marshal(upstreamHeaders)
-	w.Header().Set("X-FinalRouter-Provider", providerKey)
-	w.Header().Set("X-FinalRouter-Upstream-Url", joinUpstreamURL(baseURL, resolvedPath))
+	w.Header().Set("X-Provider", providerKey)
+	w.Header().Set("X-Upstream-Url", joinUpstreamURL(baseURL, resolvedPath))
 	if modelID != "" {
-		w.Header().Set("X-FinalRouter-Upstream-Model", modelID)
+		w.Header().Set("X-Upstream-Model", modelID)
 	}
-	w.Header().Set("X-FinalRouter-Upstream-Headers", string(headersJSON))
+	w.Header().Set("X-Upstream-Headers", string(headersJSON))
 	if len(fwdBody) > 0 {
-		w.Header().Set("X-FinalRouter-Upstream-Payload", string(fwdBody))
+		w.Header().Set("X-Upstream-Payload", string(fwdBody))
 	}
 	authMode := "bearer"
 	var maskedToken any = nil
@@ -1890,7 +1890,7 @@ func setUpstreamDebugHeaders(w http.ResponseWriter, providerKey, modelID, baseUR
 		"authMode":      authMode,
 		"upstreamToken": maskedToken,
 	})
-	w.Header().Set("X-FinalRouter-Upstream-Config", string(cfgJSON))
+	w.Header().Set("X-Upstream-Config", string(cfgJSON))
 }
 
 func silentWAVBytes() []byte {

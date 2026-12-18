@@ -185,7 +185,7 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Plan-Id, X-External-Secret, X-FinalRouter-Debug',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Plan-Id, X-External-Secret, X-Gateway-Debug',
       'Access-Control-Expose-Headers': '*',
       ...(extraHeaders || {}),
     },
@@ -438,8 +438,8 @@ Bun.serve({
         { object: 'list', data },
         200,
         {
-          'X-FinalRouter-Plan': String(matchedPlan?.name || 'All'),
-          'X-FinalRouter-User-Id': String(userRow?.id || 'guest'),
+          'X-Plan': String(matchedPlan?.name || 'All'),
+          'X-User-Id': String(userRow?.id || 'guest'),
         },
       )
     }
@@ -461,7 +461,7 @@ Bun.serve({
         return json(
           { error: { message: 'API key is disabled', type: 'authentication_error' } },
           401,
-          { 'X-FinalRouter-Status': 'key_disabled', 'X-FinalRouter-Key-Id': String(keyRow.id || '') },
+          { 'X-Status': 'key_disabled', 'X-Key-Id': String(keyRow.id || '') },
         )
       }
 
@@ -472,7 +472,7 @@ Bun.serve({
         return json(
           { error: { message: 'User account is banned', type: 'permission_error' } },
           403,
-          { 'X-FinalRouter-Status': 'user_banned', 'X-FinalRouter-User-Id': String(userRow.id || '') },
+          { 'X-Status': 'user_banned', 'X-User-Id': String(userRow.id || '') },
         )
       }
 
@@ -557,10 +557,10 @@ Bun.serve({
               },
               403,
               {
-                'X-FinalRouter-Status': 'model_not_in_plan',
-                'X-FinalRouter-Plan': String(matchedPlan.name || ''),
-                'X-FinalRouter-User-Id': String(userRow?.id || 'guest'),
-                'X-FinalRouter-Key-Id': String(keyRow?.id || 'none'),
+                'X-Status': 'model_not_in_plan',
+                'X-Plan': String(matchedPlan.name || ''),
+                'X-User-Id': String(userRow?.id || 'guest'),
+                'X-Key-Id': String(keyRow?.id || 'none'),
               },
             )
           }
@@ -611,9 +611,9 @@ Bun.serve({
             },
             429,
             {
-              'X-FinalRouter-Status': 'rate_limited',
-              'X-FinalRouter-Plan': String(matchedPlan?.name || 'None'),
-              'X-FinalRouter-Key-Id': String(keyRow?.id || 'manual'),
+              'X-Status': 'rate_limited',
+              'X-Plan': String(matchedPlan?.name || 'None'),
+              'X-Key-Id': String(keyRow?.id || 'manual'),
             },
           )
         }
@@ -636,26 +636,26 @@ Bun.serve({
             String(c.name || '').toLowerCase().includes(resolvedProviderId.toLowerCase())),
       )
 
-      const isPlaygroundDebug = req.headers.get('x-finalrouter-debug') === '1'
+      const isPlaygroundDebug = req.headers.get('x-gateway-debug') === '1'
       const baseUrl = String(node?.baseUrl || conn?.baseUrl || '').trim()
       const upstreamKey = String(conn?.apiKey || node?.apiKey || '').trim()
       const publicHeaders: Record<string, string> = {
-        'X-FinalRouter-User-Id': String(userRow?.id || 'guest'),
-        'X-FinalRouter-User-Name': String(userRow?.name || 'Guest'),
-        'X-FinalRouter-Plan': String(matchedPlan?.name || 'None'),
-        'X-FinalRouter-Key-Id': String(keyRow?.id || 'manual'),
-        'X-FinalRouter-Model': requestedModel,
+        'X-User-Id': String(userRow?.id || 'guest'),
+        'X-User-Name': String(userRow?.name || 'Guest'),
+        'X-Plan': String(matchedPlan?.name || 'None'),
+        'X-Key-Id': String(keyRow?.id || 'manual'),
+        'X-Model': requestedModel,
       }
       const verifyHeaders: Record<string, string> = {
         ...publicHeaders,
-        'X-FinalRouter-Provider': resolvedProviderId || 'direct',
-        'X-FinalRouter-Model': resolvedModelId || requestedModel,
+        'X-Provider': resolvedProviderId || 'direct',
+        'X-Model': resolvedModelId || requestedModel,
       }
 
       if (!baseUrl) {
         const respHdrs = isPlaygroundDebug
-          ? { ...verifyHeaders, 'X-FinalRouter-Status': 'no_upstream_baseurl' }
-          : { ...publicHeaders, 'X-FinalRouter-Status': 'no_upstream_baseurl' }
+          ? { ...verifyHeaders, 'X-Status': 'no_upstream_baseurl' }
+          : { ...publicHeaders, 'X-Status': 'no_upstream_baseurl' }
         return json(
           {
             error: {
@@ -670,7 +670,7 @@ Bun.serve({
 
       const cleanBase = baseUrl.replace(/\/+$/, '')
       const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`
-      verifyHeaders['X-FinalRouter-Upstream-Url'] = endpoint
+      verifyHeaders['X-Upstream-Url'] = endpoint
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...((node?.customHeaders as Record<string, string>) || {}),
@@ -690,10 +690,10 @@ Bun.serve({
         : upstreamKey.length > 10
           ? `${upstreamKey.slice(0, 6)}****${upstreamKey.slice(-4)}`
           : '****'
-      verifyHeaders['X-FinalRouter-Upstream-Model'] = resolvedModelId || requestedModel
-      verifyHeaders['X-FinalRouter-Upstream-Headers'] = toAsciiHeaderJson(maskHeaders(new Headers(headers)))
-      verifyHeaders['X-FinalRouter-Upstream-Payload'] = toAsciiHeaderJson(upstreamPayload)
-      verifyHeaders['X-FinalRouter-Upstream-Config'] = toAsciiHeaderJson({
+      verifyHeaders['X-Upstream-Model'] = resolvedModelId || requestedModel
+      verifyHeaders['X-Upstream-Headers'] = toAsciiHeaderJson(maskHeaders(new Headers(headers)))
+      verifyHeaders['X-Upstream-Payload'] = toAsciiHeaderJson(upstreamPayload)
+      verifyHeaders['X-Upstream-Config'] = toAsciiHeaderJson({
         baseUrl: cleanBase,
         endpoint,
         method: 'POST',
@@ -728,12 +728,12 @@ Bun.serve({
         const resPayload = await upstreamRes.json().catch(async () => ({
           error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
         }))
-        publicHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
-        publicHeaders['X-FinalRouter-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
-        verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
-        verifyHeaders['X-FinalRouter-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
-        verifyHeaders['X-FinalRouter-Upstream-Response-Headers'] = toAsciiHeaderJson(maskHeaders(upstreamRes.headers))
-        verifyHeaders['X-FinalRouter-Upstream-Response-Meta'] = toAsciiHeaderJson({
+        publicHeaders['X-Latency-Ms'] = String(latencyMs)
+        publicHeaders['X-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
+        verifyHeaders['X-Latency-Ms'] = String(latencyMs)
+        verifyHeaders['X-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
+        verifyHeaders['X-Upstream-Response-Headers'] = toAsciiHeaderJson(maskHeaders(upstreamRes.headers))
+        verifyHeaders['X-Upstream-Response-Meta'] = toAsciiHeaderJson({
           status: upstreamRes.status,
           statusText: upstreamRes.statusText || '',
           ok: upstreamRes.ok,
@@ -750,12 +750,12 @@ Bun.serve({
           status: upstreamRes.status,
           ok: upstreamRes.ok,
           latencyMs,
-          userId: verifyHeaders['X-FinalRouter-User-Id'],
-          userName: verifyHeaders['X-FinalRouter-User-Name'],
-          plan: verifyHeaders['X-FinalRouter-Plan'],
-          keyId: verifyHeaders['X-FinalRouter-Key-Id'],
-          provider: verifyHeaders['X-FinalRouter-Provider'],
-          model: verifyHeaders['X-FinalRouter-Model'],
+          userId: verifyHeaders['X-User-Id'],
+          userName: verifyHeaders['X-User-Name'],
+          plan: verifyHeaders['X-Plan'],
+          keyId: verifyHeaders['X-Key-Id'],
+          provider: verifyHeaders['X-Provider'],
+          model: verifyHeaders['X-Model'],
           requestHeaders: maskHeaders(req.headers),
           requestBody: body,
           responseHeaders: verifyHeaders,
@@ -777,10 +777,10 @@ Bun.serve({
         return json(clientPayload, upstreamRes.status, isPlaygroundDebug ? verifyHeaders : publicHeaders)
       } catch (err) {
         const latencyMs = Date.now() - started
-        publicHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
-        publicHeaders['X-FinalRouter-Status'] = 'upstream_error'
-        verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
-        verifyHeaders['X-FinalRouter-Status'] = 'upstream_error'
+        publicHeaders['X-Latency-Ms'] = String(latencyMs)
+        publicHeaders['X-Status'] = 'upstream_error'
+        verifyHeaders['X-Latency-Ms'] = String(latencyMs)
+        verifyHeaders['X-Status'] = 'upstream_error'
         const custom502 = await resolveCustomStatusError(502)
         const errBody = { error: { message: custom502 || (err instanceof Error ? err.message : 'Upstream request failed') } }
         pushTraceLog({
@@ -791,12 +791,12 @@ Bun.serve({
           status: 502,
           ok: false,
           latencyMs,
-          userId: verifyHeaders['X-FinalRouter-User-Id'],
-          userName: verifyHeaders['X-FinalRouter-User-Name'],
-          plan: verifyHeaders['X-FinalRouter-Plan'],
-          keyId: verifyHeaders['X-FinalRouter-Key-Id'],
-          provider: verifyHeaders['X-FinalRouter-Provider'],
-          model: verifyHeaders['X-FinalRouter-Model'],
+          userId: verifyHeaders['X-User-Id'],
+          userName: verifyHeaders['X-User-Name'],
+          plan: verifyHeaders['X-Plan'],
+          keyId: verifyHeaders['X-Key-Id'],
+          provider: verifyHeaders['X-Provider'],
+          model: verifyHeaders['X-Model'],
           requestHeaders: maskHeaders(req.headers),
           requestBody: body,
           responseHeaders: verifyHeaders,

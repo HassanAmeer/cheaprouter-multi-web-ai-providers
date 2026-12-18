@@ -451,7 +451,7 @@
     {
       icon: 'bolt',
       title: 'Upstream Debug Headers',
-      text: 'Gateway responses include `X-FinalRouter-Provider`, `X-FinalRouter-Plan`, `X-FinalRouter-Upstream-Url`, `X-FinalRouter-Upstream-Model`, `X-FinalRouter-Upstream-Headers`, `X-FinalRouter-Upstream-Payload`, and `X-FinalRouter-Upstream-Config`.',
+      text: 'Gateway responses include `X-Provider`, `X-Plan`, `X-Upstream-Url`, `X-Upstream-Model`, `X-Upstream-Headers`, `X-Upstream-Payload`, and `X-Upstream-Config`.',
     },
     {
       icon: 'shield',
