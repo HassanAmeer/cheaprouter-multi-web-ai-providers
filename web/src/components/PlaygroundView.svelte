@@ -11,9 +11,10 @@
   import { fmtTokens } from '../lib/compactNumber'
 
   type DebugPerspective = 'from_user' | 'to_upstream'
+  type ResponsePerspective = 'from_upstream' | 'to_user'
   type UserViewTabId = 'request' | 'headers'
   type UpstreamViewTabId = 'provider' | 'headers' | 'payload'
-  type ResponseViewTabId = 'full_response' | 'response_headers'
+  type ResponseViewTabId = 'full_response' | 'response_headers' | 'upstream_response' | 'upstream_headers'
 
   interface MessageDebugInfo {
     fromUser: {
@@ -52,6 +53,8 @@
     }
     responseHeaders: Record<string, string> | null
     fullResponse: unknown
+    upstreamResponseHeaders?: Record<string, string> | null
+    actualResponse?: unknown
   }
 
   interface ChatMessage {
@@ -431,6 +434,7 @@
   let activeDebugViewByIndex = $state<Record<number, DebugPerspective>>({})
   let activeUserTabByIndex = $state<Record<number, UserViewTabId>>({})
   let activeUpstreamTabByIndex = $state<Record<number, UpstreamViewTabId>>({})
+  let activeResponsePerspectiveByIndex = $state<Record<number, ResponsePerspective>>({})
   let activeResponseTabByIndex = $state<Record<number, ResponseViewTabId>>({})
 
   const USER_VIEW_TABS: Array<{ id: UserViewTabId; label: string }> = [
@@ -447,6 +451,11 @@
   const RESPONSE_DEBUG_TABS: Array<{ id: ResponseViewTabId; label: string }> = [
     { id: 'full_response', label: 'Full Response' },
     { id: 'response_headers', label: 'Response Headers' },
+  ]
+
+  const UPSTREAM_RESPONSE_TABS: Array<{ id: ResponseViewTabId; label: string }> = [
+    { id: 'upstream_response', label: 'Actual Response' },
+    { id: 'upstream_headers', label: 'Upstream Headers' },
   ]
 
   function parseJsonHeader<T>(raw?: string): T | null {
@@ -484,6 +493,18 @@
   }
 
   function formatResponseViewJson(info: MessageDebugInfo, tab: ResponseViewTabId): string {
+    if (tab === 'upstream_headers') {
+      return info.upstreamResponseHeaders
+        ? JSON.stringify(info.upstreamResponseHeaders, null, 2)
+        : '"No upstream response headers captured."'
+    }
+    if (tab === 'upstream_response') {
+      return info.actualResponse !== null && info.actualResponse !== undefined
+        ? typeof info.actualResponse === 'string'
+          ? info.actualResponse
+          : JSON.stringify(info.actualResponse, null, 2)
+        : '"Waiting for upstream response..."'
+    }
     if (tab === 'response_headers') {
       return info.responseHeaders
         ? JSON.stringify(info.responseHeaders, null, 2)
@@ -735,6 +756,9 @@
       const resolvedUpstreamConfig = parseJsonHeader<Record<string, unknown>>(
         responseHeadersObj['x-finalrouter-upstream-config'],
       )
+      const resolvedUpstreamRespHeaders = parseJsonHeader<Record<string, string>>(
+        responseHeadersObj['x-finalrouter-upstream-response-headers'],
+      )
       const fullResponsePayload = {
         timestamp: new Date().toISOString(),
         ok: res.ok,
@@ -778,6 +802,8 @@
         },
         responseHeaders: responseHeadersObj,
         fullResponse: fullResponsePayload,
+        upstreamResponseHeaders: resolvedUpstreamRespHeaders,
+        actualResponse: body ?? rawResponseText,
       }
       const resolvedResponseJson = JSON.stringify(
         {
@@ -823,6 +849,9 @@
       const resolvedUpstreamConfig = parseJsonHeader<Record<string, unknown>>(
         responseHeadersObj['x-finalrouter-upstream-config'],
       )
+      const resolvedUpstreamRespHeaders = parseJsonHeader<Record<string, string>>(
+        responseHeadersObj['x-finalrouter-upstream-response-headers'],
+      )
       const errorResponsePayload = {
         timestamp: new Date().toISOString(),
         ok: responseOk ?? false,
@@ -863,6 +892,8 @@
         },
         responseHeaders: Object.keys(responseHeadersObj).length > 0 ? responseHeadersObj : null,
         fullResponse: errorResponsePayload,
+        upstreamResponseHeaders: resolvedUpstreamRespHeaders,
+        actualResponse: errorPayload ?? rawResponseText ?? msg,
       }
       const resolvedErrorJson = JSON.stringify(
         {
@@ -1081,22 +1112,58 @@
                 </div>
                 {#if (message.error && message.errorJson || !message.error && message.responseJson) && expandedDebugIndices[i]}
                   {#if message.debugInfo}
-                    {@const activeTab = activeResponseTabByIndex[i] ?? 'full_response'}
+                    {@const respPerspective = activeResponsePerspectiveByIndex[i] ?? 'from_upstream'}
+                    {@const activeTab = activeResponseTabByIndex[i] ?? (respPerspective === 'from_upstream' ? 'upstream_response' : 'full_response')}
                     <div class="mt-1.5 w-full max-w-[85%] overflow-hidden rounded-[10px] border {message.error ? 'border-red-500/30' : 'border-border'} bg-surface-2">
-                      <div class="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface px-2 py-1.5">
-                        {#each RESPONSE_DEBUG_TABS as tab (tab.id)}
+                      <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface px-2.5 py-2">
+                        <div class="flex w-full items-center text-[10px] font-code">
+                          <button
+                            type="button"
+                            onclick={() => {
+                              activeResponsePerspectiveByIndex = { ...activeResponsePerspectiveByIndex, [i]: 'from_upstream' }
+                              activeResponseTabByIndex = { ...activeResponseTabByIndex, [i]: 'upstream_response' }
+                            }}
+                            class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {respPerspective === 'from_upstream'
+                              ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                              : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
+                          >
+                            From Upstream
+                          </button>
+                          <div class="flex flex-1 items-center px-1.5 min-w-[44px] max-w-[96px]" aria-hidden="true">
+                            <span class="h-[2px] flex-1 rounded-full bg-zinc-500/50"></span>
+                            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 bg-transparent text-zinc-400">
+                              <span class="material-symbols-outlined text-[12px]">arrow_forward</span>
+                            </span>
+                            <span class="h-[2px] flex-1 rounded-full bg-zinc-500/50"></span>
+                          </div>
+                          <button
+                            type="button"
+                            onclick={() => {
+                              activeResponsePerspectiveByIndex = { ...activeResponsePerspectiveByIndex, [i]: 'to_user' }
+                              activeResponseTabByIndex = { ...activeResponseTabByIndex, [i]: 'full_response' }
+                            }}
+                            class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {respPerspective === 'to_user'
+                              ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                              : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
+                          >
+                            To User API
+                          </button>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface/60 px-2 py-1">
+                        {#each (respPerspective === 'from_upstream' ? UPSTREAM_RESPONSE_TABS : RESPONSE_DEBUG_TABS) as tab (tab.id)}
                           <button
                             type="button"
                             onclick={() => (activeResponseTabByIndex = { ...activeResponseTabByIndex, [i]: tab.id })}
                             class="rounded-md px-2 py-0.5 font-code text-[10px] font-semibold transition-colors cursor-pointer {activeTab === tab.id
-                              ? 'bg-brand-600 text-white'
+                              ? 'bg-brand-500/20 text-brand-400 border border-brand-500/40'
                               : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
                           >
                             {tab.label}
                           </button>
                         {/each}
                       </div>
-                      <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words p-3 font-code text-[11px] leading-relaxed {message.error && activeTab === 'full_response' ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{formatResponseViewJson(message.debugInfo, activeTab)}</pre>
+                      <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words p-3 font-code text-[11px] leading-relaxed {message.error && (activeTab === 'full_response' || activeTab === 'upstream_response') ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{formatResponseViewJson(message.debugInfo, activeTab)}</pre>
                     </div>
                   {:else if message.error && message.errorJson}
                     <pre class="mt-1.5 max-w-[85%] overflow-y-auto whitespace-pre-wrap break-words rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200 custom-scrollbar">{message.errorJson}</pre>

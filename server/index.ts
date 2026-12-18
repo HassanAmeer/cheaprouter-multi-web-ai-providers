@@ -738,6 +738,7 @@ Bun.serve({
         }))
         verifyHeaders['X-FinalRouter-Latency-Ms'] = String(latencyMs)
         verifyHeaders['X-FinalRouter-Status'] = upstreamRes.ok ? 'ok' : `upstream_${upstreamRes.status}`
+        verifyHeaders['X-FinalRouter-Upstream-Response-Headers'] = toAsciiHeaderJson(maskHeaders(upstreamRes.headers))
         pushTraceLog({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           time: new Date().toISOString(),
