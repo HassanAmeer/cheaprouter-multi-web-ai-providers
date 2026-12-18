@@ -277,7 +277,7 @@
       <h2 class="text-sm font-bold text-text-main">Backup & Restore (Import / Export)</h2>
     </div>
     <p class="text-xs text-text-muted">
-      Export or restore a full JSON snapshot of all 6 SQLite tables (`users`, `api_keys`, `settings`, `resources`, `usage_logs`, `cache_entries`).
+      Export or restore a full JSON snapshot of all SQLite tables (`users`, `api_keys`, `settings`, `resources`, `usage_logs`, `trace_logs`).
     </p>
     <div class="flex flex-wrap items-center gap-2.5">
       <button
