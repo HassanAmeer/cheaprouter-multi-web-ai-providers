@@ -434,9 +434,9 @@
   }
 
   $effect(() => {
-    searchQuery
-    statusFilter
-    planFilter
+    void searchQuery
+    void statusFilter
+    void planFilter
     currentPage = 1
   })
 

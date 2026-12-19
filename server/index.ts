@@ -121,7 +121,7 @@ function serveWebAsset(req: Request, pathname: string): Response | null {
   if (req.method !== 'GET' && req.method !== 'HEAD') return null
   // API prefixes are owned by the routes above: an unmatched one is a JSON
   // 404, never the SPA entry document.
-  if (/^\/(api|v1|usage|admin|health)(\/|$)/.test(pathname)) return null
+  if (/^\/(api|v1|v1beta|usage|admin|health)(\/|$)/.test(pathname)) return null
   let decoded: string
   try {
     decoded = decodeURIComponent(pathname)
@@ -188,6 +188,7 @@ db.exec(`
     rateLimitConcurrency INTEGER NOT NULL DEFAULT 8,
     tokenQuota INTEGER NOT NULL DEFAULT 0,
     contextLimit INTEGER NOT NULL DEFAULT 0,
+    queueTimeoutMs INTEGER NOT NULL DEFAULT 0,
     usedTokens INTEGER NOT NULL DEFAULT 0,
     usedCount INTEGER NOT NULL DEFAULT 0,
     planId TEXT,
@@ -229,6 +230,41 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_usage_logs_created ON usage_logs(createdAt);
+  CREATE INDEX IF NOT EXISTS idx_usage_logs_user ON usage_logs(userId);
+  CREATE INDEX IF NOT EXISTS idx_usage_logs_model ON usage_logs(model);
+  CREATE INDEX IF NOT EXISTS idx_usage_logs_provider ON usage_logs(provider);
+
+  -- Token pools live in the JSON of limits resources. Consume them from the
+  -- single place every lane writes: usage_logs. Matching covers a limit scoped
+  -- to the user itself or to the project (subdomain) that user belongs to.
+  CREATE TRIGGER IF NOT EXISTS trg_limits_consume_usage
+  AFTER INSERT ON usage_logs
+  WHEN NEW.status >= 200 AND NEW.status < 400 AND (NEW.promptTokens + NEW.completionTokens) > 0
+  BEGIN
+    UPDATE resources
+    SET data = json_set(
+        data,
+        '$.consumedTokens',
+        COALESCE(json_extract(data, '$.consumedTokens'), 0) + NEW.promptTokens + NEW.completionTokens
+      ),
+      updatedAt = NEW.createdAt
+    WHERE collection = 'limits'
+      AND (
+        json_extract(data, '$.userId') = NEW.userId
+        OR json_extract(data, '$.userId') = (SELECT subdomain FROM users WHERE id = NEW.userId)
+        OR json_extract(data, '$.userId') IN (
+          SELECT id FROM users
+          WHERE subdomain = (SELECT subdomain FROM users WHERE id = NEW.userId)
+            AND COALESCE(subdomain, '') <> ''
+        )
+      )
+      AND (
+        lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.model)
+        OR lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.provider || '/' || NEW.model)
+        OR lower(COALESCE(json_extract(data, '$.providerId'), '') || '/' || COALESCE(json_extract(data, '$.targetId'), ''))
+          = lower(NEW.provider || '/' || NEW.model)
+      );
+  END;
 
   CREATE TABLE IF NOT EXISTS cache_entries (
     id TEXT PRIMARY KEY,
@@ -280,6 +316,7 @@ for (const [column, definition] of [
   ['expiresAt', 'TEXT'],
   ['keyHash', 'TEXT'],
   ['allowedModels', 'TEXT'],
+  ['queueTimeoutMs', 'INTEGER NOT NULL DEFAULT 0'],
 ] as const) {
   const columns = db.query('PRAGMA table_info(api_keys)').all() as Array<{ name?: string }>
   if (!columns.some((c) => c.name === column)) {
@@ -1240,7 +1277,7 @@ function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
 function maskHeaders(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {}
   const sensitive =
-    /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-api-secret|x-external-secret|x-9r-password)$/i
+    /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-goog-api-key|x-auth-token|x-access-token|anthropic-api-key|openai-api-key|x-api-secret|x-external-secret|x-9r-password)$/i
   headers.forEach((v, k) => {
     if (!sensitive.test(k)) {
       out[k] = v
@@ -1679,6 +1716,32 @@ function migrateApiKeyStorage(): void {
 }
 
 /**
+ * One-time, idempotent migration: per-key model lists used to live only in the
+ * `api-key-models` resources collection. Copy them into `api_keys.allowedModels`
+ * so the proxy can enforce them on every request.
+ */
+function syncApiKeyAllowedModelsFromResources(): void {
+  const rows = db
+    .query(
+      "SELECT r.id AS id, r.data AS data FROM resources r JOIN api_keys k ON k.id = r.id WHERE r.collection = 'api-key-models' AND (k.allowedModels IS NULL OR k.allowedModels = '')",
+    )
+    .all() as Array<{ id: string; data: string }>
+  if (rows.length === 0) return
+  const update = db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?')
+  db.transaction(() => {
+    for (const row of rows) {
+      try {
+        const parsed = parseResourceData(row.data) as { models?: unknown }
+        const models = Array.isArray(parsed.models) ? parsed.models.map(String).filter(Boolean) : []
+        if (models.length > 0) update.run(JSON.stringify(models), row.id)
+      } catch {
+        // Leave malformed resource rows untouched.
+      }
+    }
+  })()
+}
+
+/**
  * Safe projection for API-key rows returned to external websites. The raw key
  * is also the row id in this schema, so both fields are replaced.
  */
@@ -1706,6 +1769,7 @@ function publicApiKeyRows(rows: unknown[]): Record<string, unknown>[] {
 }
 
 migrateApiKeyStorage()
+syncApiKeyAllowedModelsFromResources()
 // Seal provider credentials and settings secrets that were stored as
 // plaintext by earlier builds. Reads unseal transparently.
 sealStoredSecrets()
@@ -1938,6 +2002,151 @@ function applyRuntimeWatchdogs(): void {
     }
   }, 60_000)
   runtimeWatchdogTimer.unref?.()
+}
+
+let modelHealthTimer: ReturnType<typeof setInterval> | null = null
+let modelHealthRunning = false
+
+function modelHealthConfig(): {
+  enabled: boolean
+  intervalMin: number
+  threshold: number
+  autoEnable: boolean
+  scope: 'history' | 'failed'
+} {
+  const stored = (getAllSettings().modelHealthConfig as Record<string, unknown>) || {}
+  return {
+    enabled: stored.enabled === true,
+    intervalMin: Math.max(1, Number(stored.intervalMin) || 60),
+    threshold: Math.max(1, Number(stored.threshold) || 3),
+    autoEnable: stored.autoEnable === true,
+    scope: stored.scope === 'failed' ? 'failed' : 'history',
+  }
+}
+
+function applyModelHealthScheduler(): void {
+  if (modelHealthTimer) clearInterval(modelHealthTimer)
+  modelHealthTimer = null
+  const config = modelHealthConfig()
+  if (!config.enabled) return
+  modelHealthTimer = setInterval(
+    () => {
+      void runModelHealthCheck().catch(() => {})
+    },
+    Math.max(60_000, config.intervalMin * 60_000),
+  )
+  modelHealthTimer.unref?.()
+}
+
+/**
+ * Probes each provider's upstream model list and records per-model failures.
+ * This is intentionally a cheap list probe instead of a paid chat completion:
+ * the scheduler must never spend tenant tokens on its own. Models that the
+ * upstream no longer advertises are marked failed; after `threshold` strikes
+ * (and only when auto-disable is enabled) they are disabled. A later successful
+ * probe can revive a model that this scheduler disabled itself.
+ */
+async function runModelHealthCheck(): Promise<{
+  checked: number
+  failed: number
+  disabled: number
+  revived: number
+}> {
+  const result = { checked: 0, failed: 0, disabled: 0, revived: 0 }
+  if (modelHealthRunning) return result
+  modelHealthRunning = true
+  try {
+    const config = modelHealthConfig()
+    if (!config.enabled) return result
+    const all = getAllSettings()
+    const autoCfg = (all.autoDisableModels as Record<string, unknown>) || {}
+    const autoDisable = autoCfg.enabled === true
+    const failures = { ...((all.modelsHealthFailures as Record<string, Record<string, unknown>>) || {}) }
+    const disabled = { ...((all.disabledModels as Record<string, string[]>) || {}) }
+    const nodes = await ensureSeeded('provider-nodes')
+    const now = new Date().toISOString()
+    const insertAudit = db.prepare(
+      'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+    )
+    const audit = (entry: Record<string, unknown>) =>
+      insertAudit.run('model-health-audit', `mha_${randomUUID()}`, JSON.stringify(entry), 0, now)
+    let changed = false
+    for (const node of nodes) {
+      const nodeId = String(node.id || '').trim()
+      const baseUrl = String(node.baseUrl || '').trim()
+      const modelIds = (Array.isArray(node.modelIds) ? node.modelIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+      if (!nodeId || !baseUrl || modelIds.length === 0) continue
+      const probe = await probeUpstreamModelsLive(
+        baseUrl,
+        String(node.apiKey || ''),
+        (node.customHeaders as Record<string, string>) || undefined,
+        nodeId,
+        { node, conn: null },
+      )
+      const upstream = new Set(probe.models.map((id) => String(id).toLowerCase()))
+      for (const modelId of modelIds) {
+        if (config.scope === 'failed' && !failures[`${nodeId}/${modelId}`]) continue
+        result.checked += 1
+        const key = `${nodeId}/${modelId}`
+        const previous = failures[key] || {}
+        const healthy = !probe.error && upstream.has(modelId.toLowerCase())
+        const disabledForNode = new Set(disabled[nodeId] || [])
+        if (healthy) {
+          if (failures[key]) {
+            delete failures[key]
+            changed = true
+          }
+          if (config.autoEnable && previous.autoDisabled === true && disabledForNode.has(modelId)) {
+            disabledForNode.delete(modelId)
+            if (disabledForNode.size > 0) disabled[nodeId] = Array.from(disabledForNode)
+            else delete disabled[nodeId]
+            result.revived += 1
+            changed = true
+            audit({ provider: nodeId, model: modelId, action: 'enabled', reason: 'Upstream advertises the model again', actor: 'scheduler', at: now })
+          }
+          continue
+        }
+        result.failed += 1
+        const strikes = Math.max(0, Number(previous.failures) || 0) + 1
+        const entry: Record<string, unknown> = {
+          provider: nodeId,
+          model: modelId,
+          failures: strikes,
+          lastError: probe.error || 'Model missing from upstream model list',
+          lastCheckedAt: now,
+          autoDisabled: previous.autoDisabled === true,
+        }
+        // Never auto-disable from a transport/auth error: a missing key or a
+        // temporary network blip must not take a whole provider offline. Only
+        // an authoritative upstream model list that omits the model counts.
+        if (autoDisable && !probe.error && strikes >= config.threshold && !disabledForNode.has(modelId)) {
+          disabledForNode.add(modelId)
+          disabled[nodeId] = Array.from(disabledForNode)
+          entry.autoDisabled = true
+          result.disabled += 1
+          audit({
+            provider: nodeId,
+            model: modelId,
+            action: 'disabled',
+            reason: String(entry.lastError),
+            actor: 'scheduler',
+            at: now,
+          })
+        }
+        failures[key] = entry
+        changed = true
+      }
+    }
+    if (changed) {
+      putSetting('modelsHealthFailures', failures)
+      putSetting('disabledModels', disabled)
+    }
+    return result
+  } finally {
+    modelHealthRunning = false
+  }
 }
 
 function settingArgs(value: unknown): string[] {
@@ -2288,6 +2497,214 @@ function parseStringSet(value: unknown): { present: boolean; allowAll: boolean; 
     present = false
   }
   return { present, allowAll, values }
+}
+
+function limitWindowMs(resetWindow: unknown): number {
+  switch (String(resetWindow || 'lifetime').toLowerCase()) {
+    case 'daily':
+      return 86_400_000
+    case 'weekly':
+      return 7 * 86_400_000
+    case 'monthly':
+      return 30 * 86_400_000
+    default:
+      return 0
+  }
+}
+
+/**
+ * Tokens consumed in the current reset window. The SQLite trigger keeps
+ * `consumedTokens` current, but a monthly/daily pool must not stay exhausted
+ * forever just because no new request arrived to rewrite the row.
+ */
+function effectiveLimitConsumed(limit: Record<string, unknown>, nowMs = Date.now()): number {
+  const consumed = Math.max(0, Number(limit.consumedTokens) || 0)
+  const windowMs = limitWindowMs(limit.resetWindow)
+  if (!windowMs || consumed === 0) return consumed
+  const lastUpdate = Date.parse(String(limit.updatedAt || limit.createdAt || ''))
+  if (Number.isFinite(lastUpdate) && lastUpdate < nowMs - windowMs) return 0
+  return consumed
+}
+
+function limitExhaustion(limit: Record<string, unknown>): { message: string; status: number } | null {
+  const pool = Math.max(0, Number(limit.totalTokenPool) || 0)
+  if (pool <= 0) return null
+  const consumed = effectiveLimitConsumed(limit)
+  if (consumed < pool) return null
+  const onExhaustion = String(limit.onExhaustion || 'error').toLowerCase()
+  if (onExhaustion === 'warn' || onExhaustion === 'allow') return null
+  const customStatus = Number(limit.customErrorStatus)
+  return {
+    message:
+      String(limit.customErrorMessage || '').trim() ||
+      `Token pool exhausted for "${limit.targetName || limit.targetId || 'model'}" (${consumed}/${pool} tokens)`,
+    status: Number.isFinite(customStatus) && customStatus >= 400 && customStatus <= 599 ? customStatus : 403,
+  }
+}
+
+/**
+ * Learns a dead model from an upstream 410 so later requests fail fast and the
+ * dashboard badges the truth instead of showing a model that always errors.
+ */
+function recordModelDeprecation(
+  provider: string,
+  model: string,
+  payload: unknown,
+  status: number,
+): void {
+  const providerId = String(provider || '').trim().toLowerCase()
+  const modelId = String(model || '').trim().toLowerCase()
+  if (!providerId || !modelId || status !== 410) return
+  const error =
+    payload && typeof payload === 'object'
+      ? ((payload as Record<string, unknown>).error as Record<string, unknown> | undefined) ||
+        (payload as Record<string, unknown>)
+      : {}
+  const message = String(error?.message || '').trim()
+  const successor = String(
+    error?.successor || error?.replacement || error?.suggested_model || '',
+  ).trim()
+  const all = getAllSettings()
+  const deprecations = {
+    ...((all.modelsDeprecations as Record<string, unknown>) || {}),
+  }
+  deprecations[`${providerId}/${modelId}`] = {
+    provider: providerId,
+    model: modelId,
+    status: 'gone',
+    ...(message ? { message } : {}),
+    ...(successor ? { successor } : {}),
+    detectedAt: new Date().toISOString(),
+  }
+  // Keep the settings row bounded; oldest entries are the least useful.
+  const entries = Object.entries(deprecations)
+  if (entries.length > 500) {
+    const trimmed = entries.slice(entries.length - 500)
+    putSetting('modelsDeprecations', Object.fromEntries(trimmed))
+  } else {
+    putSetting('modelsDeprecations', deprecations)
+  }
+}
+
+function readPriceEntry(entry: unknown): { input: number; output: number } | null {
+  if (!entry || typeof entry !== 'object') return null
+  const e = entry as Record<string, unknown>
+  const rawInput = Number(e.inputPrice ?? e.input_price ?? 0)
+  const rawOutput = Number(e.outputPrice ?? e.output_price ?? 0)
+  if (!Number.isFinite(rawInput) && !Number.isFinite(rawOutput)) return null
+  return {
+    input: Number.isFinite(rawInput) ? Math.max(0, rawInput) : 0,
+    output: Number.isFinite(rawOutput) ? Math.max(0, rawOutput) : 0,
+  }
+}
+
+/**
+ * Per-1M-token prices for a provider/model. Prices are edited in the curation
+ * UI (`curation-models`) and synced into `modelsMeta` by model sync, so both
+ * sources are checked before a request is treated as free.
+ */
+function modelPrices(
+  settings: Record<string, unknown>,
+  provider: string,
+  model: string,
+): { input: number; output: number } {
+  const p = normalizeModelKey(provider)
+  const m = normalizeModelKey(model)
+  if (!m) return { input: 0, output: 0 }
+  const meta = settings.modelsMeta
+  if (meta && typeof meta === 'object') {
+    const map = meta as Record<string, unknown>
+    const direct = readPriceEntry(map[`${p}/${m}`]) || readPriceEntry(map[m])
+    if (direct && (direct.input > 0 || direct.output > 0)) return direct
+    for (const [key, value] of Object.entries(map)) {
+      const normalizedKey = normalizeModelKey(key)
+      if (normalizedKey !== `${p}/${m}` && !normalizedKey.endsWith(`/${m}`)) continue
+      const price = readPriceEntry(value)
+      if (price && (price.input > 0 || price.output > 0)) return price
+    }
+  }
+  try {
+    const row = db
+      .query("SELECT data FROM resources WHERE collection = 'curation-models' AND (id = ? OR id LIKE ?) LIMIT 1")
+      .get(`${p}::${m}`, `%::${m}`) as { data: string } | null
+    if (row) {
+      const parsed = parseResourceData(row.data) as Record<string, unknown>
+      const price = readPriceEntry(parsed)
+      if (price) return price
+    }
+  } catch {
+    // Pricing is best effort; never fail a request because of it.
+  }
+  return { input: 0, output: 0 }
+}
+
+/** Converts token usage into micro-dollars using per-1M-token prices. */
+function estimateCostMicros(
+  settings: Record<string, unknown>,
+  provider: string,
+  model: string,
+  promptTokens: number,
+  completionTokens: number,
+): number {
+  const prices = modelPrices(settings, provider, model)
+  const cost = Math.max(0, promptTokens) * prices.input + Math.max(0, completionTokens) * prices.output
+  return Number.isFinite(cost) ? Math.round(cost) : 0
+}
+
+/** Start of the current budget period, used to sum spend from usage_logs. */
+function budgetPeriodStartIso(period: string): string {
+  const now = new Date()
+  const start = new Date(now)
+  const normalized = String(period || 'monthly').toLowerCase()
+  if (normalized === 'daily') {
+    start.setHours(0, 0, 0, 0)
+  } else if (normalized === 'weekly') {
+    const daysSinceMonday = (start.getDay() + 6) % 7
+    start.setDate(start.getDate() - daysSinceMonday)
+    start.setHours(0, 0, 0, 0)
+  } else {
+    start.setDate(1)
+    start.setHours(0, 0, 0, 0)
+  }
+  return start.toISOString()
+}
+
+/**
+ * Reads a key's cost budget and its spend for the current period. Returns null
+ * when no budget row exists or it is malformed.
+ */
+function apiKeyBudgetState(
+  keyId: string,
+): { limitMicros: number; spentMicros: number; exhausted: boolean } | null {
+  if (!keyId) return null
+  const row = db
+    .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+    .get('api-key-budget', keyId) as { data: string } | null
+  if (!row) return null
+  try {
+    const budget = parseResourceData(row.data) as Record<string, unknown>
+    const limitMicros = Math.max(0, Number(budget.limitMicros || 0))
+    const armed = Boolean(budget.armed ?? limitMicros > 0)
+    if (limitMicros <= 0 || !armed || budget.hardCutoff === false) {
+      return { limitMicros, spentMicros: 0, exhausted: false }
+    }
+    const since = budgetPeriodStartIso(String(budget.period || 'monthly'))
+    const spentRow = db
+      .query('SELECT COALESCE(SUM(costMicros), 0) AS spent FROM usage_logs WHERE apiKeyId = ? AND createdAt >= ?')
+      .get(keyId, since) as { spent?: number } | null
+    const spentMicros = Number(spentRow?.spent || 0)
+    return { limitMicros, spentMicros, exhausted: spentMicros >= limitMicros }
+  } catch {
+    return null
+  }
+}
+
+/** Short USD label for budget errors, e.g. 0.00001 instead of 0.0000. */
+function formatUsdMicros(micros: number): string {
+  return (Math.max(0, micros) / 1_000_000)
+    .toFixed(6)
+    .replace(/0+$/, '')
+    .replace(/\.$/, '') || '0'
 }
 
 /** Follows model alias chains, with a small cycle guard. */
@@ -2836,15 +3253,28 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
   // An unplanned key keeps the legacy "all models" behaviour. Once a plan is
   // attached, its allow-list is authoritative and an empty list means none.
   const policy = matchedPlan ? planModelPolicy(matchedPlan) : { allowAll: true, allowed: new Set<string>() }
+  // The model list must match what the proxy will accept: plan, user and key
+  // allow-lists all narrow the catalog.
+  const userAllowed = parseStringSet(userRow?.allowedModels)
+  const keyAllowed = parseStringSet(keyRow?.allowedModels)
 
   const models = curation
     .filter((m) => m.isActive !== false)
     .filter((m) => {
-      if (policy.allowAll) return true
-      if (policy.allowed.size === 0) return false
       const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
       const alias = String(m.customAlias || '').trim().toLowerCase()
-      return policy.allowed.has(full) || (alias !== '' && policy.allowed.has(alias))
+      const keys = modelTargetKeys([String(m.providerId || '')], [m.originalModelId, m.customAlias, m.id])
+      if (!policy.allowAll) {
+        if (policy.allowed.size === 0) return false
+        if (!policy.allowed.has(full) && !(alias !== '' && policy.allowed.has(alias))) return false
+      }
+      if (userAllowed.present && !userAllowed.allowAll) {
+        if (!Array.from(keys).some((key) => userAllowed.values.has(key))) return false
+      }
+      if (keyAllowed.present && !keyAllowed.allowAll) {
+        if (!Array.from(keys).some((key) => keyAllowed.values.has(key))) return false
+      }
+      return true
     })
     .map((m) => {
       const mid = String(m.originalModelId || '').trim()
@@ -3116,6 +3546,39 @@ Bun.serve({
       return json({ status: 'ok', backend: 'bun-sqlite', journalMode })
     }
 
+    // Dashboard "reset health" action. This path is outside /api, so it
+    // checks the admin session itself instead of relying on the /api guard.
+    if (pathname === '/admin/health/reset' && method === 'POST') {
+      const requireLogin = Boolean(getAllSettings().requireLogin)
+      if (requireLogin && !requestSession(req).valid) {
+        return json({ error: 'Unauthorized', code: 'login_required' }, 401)
+      }
+      const provider = String(url.searchParams.get('provider') || '').trim()
+      const model = String(url.searchParams.get('model') || '').trim()
+      if (!provider) return json({ error: 'provider is required' }, 400)
+      const providerKey = normalizeModelKey(provider)
+      const modelKey = model ? `${providerKey}/${normalizeModelKey(model)}` : ''
+      let cleared = 0
+      for (const settingKey of ['modelsHealth', 'modelsHealthFailures']) {
+        const raw = getAllSettings()[settingKey]
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+        const map = { ...(raw as Record<string, unknown>) }
+        for (const key of Object.keys(map)) {
+          const normalized = normalizeModelKey(key)
+          if (
+            normalized === providerKey ||
+            normalized.startsWith(`${providerKey}/`) ||
+            (modelKey && (normalized === modelKey || normalized.startsWith(`${modelKey}/`)))
+          ) {
+            delete map[key]
+            cleared++
+          }
+        }
+        putSetting(settingKey, map)
+      }
+      return json({ status: 'ok', provider, model: model || null, cleared })
+    }
+
     // OpenAI-compatible model catalog used by the Playground and client SDKs.
     if (pathname === '/v1/models' && method === 'GET') {
       const catalog = await resolveClientModelCatalog(req)
@@ -3180,6 +3643,30 @@ Bun.serve({
           description: '',
           supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
         })),
+      })
+    }
+    // Gemini SDKs also fetch a single model's metadata before generating.
+    const geminiModelMatch = pathname.match(/^\/v1beta\/models\/([^/:]+)$/)
+    if (geminiModelMatch && method === 'GET') {
+      const catalog = await resolveClientModelCatalog(req)
+      if (!catalog.ok) return catalog.response
+      const wanted = decodeURIComponent(geminiModelMatch[1])
+      const found = catalog.models.find((m) => {
+        const id = String(m.id || '')
+        return id === wanted || id.split('/').pop() === wanted
+      })
+      if (!found) {
+        return json(
+          { error: { code: 404, message: `Model "${wanted}" not found`, status: 'NOT_FOUND' } },
+          404,
+        )
+      }
+      return json({
+        name: `models/${String(found.id || wanted)}`,
+        displayName: String(found.customName || found.id || wanted),
+        description: '',
+        contextWindow: Number(found.contextWindow || 0),
+        supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
       })
     }
 
@@ -3539,6 +4026,25 @@ Bun.serve({
           )
         }
       }
+      // Per-key model list is the narrowest allow-list: it can only restrict
+      // what the plan and user already allow.
+      const keyAllowed = parseStringSet(keyRow?.allowedModels)
+      if (keyAllowed.present && !keyAllowed.allowAll) {
+        const isAllowed =
+          keyAllowed.values.size > 0 &&
+          Array.from(targetKeys).some((key) => keyAllowed.values.has(key))
+        if (!isAllowed) {
+          return json(
+            { error: { message: `Model "${requestedModel}" is not allowed for this API key`, type: 'permission_error' } },
+            403,
+            {
+              'X-Status': 'key_model_not_allowed',
+              'X-User-Id': String(userRow?.id || 'guest'),
+              'X-Key-Id': String(keyRow?.id || 'none'),
+            },
+          )
+        }
+      }
       const userModelLimits = parseUserModelLimits(userRow?.modelLimits)
       const userModelLimit = matchingUserModelLimit(userModelLimits, targetKeys)
       if (userModelLimit) {
@@ -3577,6 +4083,54 @@ Bun.serve({
               },
               403,
               { 'X-Status': 'model_quota_exhausted', 'X-User-Id': uid },
+            )
+          }
+        }
+      }
+
+      // Token pools configured in the Pipe Models / project limits UI are
+      // consumed by the SQLite usage trigger; enforce them before spending an
+      // upstream call. A pool with onExhaustion=warn still records usage but
+      // does not block.
+      {
+        const poolScopeId = projectId || String(userRow?.id || '')
+        if (poolScopeId) {
+          const poolLimits = await ensureSeeded('limits', '/api/limits', 'limits')
+          const fullTarget = resolvedProviderId
+            ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase()
+            : requestedModel.toLowerCase()
+          const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
+          const candidateKeys = new Set(
+            [fullTarget, requestedModel.toLowerCase(), resolvedModelId.toLowerCase(), aliasLower].filter(Boolean),
+          )
+          const scopeLimits = poolLimits.filter(
+            (limit) =>
+              String(limit.userId || '').trim().toLowerCase() === poolScopeId.toLowerCase() &&
+              limit.isActive !== false,
+          )
+          const matchedPoolLimit = scopeLimits.find((limit) => {
+            const target = String(limit.targetId || '').trim().toLowerCase()
+            if (!target) return false
+            const provider = String(limit.providerId || '').trim().toLowerCase()
+            return candidateKeys.has(target) || (provider !== '' && candidateKeys.has(`${provider}/${target}`))
+          })
+          const exhaustion = matchedPoolLimit ? limitExhaustion(matchedPoolLimit) : null
+          if (exhaustion) {
+            return json(
+              {
+                error: {
+                  message: exhaustion.message,
+                  type: 'quota_exceeded',
+                  code: 'limit_pool_exhausted',
+                },
+              },
+              exhaustion.status,
+              {
+                'X-Status': 'limit_pool_exhausted',
+                'X-Limit-Id': String(matchedPoolLimit?.id || ''),
+                'X-User-Id': String(userRow?.id || 'guest'),
+                'X-Key-Id': String(keyRow?.id || 'none'),
+              },
             )
           }
         }
@@ -3713,6 +4267,23 @@ Bun.serve({
           { ...quotaHeaders, 'X-Status': 'key_quota_exhausted' },
         )
       }
+      // Cost budget is enforced from real usage_logs spend so a reseller's
+      // dollar limit actually stops requests instead of only being displayed.
+      if (keyRow?.id) {
+        const budget = apiKeyBudgetState(String(keyRow.id))
+        if (budget?.exhausted) {
+          return json(
+            {
+              error: {
+                message: `API key cost budget exhausted (${formatUsdMicros(budget.spentMicros)}/${formatUsdMicros(budget.limitMicros)} USD)`,
+                type: 'quota_exceeded',
+              },
+            },
+            403,
+            { ...quotaHeaders, 'X-Status': 'key_budget_exhausted' },
+          )
+        }
+      }
 
       const nodes = await ensureSeeded('provider-nodes')
       const conns = await ensureSeeded('connections')
@@ -3774,6 +4345,10 @@ Bun.serve({
           if (unhealthyModelFor(gatewaySettings, memberProviderKeys, memberTargetKeys)) continue
           if (userAllowed.present && !userAllowed.allowAll) {
             if (!Array.from(memberTargetKeys).some((key) => userAllowed.values.has(key))) continue
+          }
+          // A combo must not become a back door around a key's model list.
+          if (keyAllowed.present && !keyAllowed.allowAll) {
+            if (!Array.from(memberTargetKeys).some((key) => keyAllowed.values.has(key))) continue
           }
           const memberUserLimit = matchingUserModelLimit(userModelLimits, memberTargetKeys)
           if (
@@ -3990,6 +4565,48 @@ Bun.serve({
         : cleanBody
       const allSettings = getAllSettings()
 
+      // Honour deprecations learned from upstream 410s (or configured by an
+      // admin): a dead model should be rejected locally instead of being
+      // retried on every request, and a cooling-down model should not be
+      // hammered until its cooldown lapses.
+      {
+        const deprecations =
+          allSettings.modelsDeprecations && typeof allSettings.modelsDeprecations === 'object'
+            ? (allSettings.modelsDeprecations as Record<string, Record<string, unknown>>)
+            : {}
+        const providerKey = String(resolvedProviderId || '').toLowerCase()
+        const modelKey = String(resolvedModelId || requestedModel || '').toLowerCase()
+        const entry =
+          deprecations[`${providerKey}/${modelKey}`] ||
+          Object.entries(deprecations).find(([key]) => key.toLowerCase().endsWith(`/${modelKey}`))?.[1]
+        const status = String(entry?.status || '').toLowerCase()
+        const cooldownUntil = String(entry?.cooldownUntil || '')
+        const coolingDown =
+          status === 'cooldown' && (!cooldownUntil || Date.parse(cooldownUntil) > Date.now())
+        if (status === 'gone' || status === 'retired' || coolingDown) {
+          const successor = String(entry?.successor || '').trim()
+          const message =
+            String(entry?.message || '').trim() ||
+            `Model "${resolvedModelId || requestedModel}" is ${coolingDown ? 'temporarily unavailable' : 'no longer available'}${successor ? `; try "${successor}"` : ''}`
+          return json(
+            {
+              error: {
+                message,
+                type: coolingDown ? 'rate_limit_error' : 'invalid_request_error',
+                code: coolingDown ? 'model_cooldown' : 'model_deprecated',
+                ...(successor ? { successor } : {}),
+              },
+            },
+            coolingDown ? 429 : 410,
+            {
+              ...publicHeaders,
+              'X-Status': coolingDown ? 'model_cooldown' : 'model_deprecated',
+              'X-Model': String(resolvedModelId || requestedModel || ''),
+            },
+          )
+        }
+      }
+
       // Resolve active project ID for project-level system message injection
       let resolvedProjectId = String(req.headers.get('x-project-id') || '').trim()
       if (!resolvedProjectId && matchedPlan?.websiteId) {
@@ -4129,6 +4746,40 @@ Bun.serve({
       if (tokenSaverSaved > 0) {
         verifyHeaders['X-TokenSaver-Saved-Tokens'] = String(tokenSaverSaved)
       }
+      // Context limit is measured on the final upstream payload, after
+      // translation and token-saver trimming, so it reflects what the provider
+      // actually receives.
+      const keyContextLimit = Math.max(0, Number(keyRow?.contextLimit || 0))
+      if (keyContextLimit > 0) {
+        // FormData serialises to "{}" under JSON.stringify, so multipart
+        // uploads (images/audio/files) used to bypass the context limit.
+        // Count text fields plus the real byte size of every uploaded file.
+        const estimatedContextTokens = isMultipart
+          ? Math.ceil(
+              Array.from(formData?.values() || []).reduce((sum, value) => {
+                if (typeof value === 'string') return sum + value.length
+                return sum + Number((value as Blob).size || 0)
+              }, 0) / 4,
+            )
+          : Math.ceil(JSON.stringify(upstreamPayload).length / 4)
+        if (estimatedContextTokens > keyContextLimit) {
+          return json(
+            {
+              error: {
+                message: `Request context (${estimatedContextTokens} estimated tokens) exceeds the API key limit of ${keyContextLimit}`,
+                type: 'invalid_request_error',
+                code: 'context_length_exceeded',
+              },
+            },
+            400,
+            {
+              ...publicHeaders,
+              'X-Status': 'context_length_exceeded',
+              'X-Key-Id': String(keyRow?.id || ''),
+            },
+          )
+        }
+      }
       let upstreamBody: string | FormData
       if (isMultipart && formData) {
         const forwardedForm = new FormData()
@@ -4209,7 +4860,11 @@ Bun.serve({
         node?.limits && typeof node.limits === 'object'
           ? (node.limits as Record<string, unknown>)
           : {}
-      const queueTimeoutMs = Math.max(0, Number(nodeLimits.queueTimeoutMs || 0))
+      const queueTimeoutMs = Math.max(
+        0,
+        Number(nodeLimits.queueTimeoutMs || 0),
+        Number(keyRow?.queueTimeoutMs || 0),
+      )
       const keyConcurrency = keyRow ? Math.max(0, Number(keyRow.rateLimitConcurrency || 0)) : 0
       if (keyConcurrency > 0) {
         const slot = await acquireConcurrencySlot(
@@ -4304,18 +4959,27 @@ Bun.serve({
         if (isBinaryAudio) {
           const audioBuf = await upstreamRes.arrayBuffer()
           try {
+            const audioPromptTokens = Number(tsApplied.originalTokens ?? 0)
+            const audioCostMicros = estimateCostMicros(
+              allSettings,
+              resolvedProviderId || 'direct',
+              resolvedModelId || requestedModel,
+              audioPromptTokens,
+              0,
+            )
             db.prepare(
-              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)',
+              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               userRow?.id ? String(userRow.id) : null,
               keyRow?.id ? String(keyRow.id) : null,
               resolvedProviderId || 'direct',
               resolvedModelId || requestedModel,
-              Number(tsApplied.originalTokens ?? 0),
+              audioPromptTokens,
               0,
               0,
               tokenSaverSaved,
+              audioCostMicros,
               latencyMs,
               upstreamRes.status,
               new Date().toISOString(),
@@ -4401,6 +5065,12 @@ Bun.serve({
         const resPayload = await upstreamRes.json().catch(async () => ({
           error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
         }))
+        recordModelDeprecation(
+          resolvedProviderId || 'direct',
+          resolvedModelId || requestedModel,
+          resPayload,
+          upstreamRes.status,
+        )
         try {
           const usageObj = ((resPayload as Record<string, unknown>)?.usage || {}) as Record<string, unknown>
           const promptTokens = Number(usageObj.prompt_tokens ?? usageObj.input_tokens ?? tsApplied.originalTokens ?? 0)
@@ -4408,8 +5078,15 @@ Bun.serve({
           const totalTokensUsed = Number(usageObj.total_tokens ?? (promptTokens + completionTokens))
           const cachedTokens = Number((usageObj.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens ?? usageObj.cache_read_input_tokens ?? 0)
           const nowIso = new Date().toISOString()
+          const costMicros = estimateCostMicros(
+            allSettings,
+            resolvedProviderId || 'direct',
+            resolvedModelId || requestedModel,
+            promptTokens,
+            completionTokens,
+          )
           db.prepare(
-            'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)',
+            'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           ).run(
             `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             userRow?.id ? String(userRow.id) : null,
@@ -4420,6 +5097,7 @@ Bun.serve({
             completionTokens,
             cachedTokens,
             tokenSaverSaved,
+            costMicros,
             latencyMs,
             upstreamRes.status,
             nowIso,
@@ -5654,6 +6332,12 @@ Bun.serve({
             JSON.stringify({ id: keyId, models }),
             now,
           )
+          // Mirror into the key row so the proxy can enforce the list without
+          // an extra resources lookup on every request.
+          db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?').run(
+            models.length > 0 ? JSON.stringify(models) : null,
+            keyId,
+          )
           return json({ id: keyId, models })
         }
       }
@@ -5682,20 +6366,26 @@ Bun.serve({
           const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-budget', keyId) as { data: string } | null
           const saved = row ? (parseResourceData(row.data) as Record<string, unknown>) : {}
           const limitTokens = Number(saved.limitTokens ?? keyRow?.tokenQuota ?? 0)
-          const spentTokens = Number(saved.spentTokens ?? keyRow?.usedTokens ?? 0)
+          const spentTokens = Number(keyRow?.usedTokens ?? saved.spentTokens ?? 0)
+          const limitMicros = Number(saved.limitMicros ?? 0)
+          const period = String(saved.period ?? 'monthly')
+          const spentRow = db
+            .query('SELECT COALESCE(SUM(costMicros), 0) AS spent FROM usage_logs WHERE apiKeyId = ? AND createdAt >= ?')
+            .get(keyId, budgetPeriodStartIso(period)) as { spent?: number } | null
+          const spentMicros = Number(spentRow?.spent || 0)
           return json({
             id: keyId,
-            limitMicros: Number(saved.limitMicros ?? 0),
+            limitMicros,
             limitTokens,
-            period: String(saved.period ?? 'monthly'),
+            period,
             alertPct: Number(saved.alertPct ?? 80),
             hardCutoff: saved.hardCutoff !== false,
-            armed: Boolean(saved.armed ?? (limitTokens > 0 || Number(saved.limitMicros ?? 0) > 0)),
-            spentMicros: Number(saved.spentMicros ?? 0),
+            armed: Boolean(saved.armed ?? (limitTokens > 0 || limitMicros > 0)),
+            spentMicros,
             spentTokens,
-            remainingMicros: Math.max(0, Number(saved.limitMicros ?? 0) - Number(saved.spentMicros ?? 0)),
+            remainingMicros: Math.max(0, limitMicros - spentMicros),
             remainingTokens: Math.max(0, limitTokens - spentTokens),
-            status: 'ok',
+            status: limitMicros > 0 && spentMicros >= limitMicros ? 'exhausted' : 'ok',
           })
         }
         if (method === 'PUT' || method === 'POST') {
@@ -5726,13 +6416,47 @@ Bun.serve({
         if (!existing) return json({ error: 'api key not found' }, 404)
         const name = typeof body.name === 'string' ? body.name : String(existing.name || 'API Key')
         const expiresAt = body.expiresAt !== undefined ? (body.expiresAt ? String(body.expiresAt) : null) : existing.expiresAt
-        db.prepare('UPDATE api_keys SET name = ?, expiresAt = ? WHERE id = ?').run(name, expiresAt, keyId)
+        // Policy fields used to be silently dropped on edit, so an operator
+        // could lower a key's limits in the UI while the proxy kept the old
+        // values. Keep the existing value when a field is omitted.
+        const num = (value: unknown, fallback: unknown): number => {
+          if (value === undefined) return Math.max(0, Number(fallback || 0))
+          const n = Number(value)
+          return Number.isFinite(n) ? Math.max(0, n) : Math.max(0, Number(fallback || 0))
+        }
+        const rateLimitRpm = num(body.rateLimitRpm, existing.rateLimitRpm)
+        const rateLimitConcurrency = num(body.rateLimitConcurrency, existing.rateLimitConcurrency)
+        const tokenQuota = num(body.tokenQuota, existing.tokenQuota)
+        const contextLimit = num(body.contextLimit, existing.contextLimit)
+        const queueTimeoutMs = num(body.queueTimeoutMs, existing.queueTimeoutMs)
+        db.prepare(
+          'UPDATE api_keys SET name = ?, expiresAt = ?, rateLimitRpm = ?, rateLimitConcurrency = ?, tokenQuota = ?, contextLimit = ?, queueTimeoutMs = ? WHERE id = ?',
+        ).run(
+          name,
+          expiresAt,
+          rateLimitRpm,
+          rateLimitConcurrency,
+          tokenQuota,
+          contextLimit,
+          queueTimeoutMs,
+          keyId,
+        )
         if (body.planId !== undefined) {
           try {
             db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(body.planId ? String(body.planId) : null, keyId)
           } catch {}
         }
-        return json({ success: true, id: keyId, name, expiresAt })
+        return json({
+          success: true,
+          id: keyId,
+          name,
+          expiresAt,
+          rateLimitRpm,
+          rateLimitConcurrency,
+          tokenQuota,
+          contextLimit,
+          queueTimeoutMs,
+        })
       }
 
       if (!action && method === 'DELETE') {
@@ -5744,8 +6468,26 @@ Bun.serve({
 
     // ── Media provider catalogs ─────────────────────────────────────────
     // The dashboard's TTS example card browses voices through this route.
-    if (pathname === '/api/media-providers/tts/voices' && method === 'GET') {
-      const provider = String(url.searchParams.get('provider') || 'edge-tts')
+    // Provider-specific paths (/tts/<provider>/voices) are accepted too so a
+    // missing executor produces a clear error instead of a silent 404.
+    const ttsVoicesMatch = pathname.match(/^\/api\/media-providers\/tts\/([^/]+)\/voices$/)
+    if ((pathname === '/api/media-providers/tts/voices' || ttsVoicesMatch) && method === 'GET') {
+      const provider = ttsVoicesMatch
+        ? decodeURIComponent(ttsVoicesMatch[1])
+        : String(url.searchParams.get('provider') || 'edge-tts')
+      if (provider !== 'edge-tts' && provider !== 'local-device') {
+        return json(
+          {
+            provider,
+            languages: [],
+            byLang: {},
+            error:
+              `Live voice listing for "${provider}" needs that provider's API executor. ` +
+              'Enter the voice id manually, or configure a connection that supports /v1/audio/voices.',
+          },
+          501,
+        )
+      }
       const edgeVoices = [
         'en-US-AriaNeural',
         'en-US-GuyNeural',
@@ -8317,6 +9059,10 @@ Bun.serve({
       const usage = Object.fromEntries(rows.map((r) => [String(r.id || ''), r]))
       return json({ usage })
     }
+    if (pathname === '/api/models/health/run' && method === 'POST') {
+      const result = await runModelHealthCheck()
+      return json({ ok: true, ...result, running: modelHealthRunning })
+    }
     if (pathname === '/api/models/health') {
       const all = getAllSettings()
       const storedConfig = (all.modelHealthConfig as Record<string, unknown>) || {}
@@ -8333,6 +9079,7 @@ Bun.serve({
         db.prepare(
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
         ).run('modelHealthConfig', JSON.stringify(next))
+        applyModelHealthScheduler()
         return json({ status: 'ok', config: next })
       }
       const failures = (all.modelsHealthFailures as Record<string, unknown>) || {}
@@ -8341,7 +9088,7 @@ Bun.serve({
           .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT 200')
           .all('model-health-audit') as Array<{ data: string }>
       ).map((row) => parseResourceData(row.data))
-      return json({ config, audit, failures })
+      return json({ config, audit, failures, running: modelHealthRunning })
     }
     if (pathname === '/api/models/meta') {
       const all = getAllSettings()
@@ -8608,6 +9355,30 @@ Bun.serve({
       }
       for (const c of combos) {
         if (c.name && c.isActive !== false && c.isActive !== 0) names.add(String(c.name))
+      }
+      // Ollama clients see the same catalog as /v1/models: a key's plan, user
+      // and per-key allow-lists must narrow this list too, otherwise a user
+      // could discover models the proxy would reject anyway.
+      if (keyRow) {
+        const catalog = await resolveClientModelCatalog(req)
+        if (!catalog.ok) return catalog.response
+        const visible = new Set<string>()
+        for (const entry of catalog.models) {
+          const id = String(entry.id || '').trim().toLowerCase()
+          if (!id) continue
+          visible.add(id)
+          const providerId = String(entry.providerId || '').trim().toLowerCase()
+          if (providerId) visible.add(`${providerId}/${id}`)
+        }
+        const comboNames = new Set(
+          combos
+            .filter((c) => c.name && c.isActive !== false && c.isActive !== 0)
+            .map((c) => String(c.name).trim().toLowerCase()),
+        )
+        for (const name of Array.from(names)) {
+          const lower = name.toLowerCase()
+          if (!visible.has(lower) && !comboNames.has(lower)) names.delete(name)
+        }
       }
       const all = getAllSettings()
       return json({
@@ -10625,6 +11396,73 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             credit,
           })
         }
+        if (action === 'glm-reset-cards') {
+          const collections = [`connection-glm-reset-cards:${connectionId}`, `glm-reset-cards:${connectionId}`]
+          const readCards = () => {
+            const cards: Array<Record<string, unknown>> = []
+            for (const collection of collections) {
+              const rows = db
+                .query('SELECT id, data FROM resources WHERE collection = ? ORDER BY updatedAt ASC')
+                .all(collection) as Array<{ id: string; data: string }>
+              for (const row of rows) {
+                const parsed = parseResourceData(row.data) as Record<string, unknown>
+                cards.push({
+                  ...parsed,
+                  recordId: String(parsed.recordId || row.id),
+                  type: String(parsed.type || 'FIVE_HOUR'),
+                  expiresAt: String(parsed.expiresAt || ''),
+                })
+              }
+            }
+            return cards
+          }
+          if (method === 'GET') {
+            const cards = readCards()
+            return json({ availableCount: cards.length, cards })
+          }
+          if (method === 'POST') {
+            const body = await readBody(req)
+            const recordId = String(body.recordId || '').trim()
+            const type = String(body.type || '').trim()
+            if (!recordId) {
+              return json({ reset: false, code: 'invalid_record', message: 'recordId is required', recordId, type })
+            }
+            let deleted = false
+            for (const collection of collections) {
+              const row = db
+                .query('SELECT id, data FROM resources WHERE collection = ? AND id = ?')
+                .get(collection, recordId) as { id: string; data: string } | null
+              const target =
+                row ||
+                ((
+                  db
+                    .query('SELECT id, data FROM resources WHERE collection = ?')
+                    .all(collection) as Array<{ id: string; data: string }>
+                ).find((entry) => {
+                  try {
+                    return String((parseResourceData(entry.data) as Record<string, unknown>).recordId || '') === recordId
+                  } catch {
+                    return false
+                  }
+                }) ?? null)
+              if (target) {
+                db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, target.id)
+                deleted = true
+                break
+              }
+            }
+            return json({
+              reset: deleted,
+              alreadyUsed: !deleted,
+              code: deleted ? 'reset' : 'no_card',
+              message: deleted ? 'Reset card redeemed' : 'Reset card not found or already used',
+              recordId,
+              type,
+              requestId: `glm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            })
+          }
+          return json({ error: 'Method not allowed' }, 405)
+        }
       }
     }
     if (pathname === '/api/analytics/compression') {
@@ -10756,15 +11594,6 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         topSavers,
       })
     }
-    if (pathname.startsWith('/api/usage/') || pathname.startsWith('/api/analytics/') || pathname.startsWith('/api/cache')) {
-      const agg = db
-        .query(
-          'SELECT COUNT(*) as totalRequests, COALESCE(SUM(savedTokens),0) as savedTokens, COALESCE(SUM(promptTokens + completionTokens),0) as totalTokens FROM usage_logs',
-        )
-        .get() as Record<string, number>
-      return json({ ok: true, data: [], entries: [], stats: agg })
-    }
-
     const webAsset = serveWebAsset(req, pathname)
     if (webAsset) return webAsset
 
@@ -10843,6 +11672,7 @@ async function probeModelChatLive(
 // Runtime policy application after the server and database are ready.
 void applyHeadroomRuntimeSettings()
 applyRuntimeWatchdogs()
+applyModelHealthScheduler()
 
 console.log(`SQLite+WAL backend listening on http://localhost:${PORT} (db: ${DB_PATH}, mode: ${journalMode})`)
 
@@ -12100,8 +12930,9 @@ function recordUsageEvent(ctx: {
   const billable = ctx.status >= 200 && ctx.status < 400 ? total : 0
   const nowIso = new Date().toISOString()
   try {
+    const costMicros = estimateCostMicros(getAllSettings(), ctx.provider || 'direct', ctx.model || 'media', promptTokens, completionTokens)
     db.prepare(
-      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)',
+      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)',
     ).run(
       `ul_${Date.now()}_${randomBytes(4).toString('hex')}`,
       ctx.userId ? String(ctx.userId) : null,
@@ -12110,6 +12941,7 @@ function recordUsageEvent(ctx: {
       ctx.model || 'media',
       promptTokens,
       completionTokens,
+      costMicros,
       ctx.latencyMs,
       ctx.status,
       nowIso,
@@ -12146,6 +12978,23 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       'X-Status': 'key_disabled',
       'X-Key-Id': String(keyRow.id || ''),
     })
+  }
+  // Passthrough media/file lanes spend real money too, so the key's cost
+  // budget applies here as well as on the chat proxy.
+  if (keyRow?.id) {
+    const budget = apiKeyBudgetState(String(keyRow.id))
+    if (budget?.exhausted) {
+      return json(
+        {
+          error: {
+            message: `API key cost budget exhausted (${formatUsdMicros(budget.spentMicros)}/${formatUsdMicros(budget.limitMicros)} USD)`,
+            type: 'quota_exceeded',
+          },
+        },
+        403,
+        { 'X-Status': 'key_budget_exhausted', 'X-Key-Id': String(keyRow.id) },
+      )
+    }
   }
   const requireLogin = Boolean(getAllSettings().requireLogin)
   const isDebugRequest =
@@ -12367,6 +13216,58 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
         )
       }
     }
+    const keyAllowed = parseStringSet(keyRow?.allowedModels)
+    if (keyAllowed.present && !keyAllowed.allowAll) {
+      const isAllowed =
+        keyAllowed.values.size > 0 &&
+        Array.from(targetKeys).some((key) => keyAllowed.values.has(key))
+      if (!isAllowed) {
+        return json(
+          { error: { message: `Model "${explicitModel}" is not allowed for this API key`, type: 'permission_error' } },
+          403,
+          { 'X-Status': 'key_model_not_allowed', 'X-Key-Id': String(keyRow?.id || '') },
+        )
+      }
+    }
+    // Passthrough lanes spend real tokens too, so the same project token pool
+    // that guards /v1/chat/completions guards media/files/batches here.
+    const poolScopeId = passthroughProjectId || String(userRow?.id || '')
+    if (poolScopeId) {
+      const poolLimits = await ensureSeeded('limits', '/api/limits', 'limits')
+      const scopeLimits = poolLimits.filter(
+        (limit) =>
+          String(limit.userId || '').trim().toLowerCase() === poolScopeId.toLowerCase() &&
+          limit.isActive !== false,
+      )
+      const matchedPoolLimit = scopeLimits.find((limit) => {
+        const target = String(limit.targetId || '').trim().toLowerCase()
+        if (!target) return false
+        const provider = String(limit.providerId || '').trim().toLowerCase()
+        return (
+          targetKeys.has(target) ||
+          target === explicitModel.toLowerCase() ||
+          (provider !== '' && target === `${provider}/${explicitModel}`.toLowerCase())
+        )
+      })
+      const exhaustion = matchedPoolLimit ? limitExhaustion(matchedPoolLimit) : null
+      if (exhaustion) {
+        return json(
+          {
+            error: {
+              message: exhaustion.message,
+              type: 'quota_exceeded',
+              code: 'limit_pool_exhausted',
+            },
+          },
+          exhaustion.status,
+          {
+            'X-Status': 'limit_pool_exhausted',
+            'X-Limit-Id': String(matchedPoolLimit?.id || ''),
+            'X-Key-Id': String(keyRow?.id || 'none'),
+          },
+        )
+      }
+    }
     const userModelLimits = parseUserModelLimits(userRow?.modelLimits)
     const userModelLimit = matchingUserModelLimit(userModelLimits, targetKeys)
     if (userModelLimit) {
@@ -12445,7 +13346,11 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
     node?.limits && typeof node.limits === 'object'
       ? (node.limits as Record<string, unknown>)
       : {}
-  const queueTimeoutMs = Math.max(0, Number(nodeLimits.queueTimeoutMs || 0))
+  const queueTimeoutMs = Math.max(
+    0,
+    Number(nodeLimits.queueTimeoutMs || 0),
+    Number(keyRow?.queueTimeoutMs || 0),
+  )
   const keyConcurrency = keyRow ? Math.max(0, Number(keyRow.rateLimitConcurrency || 0)) : 0
   if (keyConcurrency > 0) {
     const slot = await acquireConcurrencySlot(
@@ -12729,8 +13634,9 @@ async function recordStreamUsage(
   const total = promptTokens + completionTokens
   const nowIso = new Date().toISOString()
   try {
+    const costMicros = estimateCostMicros(getAllSettings(), ctx.provider, ctx.model, promptTokens, completionTokens)
     db.prepare(
-      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)',
+      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)',
     ).run(
       `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       ctx.userId ? String(ctx.userId) : null,
@@ -12739,6 +13645,7 @@ async function recordStreamUsage(
       ctx.model,
       promptTokens,
       completionTokens,
+      costMicros,
       ctx.latencyMs,
       200,
       nowIso,

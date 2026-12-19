@@ -502,6 +502,8 @@ export interface Settings {
   semanticCacheMaxEntries?: number
   /** Dashboard security & SSO (profile page, Next parity). */
   requireLogin?: boolean
+  /** Comma-separated browser origins allowed to call the gateway (empty = *). */
+  corsAllowedOrigins?: string | string[]
   hasPassword?: boolean
   authMode?: string
   ssoType?: string

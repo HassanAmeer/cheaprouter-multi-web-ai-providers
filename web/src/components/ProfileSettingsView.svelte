@@ -94,6 +94,7 @@
 
   // General Settings State
   let requireLogin = $state(false)
+  let corsAllowedOrigins = $state('')
   let sessionTimeout = $state('24h')
   let enableObservability = $state(false)
   let observabilityMode = $state<'full' | 'errors_only' | 'off'>('full')
@@ -303,6 +304,11 @@
   $effect(() => {
     if (settings) {
       requireLogin = !!settings.requireLogin
+      if (settings.corsAllowedOrigins !== undefined) {
+        corsAllowedOrigins = Array.isArray(settings.corsAllowedOrigins)
+          ? settings.corsAllowedOrigins.join(', ')
+          : String(settings.corsAllowedOrigins || '')
+      }
       enableObservability = !!settings.enableObservability
       if (settings.observabilityMode === 'full' || settings.observabilityMode === 'errors_only' || settings.observabilityMode === 'off') {
         observabilityMode = settings.observabilityMode
@@ -348,6 +354,11 @@
       const s = await api.getSettings()
       if (s) {
         requireLogin = !!s.requireLogin
+        if (s.corsAllowedOrigins !== undefined) {
+          corsAllowedOrigins = Array.isArray(s.corsAllowedOrigins)
+            ? s.corsAllowedOrigins.join(', ')
+            : String(s.corsAllowedOrigins || '')
+        }
         enableObservability = !!s.enableObservability
         if (s.sessionTimeout) sessionTimeout = String(s.sessionTimeout)
         if (s.fallbackStrategy) fallbackStrategy = String(s.fallbackStrategy)
@@ -520,6 +531,7 @@
     try {
       await api.updateSettings({
         requireLogin,
+        corsAllowedOrigins,
         sessionTimeout,
         enableObservability,
         observabilityMode,
@@ -619,7 +631,7 @@
     isDownloadingBackup = true
     const password = dbPassword
     try {
-      const res = await fetch('/api/settings/database', {
+      const res = await fetch('/api/database/export', {
         headers: { ...getAuthHeaders(), 'x-9r-password': password },
       })
       if (!res.ok) {
@@ -670,21 +682,17 @@
       let res: Response
       const isZip = file.name.endsWith('.zip') || file.type === 'application/zip'
       if (isZip) {
-        const buffer = await file.arrayBuffer()
-        res = await fetch('/api/settings/database', {
-          method: 'POST',
-          headers: { ...getAuthHeaders(), 'x-9r-password': password, 'Content-Type': 'application/zip' },
-          body: buffer,
-        })
-      } else {
-        const raw = await file.text()
-        const payload = JSON.parse(raw)
-        res = await fetch('/api/settings/database', {
-          method: 'POST',
-          headers: { ...getAuthHeaders(), 'x-9r-password': password, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
+        // The server imports the JSON backup only; a zip container would need
+        // a zip reader that this build does not ship.
+        throw new Error('ZIP backup import is not supported. Export the JSON backup and import that instead.')
       }
+      const raw = await file.text()
+      const payload = JSON.parse(raw)
+      res = await fetch('/api/database/import', {
+        method: 'POST',
+        headers: { ...getAuthHeaders(), 'x-9r-password': password, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
       if (!res.ok) {
         throw new Error(await responseErrorMessage(res, 'Failed to import database'))
       }
@@ -900,8 +908,23 @@
         <div class="flex items-center justify-between">
           <div>
             <p class="font-semibold text-text-main">Require Password on Localhost</p>
-            <p class="text-[11px] text-text-subtle">Default password is <code class="font-mono text-brand-500">pppp</code></p>
+            <p class="text-[11px] text-text-subtle">Default password is <code class="font-mono text-brand-500">1234</code></p>
           </div>
+        </div>
+
+        <div class="space-y-1 pt-1">
+          <label for="cors-origins" class="block font-semibold text-text-main">Allowed Browser Origins (CORS)</label>
+          <input
+            id="cors-origins"
+            type="text"
+            bind:value={corsAllowedOrigins}
+            placeholder="https://app.example.com, https://admin.example.com"
+            class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
+          />
+          <p class="text-[11px] text-text-subtle">
+            Comma-separated origins allowed to call this gateway from a browser. Leave empty for
+            <code class="font-mono">*</code> (any origin).
+          </p>
         </div>
 
         <div class="space-y-1 pt-1">
@@ -952,7 +975,7 @@
                   id="curr-pwd"
                   type="password"
                   bind:value={currentPassword}
-                  placeholder="pppp"
+                  placeholder="Current password"
                   class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/40"
                   required
                 />

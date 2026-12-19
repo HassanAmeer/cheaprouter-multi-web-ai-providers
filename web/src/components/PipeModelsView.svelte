@@ -825,10 +825,10 @@
 
   $effect(() => {
     // Reset to page 1 whenever filters change
-    selectedProvider
-    statusFilter
-    pricingFilter
-    searchQuery
+    void selectedProvider
+    void statusFilter
+    void pricingFilter
+    void searchQuery
     page = 1
   })
 
