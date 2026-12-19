@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -19,7 +19,20 @@ import {
   type AdminSession,
 } from './security'
 import { applyTokenSaverToChatRequest, compressRtkText, loadRtkFilters, testCaveman } from './tokensaver'
-import { anthropicToOpenAIRequest, createAnthropicStreamTranslator, openAIToAnthropicResponse } from './translate'
+import {
+  anthropicToOpenAIRequest,
+  anthropicToOpenAIResponse,
+  chatToResponsesResponse,
+  createAnthropicStreamTranslator,
+  geminiToOpenAIRequest,
+  ollamaToOpenAIRequest,
+  openAIToAnthropicRequest,
+  openAIToAnthropicResponse,
+  openAIToGeminiResponse,
+  openAIToOllamaResponse,
+  responsesToChatRequest,
+  wrapJsonAsStream,
+} from './translate'
 
 const DEFAULT_PORT = 20131
 const PORT = Number(process.env.SQLITE_PORT || DEFAULT_PORT)
@@ -273,6 +286,9 @@ let cachedProviderCatalog: unknown = null
 
 let consoleLogLevel: 'debug' | 'info' | 'warn' | 'error' = 'info'
 const consoleLogBuffer: Array<{ time: string; level: string; line: string }> = []
+// Combo call-budget counters live in the process (the dashboard documents the
+// same behaviour). Restarting resets them, exactly like the UI says.
+const comboBudgetCounters = new Map<string, { windowStart: number; count: number }>()
 const traceLogsBuffer: Array<{
   id: string
   time: string
@@ -1288,7 +1304,10 @@ Bun.serve({
       pathname === '/api/auth/login' ||
       pathname === '/api/auth/status' ||
       pathname === '/api/auth/logout'
-    if (isApiPath && !isExternalApi && !isPublicAuthApi) {
+    // Ollama-native clients authenticate with the gateway API key, not a
+    // dashboard session, so these two routes do their own key check below.
+    const isProxyAuthApi = pathname === '/api/tags' || pathname === '/api/chat'
+    if (isApiPath && !isExternalApi && !isPublicAuthApi && !isProxyAuthApi) {
       const requireLogin = Boolean(getAllSettings().requireLogin)
       if (requireLogin && !requestSession(req).valid) {
         return json({ error: 'Unauthorized', code: 'login_required' }, 401)
@@ -1352,6 +1371,21 @@ Bun.serve({
       })
     }
 
+    // Gemini SDKs list models before calling generateContent. Answer in the
+    // native shape instead of falling through to the dashboard SPA.
+    if (pathname === '/v1beta/models' && method === 'GET') {
+      const catalog = await resolveClientModelCatalog(req)
+      if (!catalog.ok) return catalog.response
+      return json({
+        models: catalog.models.map((m) => ({
+          name: `models/${String(m.id || '')}`,
+          displayName: String(m.id || ''),
+          description: '',
+          supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
+        })),
+      })
+    }
+
     const V1_PROXY_SUBPATHS: Record<string, string> = {
       '/v1/chat/completions': '/chat/completions',
       '/v1/messages': '/messages',
@@ -1372,10 +1406,20 @@ Bun.serve({
       '/v1/search': '/search',
       '/v1/scrape': '/scrape',
       '/v1/web/fetch': '/web/fetch',
+      '/api/chat': '/chat/completions',
     }
 
-    if (method === 'POST' && V1_PROXY_SUBPATHS[pathname]) {
-      const upstreamSubpath = V1_PROXY_SUBPATHS[pathname]
+    // Web-tool lanes (search/scrape/fetch) carry no model in their documented
+    // request bodies, and the native Gemini/Ollama surfaces are model lanes
+    // too. They all share the same key, plan and provider machinery below.
+    const WEB_TOOL_LANES = new Set(['/v1/search', '/v1/scrape', '/v1/web/fetch'])
+    const geminiPathMatch = pathname.match(/^\/v1beta\/models\/([^/:]+)(?::([A-Za-z]+))?$/)
+    const isOllamaChatLane = pathname === '/api/chat'
+    const isProxyLane =
+      method === 'POST' && Boolean(V1_PROXY_SUBPATHS[pathname] || geminiPathMatch || isOllamaChatLane)
+
+    if (isProxyLane) {
+      let upstreamSubpath = V1_PROXY_SUBPATHS[pathname] || '/chat/completions'
       const started = Date.now()
       const auth = req.headers.get('authorization') || ''
       const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
@@ -1395,10 +1439,31 @@ Bun.serve({
       } else {
         body = await readBody(req)
       }
-      const requestedModel = String(body.model || '').trim()
-      if (!requestedModel) {
+      const isWebToolLane = WEB_TOOL_LANES.has(pathname)
+      const nativeLane: 'none' | 'gemini' | 'ollama' = geminiPathMatch
+        ? 'gemini'
+        : isOllamaChatLane
+          ? 'ollama'
+          : 'none'
+      const providerHint = String(
+        req.headers.get('x-provider-id') ||
+          req.headers.get('x-provider') ||
+          url.searchParams.get('provider') ||
+          body.provider ||
+          '',
+      ).trim()
+      const requestedModel = nativeLane === 'gemini'
+        ? decodeURIComponent(geminiPathMatch?.[1] || '')
+        : String(body.model || '').trim()
+      if (!requestedModel && !isWebToolLane) {
         return json({ error: { message: 'model is required', type: 'invalid_request_error' } }, 400)
       }
+      const clientWantsStream =
+        body.stream === true || geminiPathMatch?.[2] === 'streamGenerateContent'
+      // Native clients speak Gemini/Ollama; the upstream pool is almost always
+      // OpenAI-compatible, so normalize the request once here.
+      if (nativeLane === 'gemini') body = geminiToOpenAIRequest(body)
+      if (nativeLane === 'ollama') body = ollamaToOpenAIRequest(body)
 
       const keyRow = rawKey
         ? findApiKeyRow(rawKey)
@@ -1478,11 +1543,16 @@ Bun.serve({
         : requestedModel.includes('/')
           ? requestedModel.slice(requestedModel.indexOf('/') + 1)
           : requestedModel
+      // Search/scrape/fetch calls often have no model; the provider then comes
+      // from an explicit header/query so they still reach the right upstream.
+      if (!requestedModel && providerHint) resolvedProviderId = providerHint
+      let matchedCombo: Record<string, unknown> | undefined
+      let comboModels: string[] = []
 
       if (!curationMatch && (!resolvedProviderId || resolvedProviderId.toLowerCase() === 'combo')) {
         const combos = await ensureSeeded('combos')
         const comboTargetName = resolvedProviderId.toLowerCase() === 'combo' ? resolvedModelId : requestedModel
-        const matchedCombo = combos.find(
+        matchedCombo = combos.find(
           (c) =>
             c.isActive !== false &&
             c.isActive !== 0 &&
@@ -1499,9 +1569,10 @@ Bun.serve({
                 }
               })()
             : matchedCombo?.models
-        const comboModels = Array.isArray(rawComboModels) ? (rawComboModels as string[]) : []
-        if (comboModels.length > 0 && comboModels[0].includes('/')) {
-          const first = comboModels[0]
+        comboModels = Array.isArray(rawComboModels) ? (rawComboModels as string[]) : []
+        const usableMembers = comboModels.filter((m) => typeof m === 'string' && m.includes('/'))
+        if (usableMembers.length > 0) {
+          const first = usableMembers[0]
           resolvedProviderId = first.split('/')[0]
           resolvedModelId = first.slice(first.indexOf('/') + 1)
         }
@@ -1524,7 +1595,7 @@ Bun.serve({
       }
       if (matchedPlan) {
         const policy = planModelPolicy(matchedPlan)
-        if (!policy.allowAll) {
+        if (requestedModel && !policy.allowAll) {
           const fullTarget = resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase() : requestedModel.toLowerCase()
           const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
           const isAllowed =
@@ -1685,7 +1756,7 @@ Bun.serve({
 
       const nodes = await ensureSeeded('provider-nodes')
       const conns = await ensureSeeded('connections')
-      const node = nodes.find(
+      let node = nodes.find(
         (n) =>
           String(n.id || '').toLowerCase() === resolvedProviderId.toLowerCase() ||
           String(n.prefix || '').toLowerCase() === resolvedProviderId.toLowerCase() ||
@@ -1697,18 +1768,108 @@ Bun.serve({
           (String(c.provider || '').toLowerCase() === resolvedProviderId.toLowerCase() ||
             String(c.name || '').toLowerCase().includes(resolvedProviderId.toLowerCase())),
       )
-      const conn = providerConns[0]
+      let conn: Record<string, unknown> | null = providerConns[0] ?? null
       // Multiple accounts for the same provider are tried in order; the next
       // one is used when the upstream answers with a rotatable status (429,
       // 5xx, ...) or the network fails.
-      const connCandidates: Array<Record<string, unknown> | null> =
+      let connCandidates: Array<Record<string, unknown> | null> =
         providerConns.length > 0 ? providerConns : [null]
+      if (matchedCombo && comboModels.length > 1) {
+        // Every member of a combo becomes a candidate, carrying its provider's
+        // node and model, so the existing rotation loop now fails over across
+        // providers instead of pinning the request to the first member.
+        const strategyCfg = getAllSettings().comboStrategies
+        const comboStrategy =
+          strategyCfg && typeof strategyCfg === 'object'
+            ? ((strategyCfg as Record<string, Record<string, unknown>>)[String(matchedCombo.name || '')] || {})
+            : {}
+        const fallbackStrategy = String(
+          comboStrategy.fallbackStrategy || getAllSettings().comboStrategy || 'first-model',
+        )
+        const budgetCalls = Number(comboStrategy.budgetCalls || 0)
+        const budgetWindowMs = Number(comboStrategy.budgetWindowMs || 60 * 60_000) || 60 * 60_000
+        let budgetExhausted = false
+        if (budgetCalls > 0) {
+          const comboId = String(matchedCombo.id || matchedCombo.name || '')
+          const now = Date.now()
+          const counter = comboBudgetCounters.get(comboId)
+          if (!counter || now - counter.windowStart >= budgetWindowMs) {
+            comboBudgetCounters.set(comboId, { windowStart: now, count: 1 })
+          } else if (counter.count >= budgetCalls) {
+            budgetExhausted = true
+          } else {
+            counter.count++
+          }
+        }
+        const memberGroups: Array<Array<Record<string, unknown>>> = []
+        const comboPolicy = matchedPlan ? planModelPolicy(matchedPlan) : { allowAll: true, allowed: new Set<string>() }
+        for (const full of comboModels) {
+          if (typeof full !== 'string' || !full.includes('/')) continue
+          const pid = full.split('/')[0]
+          const mid = full.slice(full.indexOf('/') + 1)
+          // A combo must never fail over onto a model the plan excludes.
+          if (!comboPolicy.allowAll) {
+            const memberFull = `${pid}/${mid}`.toLowerCase()
+            if (
+              !comboPolicy.allowed.has(memberFull) &&
+              !comboPolicy.allowed.has(mid.toLowerCase()) &&
+              !comboPolicy.allowed.has(requestedModel.toLowerCase())
+            ) {
+              continue
+            }
+          }
+          const pNode = nodes.find(
+            (n) =>
+              String(n.id || '').toLowerCase() === pid.toLowerCase() ||
+              String(n.prefix || '').toLowerCase() === pid.toLowerCase() ||
+              String(n.name || '').toLowerCase() === pid.toLowerCase(),
+          )
+          const memberConns = conns.filter(
+            (c) =>
+              c.isActive !== false &&
+              (String(c.provider || '').toLowerCase() === pid.toLowerCase() ||
+                String(c.name || '').toLowerCase().includes(pid.toLowerCase())),
+          )
+          if (memberConns.length === 0) continue
+          memberGroups.push(
+            memberConns.map((c) => ({
+              ...c,
+              __comboModel: mid,
+              __comboProvider: pid,
+              ...(pNode ? { __node: pNode } : {}),
+            })),
+          )
+        }
+        if (memberGroups.length > 0) {
+          let groups = memberGroups
+          // Budget ceiling withholds the combo and serves the turn on its
+          // first member, matching the dashboard copy.
+          if (budgetExhausted) groups = [memberGroups[0]]
+          else if (fallbackStrategy === 'round-robin') {
+            const comboId = String(matchedCombo.id || matchedCombo.name || '')
+            const rr = comboBudgetCounters.get(`rr:${comboId}`)
+            const offset = rr ? rr.count % groups.length : 0
+            comboBudgetCounters.set(`rr:${comboId}`, {
+              windowStart: Date.now(),
+              count: (rr?.count || 0) + 1,
+            })
+            groups = groups.slice(offset).concat(groups.slice(0, offset))
+          }
+          connCandidates = groups.flat()
+        }
+      }
+      // A rotated combo member may belong to another provider; its node and
+      // connection become the primary ones for URL/auth/format decisions.
+      conn = connCandidates[0] ?? null
+      if (conn?.__node && typeof conn.__node === 'object') {
+        node = conn.__node as Record<string, unknown>
+      }
 
       const isPlaygroundDebug = isDebugRequest
       const baseUrl = String(
-        node?.baseUrl || providerConns.find((c) => String(c.baseUrl || '').trim())?.baseUrl || '',
+        conn?.baseUrl || node?.baseUrl || providerConns.find((c) => String(c.baseUrl || '').trim())?.baseUrl || '',
       ).trim()
-      const upstreamKey = String(conn?.apiKey || node?.apiKey || '').trim()
+      const upstreamKey = String(conn?.apiKey || conn?.cookie || node?.apiKey || '').trim()
       const publicHeaders: Record<string, string> = {
         'X-User-Id': String(userRow?.id || 'guest'),
         'X-User-Name': String(userRow?.name || 'Guest'),
@@ -1752,8 +1913,50 @@ Bun.serve({
           : /anthropic|claude/i.test(cleanBase)
             ? 'anthropic'
             : 'openai'
-      const translateToOpenAI = pathname === '/v1/messages' && upstreamFormat === 'openai' && !isMultipart
-      const effectiveSubpath = translateToOpenAI ? '/chat/completions' : upstreamSubpath
+      // Translate the client's protocol into whatever the upstream speaks and
+      // translate the answer back. Without this an Anthropic-only provider is
+      // unusable from OpenAI clients and vice versa.
+      type ResponseTransform =
+        | 'none'
+        | 'openai-to-anthropic'
+        | 'anthropic-to-openai'
+        | 'chat-to-responses'
+        | 'anthropic-to-responses'
+        | 'chat-to-gemini'
+        | 'chat-to-ollama'
+      let responseTransform: ResponseTransform =
+        nativeLane === 'gemini' ? 'chat-to-gemini' : nativeLane === 'ollama' ? 'chat-to-ollama' : 'none'
+      let translateToOpenAI = false
+      let translateToAnthropic = false
+      let translateResponsesToChat = false
+      let translateResponsesToAnthropic = false
+      if (!isMultipart) {
+        if (pathname === '/v1/messages' && upstreamFormat === 'openai') {
+          translateToOpenAI = true
+          upstreamSubpath = '/chat/completions'
+          responseTransform = 'openai-to-anthropic'
+        } else if (pathname === '/v1/chat/completions' && upstreamFormat === 'anthropic') {
+          translateToAnthropic = true
+          upstreamSubpath = '/messages'
+          responseTransform = 'anthropic-to-openai'
+        } else if (pathname === '/v1/responses') {
+          const nativeResponses =
+            /(^|\.)openai\.com/i.test(cleanBase) ||
+            Boolean(node?.supportsResponses || conn?.supportsResponses)
+          if (!nativeResponses) {
+            if (upstreamFormat === 'anthropic') {
+              translateResponsesToAnthropic = true
+              upstreamSubpath = '/messages'
+              responseTransform = 'anthropic-to-responses'
+            } else {
+              translateResponsesToChat = true
+              upstreamSubpath = '/chat/completions'
+              responseTransform = 'chat-to-responses'
+            }
+          }
+        }
+      }
+      const effectiveSubpath = upstreamSubpath
       // Each connection may live on a different host; rebuild the URL per
       // attempt instead of pinning the first connection's baseUrl.
       const buildEndpoint = (candidate: Record<string, unknown> | null): string => {
@@ -1767,14 +1970,19 @@ Bun.serve({
       const endpoint = buildEndpoint(conn ?? null)
       verifyHeaders['X-Upstream-Url'] = endpoint
       if (translateToOpenAI) verifyHeaders['X-Format-Translation'] = 'anthropic->openai'
+      if (translateToAnthropic) verifyHeaders['X-Format-Translation'] = 'openai->anthropic'
+      if (translateResponsesToChat) verifyHeaders['X-Format-Translation'] = 'responses->chat'
+      if (translateResponsesToAnthropic) verifyHeaders['X-Format-Translation'] = 'responses->anthropic'
       const isKeyless = !upstreamKey
       const headers = resolveUpstreamAuthHeaders(node, conn, upstreamKey)
       if (!isMultipart) headers['Content-Type'] = 'application/json'
       const { project: _ignoredProject, plan: _ignoredPlan, ...cleanBody } = body
-      const rawUpstreamPayload: Record<string, unknown> = {
-        ...cleanBody,
-        model: resolvedModelId,
-      }
+      // Web-tool payloads (search/scrape/fetch) have no model field at all; do
+      // not invent one or the upstream rejects the request.
+      const includeModel = Boolean(resolvedModelId || requestedModel)
+      const rawUpstreamPayload: Record<string, unknown> = includeModel
+        ? { ...cleanBody, model: resolvedModelId || requestedModel }
+        : cleanBody
       const allSettings = getAllSettings()
 
       // Resolve active project ID for project-level system message injection
@@ -1836,9 +2044,19 @@ Bun.serve({
         }
       }
 
-      const payloadForUpstream = translateToOpenAI
-        ? anthropicToOpenAIRequest(rawUpstreamPayload)
-        : rawUpstreamPayload
+      let payloadForUpstream: Record<string, unknown> = rawUpstreamPayload
+      if (translateToOpenAI) payloadForUpstream = anthropicToOpenAIRequest(rawUpstreamPayload)
+      else if (translateToAnthropic) payloadForUpstream = openAIToAnthropicRequest(rawUpstreamPayload)
+      else if (translateResponsesToChat) payloadForUpstream = responsesToChatRequest(rawUpstreamPayload)
+      else if (translateResponsesToAnthropic) {
+        payloadForUpstream = openAIToAnthropicRequest(responsesToChatRequest(rawUpstreamPayload))
+      }
+      // Only the OpenAI→Anthropic stream has a translator today; other mixed
+      // stream formats are served as one JSON answer rather than broken SSE.
+      const canStreamTransform = responseTransform === 'none' || responseTransform === 'openai-to-anthropic'
+      if (body.stream === true && !canStreamTransform) {
+        payloadForUpstream = { ...payloadForUpstream, stream: false }
+      }
       const tsApplied =
         isChatLane && !isMultipart
           ? applyTokenSaverToChatRequest(payloadForUpstream, allSettings)
@@ -1858,6 +2076,17 @@ Bun.serve({
       } else {
         upstreamBody = JSON.stringify(upstreamPayload)
       }
+      // Combo rotation may select a different provider's connection, so the
+      // body's model is rebuilt per attempt instead of reusing the first one.
+      const bodyForAttempt =
+        connCandidates.length > 1 && !isMultipart
+          ? (candidate: Record<string, unknown> | null) => {
+              const comboModel = String(candidate?.__comboModel || '').trim()
+              return comboModel
+                ? JSON.stringify({ ...(upstreamPayload as Record<string, unknown>), model: comboModel })
+                : upstreamBody
+            }
+          : upstreamBody
       const proxyInfo = resolveProviderProxyUrls(resolvedProviderId, isKeyless)
       const maskedUpstreamToken = isKeyless
         ? null
@@ -1894,7 +2123,7 @@ Bun.serve({
           buildEndpoint,
           {
             method: 'POST',
-            body: upstreamBody,
+            body: bodyForAttempt,
             signal: AbortSignal.timeout(timeoutMs),
             // Auth/custom headers are rebuilt for each connection inside the
             // retry loop, so one account's header cannot leak into another.
@@ -2093,9 +2322,23 @@ Bun.serve({
           responseHeaders: verifyHeaders,
           responseBody: resPayload,
         })
-        let clientPayload: unknown = translateToOpenAI
-          ? openAIToAnthropicResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
-          : resPayload
+        let clientPayload: unknown = resPayload
+        if (translateToOpenAI) {
+          clientPayload = openAIToAnthropicResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+        } else if (translateToAnthropic) {
+          clientPayload = anthropicToOpenAIResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+        } else if (translateResponsesToChat) {
+          clientPayload = chatToResponsesResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+        } else if (translateResponsesToAnthropic) {
+          clientPayload = chatToResponsesResponse(
+            anthropicToOpenAIResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel),
+            resolvedModelId || requestedModel,
+          )
+        } else if (nativeLane === 'gemini') {
+          clientPayload = openAIToGeminiResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+        } else if (nativeLane === 'ollama') {
+          clientPayload = openAIToOllamaResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+        }
         if (!upstreamRes.ok) {
           const customErrMsg = await resolveCustomStatusError(upstreamRes.status)
           if (customErrMsg) {
@@ -2107,6 +2350,29 @@ Bun.serve({
               },
             }
           }
+        }
+        if (clientWantsStream && !canStreamTransform) {
+          const envelope =
+            responseTransform === 'chat-to-responses' || responseTransform === 'anthropic-to-responses'
+              ? 'responses'
+              : responseTransform === 'chat-to-gemini'
+                ? 'gemini'
+                : responseTransform === 'chat-to-ollama'
+                  ? 'ollama'
+                  : 'openai'
+          const streamText = wrapJsonAsStream(
+            envelope,
+            clientPayload as Record<string, unknown>,
+            resolvedModelId || requestedModel,
+          )
+          return new Response(streamText, {
+            status: upstreamRes.status,
+            headers: {
+              'Content-Type': envelope === 'ollama' ? 'application/x-ndjson' : 'text/event-stream',
+              'Cache-Control': 'no-cache',
+              ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
+            },
+          })
         }
         return json(clientPayload, upstreamRes.status, isPlaygroundDebug ? verifyHeaders : publicHeaders)
       } catch (err) {
@@ -3465,7 +3731,10 @@ Bun.serve({
         const baseUrl = String(conn.baseUrl || node?.baseUrl || '').trim()
         const apiKey = String(conn.apiKey || node?.apiKey || '').trim()
         if (baseUrl) {
-          const probe = await probeUpstreamModelsLive(baseUrl, apiKey)
+          const probe = await probeUpstreamModelsLive(baseUrl, apiKey, undefined, prov, {
+            node: node ?? null,
+            conn,
+          })
           return json({
             connectionId: connId,
             provider: prov,
@@ -4590,6 +4859,333 @@ Bun.serve({
       })
     }
 
+    // ── OAuth / credential import ─────────────────────────────────────────
+    // The dashboard ships many OAuth buttons. Token import works for every
+    // provider; the generic PKCE/auth-code/device flows additionally work
+    // when the provider's OAuth endpoints are configured (settings
+    // `oauthProviders.<id>` or a provider node's `oauth` object).
+    if (pathname.startsWith('/api/oauth/')) {
+      const oauthBody = method === 'POST' ? await readBody(req) : {}
+      const oauthRest = pathname.slice('/api/oauth/'.length)
+      const oauthParts = oauthRest.split('/')
+      const oauthProvider = decodeURIComponent(oauthParts[0] || '')
+      const oauthAction = oauthParts.slice(1).join('/')
+      const cfg = await loadOAuthConfig(oauthProvider)
+      const redirectUri = String(
+        oauthBody.redirectUri || url.searchParams.get('redirect_uri') || cfg.redirectUri || '',
+      ).trim()
+
+      if (oauthRest === 'pkce/authorize' && method === 'GET') {
+        const provider = url.searchParams.get('provider') || ''
+        const pCfg = await loadOAuthConfig(provider)
+        const authorizeUrl = String(pCfg.authorizeUrl || '').trim()
+        if (!authorizeUrl || !pCfg.clientId) {
+          return json(
+            {
+              error:
+                `OAuth is not configured for "${provider}". Set settings.oauthProviders["${provider}"] ` +
+                'with authorizeUrl, tokenUrl and clientId, or import an access token instead.',
+            },
+            400,
+          )
+        }
+        const pRedirect = String(
+          url.searchParams.get('redirect_uri') || pCfg.redirectUri || 'http://localhost:20131/callback',
+        )
+        const codeVerifier = base64Url(randomBytes(48))
+        const codeChallenge = base64Url(createHash('sha256').update(codeVerifier).digest())
+        const state = base64Url(randomBytes(18))
+        const authUrl = buildOAuthAuthorizeUrl(pCfg, {
+          state,
+          codeChallenge,
+          redirectUri: pRedirect,
+          clientId: url.searchParams.get('clientId') || undefined,
+          baseUrl: url.searchParams.get('baseUrl') || undefined,
+        })
+        return json({ url: authUrl, authUrl, state, codeVerifier, codeChallenge, redirectUri: pRedirect })
+      }
+      if (oauthRest === 'pkce/exchange' && method === 'POST') {
+        const provider = String(oauthBody.provider || '')
+        const pCfg = await loadOAuthConfig(provider)
+        return oauthExchange({
+          provider,
+          cfg: pCfg,
+          body: oauthBody,
+          redirectUri: String(oauthBody.redirectUri || pCfg.redirectUri || ''),
+          usePkce: true,
+        })
+      }
+      if (oauthRest === 'authcode/authorize' && method === 'GET') {
+        const provider = url.searchParams.get('provider') || ''
+        const pCfg = await loadOAuthConfig(provider)
+        if (!pCfg.authorizeUrl || !pCfg.clientId) {
+          return json({ error: `OAuth is not configured for "${provider}"` }, 400)
+        }
+        const pRedirect = String(url.searchParams.get('redirect_uri') || pCfg.redirectUri || '')
+        const state = base64Url(randomBytes(18))
+        const authUrl = buildOAuthAuthorizeUrl(pCfg, { state, redirectUri: pRedirect })
+        return json({ url: authUrl, authUrl, state, redirectUri: pRedirect })
+      }
+      if (oauthRest === 'authcode/exchange' && method === 'POST') {
+        const provider = String(oauthBody.provider || '')
+        const pCfg = await loadOAuthConfig(provider)
+        return oauthExchange({
+          provider,
+          cfg: pCfg,
+          body: oauthBody,
+          redirectUri: String(oauthBody.redirectUri || pCfg.redirectUri || ''),
+          usePkce: false,
+        })
+      }
+      if (oauthRest === 'device/start' && method === 'POST') {
+        const provider = String(oauthBody.provider || '')
+        const pCfg = await loadOAuthConfig(provider)
+        const deviceUrl = String(pCfg.deviceAuthorizeUrl || '').trim()
+        if (!deviceUrl || !pCfg.clientId) {
+          return json(
+            {
+              error:
+                `Device login is not configured for "${provider}". ` +
+                'Set oauthProviders["' + provider + '"].deviceAuthorizeUrl and clientId.',
+            },
+            400,
+          )
+        }
+        const form = new URLSearchParams({ client_id: String(pCfg.clientId) })
+        if (pCfg.scopes) form.set('scope', String(pCfg.scopes))
+        for (const [k, v] of Object.entries((pCfg.deviceParams as Record<string, unknown>) || {})) {
+          form.set(k, String(v))
+        }
+        const res = await fetch(deviceUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: form,
+        })
+        const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
+        if (!res.ok) {
+          return json({ error: String(payload.error_description || payload.error || `Device authorize failed (${res.status})`) }, 400)
+        }
+        const verificationUri = String(
+          payload.verification_uri || payload.verification_url || payload.verification_uri_complete || '',
+        )
+        return json({
+          device_code: String(payload.device_code || ''),
+          user_code: String(payload.user_code || ''),
+          verification_uri: verificationUri,
+          verification_uri_complete: String(payload.verification_uri_complete || verificationUri),
+          expires_in: Number(payload.expires_in || 900),
+          interval: Number(payload.interval || 5),
+          session: {
+            provider,
+            tokenUrl: String(pCfg.tokenUrl || ''),
+            clientId: String(pCfg.clientId || ''),
+            region: String(oauthBody.region || pCfg.region || ''),
+            authMethod: String(oauthBody.authMethod || ''),
+          },
+        })
+      }
+      if (oauthRest === 'device/poll' && method === 'POST') {
+        const provider = String(oauthBody.provider || '')
+        const pCfg = await loadOAuthConfig(provider)
+        const session = (oauthBody.session && typeof oauthBody.session === 'object'
+          ? oauthBody.session
+          : {}) as Record<string, unknown>
+        const tokenUrl = String(pCfg.tokenUrl || session.tokenUrl || '')
+        if (!tokenUrl) return json({ status: 'error', error: `Token endpoint is not configured for "${provider}"` }, 400)
+        const form = new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          device_code: String(oauthBody.device_code || ''),
+          client_id: String(pCfg.clientId || session.clientId || ''),
+        })
+        if (pCfg.clientSecret) form.set('client_secret', String(pCfg.clientSecret))
+        const res = await fetch(tokenUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: form,
+        })
+        const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
+        const errorCode = String(payload.error || '')
+        if (errorCode === 'authorization_pending') return json({ status: 'pending', interval: 5 })
+        if (errorCode === 'slow_down') return json({ status: 'pending', interval: Number(payload.interval || 10) })
+        if (errorCode) {
+          return json({ status: 'error', error: String(payload.error_description || errorCode) })
+        }
+        const accessToken = String(payload.access_token || '')
+        if (!accessToken) return json({ status: 'error', error: 'Token endpoint returned no access token' })
+        const connectionId = saveProviderConnection(provider, {
+          name: String(oauthBody.name || `${provider} OAuth`),
+          apiKey: accessToken,
+          refreshToken: String(payload.refresh_token || ''),
+          authType: 'oauth',
+          providerSpecificData: {
+            region: String(session.region || ''),
+            authMethod: String(session.authMethod || ''),
+            tokenType: String(payload.token_type || 'Bearer'),
+            expiresAt: payload.expires_in ? Date.now() + Number(payload.expires_in) * 1000 : undefined,
+          },
+        })
+        return json({ status: 'done', connectionId })
+      }
+      if (oauthAction === 'import' && method === 'POST') {
+        const accessToken = String(oauthBody.accessToken || oauthBody.access_token || '').trim()
+        const refreshToken = String(oauthBody.refreshToken || oauthBody.refresh_token || '').trim()
+        if (!oauthProvider || (!accessToken && !refreshToken)) {
+          return json({ error: 'provider and accessToken or refreshToken are required' }, 400)
+        }
+        const connectionId = saveProviderConnection(oauthProvider, {
+          name: String(oauthBody.name || `${oauthProvider} OAuth`),
+          apiKey: accessToken,
+          refreshToken,
+          authType: 'oauth',
+          providerSpecificData: {
+            ...(oauthBody.providerSpecificData as Record<string, unknown> | undefined),
+            ...(oauthBody.machineId ? { machineId: String(oauthBody.machineId) } : {}),
+            tokenType: 'Bearer',
+          },
+        })
+        return json({ id: connectionId, connection: connectionId })
+      }
+      if (oauthAction === 'authorize' && method === 'GET') {
+        if (!cfg.authorizeUrl || !cfg.clientId) {
+          return json({ error: `OAuth is not configured for "${oauthProvider}"` }, 400)
+        }
+        const state = base64Url(randomBytes(18))
+        const codeVerifier = base64Url(randomBytes(48))
+        const codeChallenge = base64Url(createHash('sha256').update(codeVerifier).digest())
+        const authUrl = buildOAuthAuthorizeUrl(cfg, {
+          state,
+          codeChallenge,
+          redirectUri,
+        })
+        return json({ url: authUrl, authUrl, state, codeVerifier, redirectUri })
+      }
+      if (oauthAction === 'exchange' && method === 'POST') {
+        return oauthExchange({
+          provider: oauthProvider,
+          cfg,
+          body: oauthBody,
+          redirectUri,
+          usePkce: Boolean(oauthBody.codeVerifier),
+        })
+      }
+      if (oauthAction === 'browser-login' && method === 'POST') {
+        const meta = providerWebMeta(cfg, oauthProvider)
+        if (!meta.loginUrl) return json({ error: `No login URL configured for "${oauthProvider}"` }, 400)
+        const cookie = await captureBrowserCookies(meta, 180_000)
+        if (!cookie) {
+          return json(
+            { error: 'Browser login timed out. Sign in in the opened browser, or paste the cookie manually.' },
+            408,
+          )
+        }
+        return json({ cookie, userToken: '' })
+      }
+      if (oauthAction === 'import-chrome' && method === 'POST') {
+        const meta = providerWebMeta(cfg, oauthProvider)
+        const cookie = await readChromeCookies(meta, String(oauthBody.profile || ''))
+        if (!cookie) {
+          return json({ error: 'No Chrome cookies found for this provider. Sign in to the site in Chrome first.' }, 404)
+        }
+        return json({ cookie, userToken: '', warning: 'Close Chrome before importing if the database is locked.' })
+      }
+      if (oauthAction === 'cookie' && method === 'POST') {
+        const cookie = String(oauthBody.cookie || '').trim()
+        if (!cookie) return json({ error: 'cookie is required' }, 400)
+        saveProviderConnection(oauthProvider, {
+          name: String(oauthBody.name || `${oauthProvider} Web`),
+          apiKey: cookie,
+          cookie,
+          authType: 'cookie',
+          providerSpecificData: { cookie },
+        })
+        return json({ success: true })
+      }
+      if (oauthAction === 'pat' && method === 'POST') {
+        const token = String(oauthBody.token || '').trim()
+        if (!token) return json({ error: 'token is required' }, 400)
+        saveProviderConnection(oauthProvider, {
+          name: String(oauthBody.name || `${oauthProvider} PAT`),
+          apiKey: token,
+          authType: 'apikey',
+          baseUrl: String(oauthBody.baseUrl || ''),
+        })
+        return json({ success: true })
+      }
+      if (oauthAction === 'api-key' && method === 'POST') {
+        const apiKey = String(oauthBody.apiKey || '').trim()
+        if (!apiKey) return json({ error: 'apiKey is required' }, 400)
+        const connectionId = saveProviderConnection(oauthProvider, {
+          name: String(oauthBody.name || `${oauthProvider} API Key`),
+          apiKey,
+          authType: 'apikey',
+          providerSpecificData: { region: String(oauthBody.region || '') },
+        })
+        return json({ success: true, id: connectionId })
+      }
+      if (oauthProvider === 'kiro' && oauthAction === 'import-cli-proxy' && method === 'POST') {
+        let parsed: Record<string, unknown> = {}
+        try {
+          parsed = JSON.parse(String(oauthBody.json || '{}')) as Record<string, unknown>
+        } catch {
+          return json({ error: 'json is not valid JSON' }, 400)
+        }
+        const refreshToken = String(parsed.refreshToken || parsed.refresh_token || '').trim()
+        if (!refreshToken) return json({ error: 'No refresh token in the payload' }, 400)
+        const connectionId = saveProviderConnection('kiro', {
+          name: 'Kiro CLI Proxy',
+          refreshToken,
+          authType: 'oauth',
+          providerSpecificData: parsed,
+        })
+        return json({ success: true, id: connectionId })
+      }
+      if (oauthProvider === 'kiro' && oauthAction === 'auto-import' && method === 'GET') {
+        return json({ found: false, error: 'No local Kiro login detected. Import a refresh token instead.' })
+      }
+      if (oauthProvider === 'cursor' && oauthAction === 'auto-import' && method === 'GET') {
+        return json({ success: false, error: 'No local Cursor login detected. Import a token instead.' })
+      }
+      if (oauthAction === 'lease-status' && method === 'GET') {
+        return json({ found: false, message: 'MiniMax lease auth needs the desktop app; import a token instead.' })
+      }
+      if (oauthAction === 'lease-connect' && method === 'POST') {
+        return json({ success: false, error: 'MiniMax lease auth needs the desktop app; import a token instead.' }, 400)
+      }
+      if (oauthAction === 'consent' && method === 'GET') {
+        return json({ provider: oauthProvider, version: '1', text: 'Import a token or configure OAuth endpoints to connect this provider.' })
+      }
+      if (oauthAction === 'session/reset' && method === 'POST') {
+        return json({ released: true })
+      }
+      if (oauthProvider === 'codex' && oauthAction === 'start-proxy' && method === 'GET') {
+        const started = await startCodexLoopback({
+          state: url.searchParams.get('state') || '',
+          codeVerifier: url.searchParams.get('code_verifier') || '',
+          redirectUri: url.searchParams.get('redirect_uri') || '',
+          name: url.searchParams.get('name') || 'Codex',
+        })
+        return json(started)
+      }
+      if (oauthProvider === 'codex' && oauthAction === 'poll-status' && method === 'GET') {
+        return json(codexLoopbackStatus(url.searchParams.get('state') || ''))
+      }
+      if (oauthProvider === 'codex' && oauthAction === 'stop-proxy' && method === 'POST') {
+        stopCodexLoopback()
+        return json({ success: true })
+      }
+      // Provider-specific flows that need private endpoints the gateway does
+      // not ship. Say so instead of pretending the button worked.
+      return json(
+        {
+          error:
+            `The "${oauthProvider}/${oauthAction}" flow needs provider-specific endpoints. ` +
+            'Use token import, or configure oauthProviders for this provider.',
+          code: 'oauth_flow_not_configured',
+        },
+        501,
+      )
+    }
+
     // Live Provider & Model Tests (using SQLite provider-nodes & connections)
     if (pathname.startsWith('/api/providers/') && pathname.endsWith('/test') && method === 'POST') {
       const id = decodeURIComponent(pathname.slice('/api/providers/'.length, -'/test'.length))
@@ -4607,6 +5203,7 @@ Bun.serve({
         apiKey,
         (node?.customHeaders as Record<string, string>) || undefined,
         String(conn?.provider || node?.id || id),
+        { node: node ?? null, conn: conn ?? null },
       )
       return json({
         valid: !probe.error,
@@ -4722,6 +5319,7 @@ Bun.serve({
           apiKey,
           (node?.customHeaders as Record<string, string>) || undefined,
           String(conn?.provider || node?.id || id),
+          { node: node ?? null, conn: conn ?? null },
         )
         return json({ provider: id, models: probe.modelDetails })
       }
@@ -4741,6 +5339,58 @@ Bun.serve({
         })),
       })
     }
+    const webCredentialMatch = pathname.match(/^\/api\/providers\/([^/]+)\/(browser-login|import-chrome)$/)
+    if (webCredentialMatch && method === 'POST') {
+      const provider = decodeURIComponent(webCredentialMatch[1])
+      const action = webCredentialMatch[2]
+      const cfg = await loadOAuthConfig(provider)
+      const meta = providerWebMeta(cfg, provider)
+      const body = await readBody(req)
+      if (action === 'browser-login') {
+        const cookie = await captureBrowserCookies(meta, 180_000)
+        if (!cookie) {
+          return json(
+            { error: 'Browser login timed out. Sign in in the opened browser, or paste the cookie manually.' },
+            408,
+          )
+        }
+        return json({ cookie, userToken: '' })
+      }
+      const cookie = await readChromeCookies(meta, String(body.profile || ''))
+      if (!cookie) {
+        return json({ error: 'No Chrome cookies found for this provider. Sign in to the site in Chrome first.' }, 404)
+      }
+      return json({ cookie, userToken: '', warning: 'Close Chrome before importing if the database is locked.' })
+    }
+    const renewDeepseekMatch = pathname.match(/^\/api\/connections\/([^/]+)\/renew-deepseek$/)
+    if (renewDeepseekMatch && method === 'POST') {
+      const connId = decodeURIComponent(renewDeepseekMatch[1])
+      const row = db
+        .query("SELECT id, data FROM resources WHERE collection = 'connections' AND id = ?")
+        .get(connId) as { id: string; data: string } | null
+      if (!row) return json({ error: 'connection not found' }, 404)
+      const meta = providerWebMeta(await loadOAuthConfig('deepseek-web'), 'deepseek-web')
+      const cookie = await captureBrowserCookies(meta, 180_000)
+      if (!cookie) return json({ renewed: false, error: 'Sign-in timed out' }, 408)
+      let parsed: Record<string, unknown> = {}
+      try {
+        parsed = JSON.parse(row.data) as Record<string, unknown>
+      } catch {
+        parsed = {}
+      }
+      const updated = {
+        ...parsed,
+        cookie,
+        apiKey: cookie,
+        authType: 'cookie',
+        providerSpecificData: { ...(parsed.providerSpecificData as Record<string, unknown> | undefined), cookie },
+        updatedAt: new Date().toISOString(),
+      }
+      db.prepare(
+        "UPDATE resources SET data = ?, updatedAt = ? WHERE collection = 'connections' AND id = ?",
+      ).run(JSON.stringify(updated), updated.updatedAt, connId)
+      return json({ renewed: true })
+    }
     if (pathname === '/api/models/caps' && method === 'GET') {
       const curation = await ensureSeeded('curation-models')
       return json({ ok: true, caps: curation })
@@ -4757,6 +5407,7 @@ Bun.serve({
           String(n.apiKey || ''),
           (n.customHeaders as Record<string, string>) || undefined,
           String(n.id || ''),
+          { node: n, conn: null },
         )
         if (probe.error) failed++
         else synced++
@@ -4764,8 +5415,64 @@ Bun.serve({
       return json({ success: true, provider: url.searchParams.get('provider') || 'all', synced, failed, revived: 0 })
     }
     if (pathname === '/api/tags') {
+      const auth = req.headers.get('authorization') || ''
+      const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
+      const keyRow = rawKey ? findApiKeyRow(rawKey) : null
+      if (rawKey && !keyRow) {
+        return json({ error: 'Invalid API key' }, 401, { 'X-Status': 'invalid_api_key' })
+      }
+      if (keyRow && keyRow.isActive === 0) {
+        return json({ error: 'API key is disabled' }, 401, { 'X-Status': 'key_disabled' })
+      }
+      const sessionOk = requestSession(req).valid
+      if (!rawKey && !sessionOk && Boolean(getAllSettings().requireLogin)) {
+        return json({ error: 'API key required' }, 401, { 'X-Status': 'api_key_required' })
+      }
+      const tagUser = keyRow?.userId
+        ? (db.query('SELECT * FROM users WHERE id = ?').get(String(keyRow.userId)) as Record<string, unknown> | null)
+        : null
+      if (isExpiredTimestamp(keyRow?.expiresAt)) {
+        return json({ error: 'API key expired' }, 401, { 'X-Status': 'key_expired' })
+      }
+      if (isExpiredTimestamp(tagUser?.planExpiresAt)) {
+        return json({ error: 'Plan expired' }, 403, { 'X-Status': 'plan_expired' })
+      }
+      const [curation, nodes, combos] = await Promise.all([
+        ensureSeeded('curation-models'),
+        ensureSeeded('provider-nodes'),
+        ensureSeeded('combos'),
+      ])
+      const names = new Set<string>()
+      for (const m of curation) {
+        const original = String(m.originalModelId || '').trim()
+        const provider = String(m.providerId || '').trim()
+        if (original) names.add(original)
+        if (m.customAlias) names.add(String(m.customAlias))
+        if (provider && original) names.add(`${provider}/${original}`)
+      }
+      for (const n of nodes) {
+        for (const id of Array.isArray(n.modelIds) ? n.modelIds : []) {
+          if (String(id || '').trim()) names.add(String(id))
+        }
+      }
+      for (const c of combos) {
+        if (c.name && c.isActive !== false && c.isActive !== 0) names.add(String(c.name))
+      }
       const all = getAllSettings()
-      return json({ tags: (all.tags as unknown[]) || [] })
+      return json({
+        models: Array.from(names)
+          .sort()
+          .map((name) => ({
+            name,
+            model: name,
+            modified_at: new Date(0).toISOString(),
+            size: 0,
+            digest: '',
+            details: { format: 'gateway', family: 'gateway', parameter_size: '', quantization_level: '' },
+          })),
+        // Kept for the old dashboard callers that read settings tags.
+        tags: (all.tags as unknown[]) || [],
+      })
     }
     if (pathname === '/api/combos/reconcile' && method === 'POST') {
       const combos = await ensureSeeded('combos')
@@ -6023,10 +6730,24 @@ function resolveUpstreamAuthHeaders(
   conn: Record<string, unknown> | null,
   upstreamKey: string,
 ): Record<string, string> {
+  const nodePsd = (node?.providerSpecificData && typeof node.providerSpecificData === 'object'
+    ? node.providerSpecificData
+    : {}) as Record<string, unknown>
+  const connPsd = (conn?.providerSpecificData && typeof conn.providerSpecificData === 'object'
+    ? conn.providerSpecificData
+    : {}) as Record<string, unknown>
+  const psd = { ...nodePsd, ...connPsd }
+  const psdHeaders =
+    psd.headers && typeof psd.headers === 'object' ? (psd.headers as Record<string, string>) : {}
   const headers: Record<string, string> = {
     ...((node?.customHeaders as Record<string, string>) || {}),
     ...((conn?.customHeaders as Record<string, string>) || {}),
+    ...psdHeaders,
   }
+  const authType = String(conn?.authType || node?.authType || psd.authType || '').trim().toLowerCase()
+  const isCookieAuth = authType === 'cookie' || authType === 'web-cookie'
+  const cookieValue = String(conn?.cookie || psd.cookie || (isCookieAuth ? upstreamKey : '')).trim()
+  if (cookieValue) headers.Cookie = cookieValue
   if (!upstreamKey) return headers
   // A custom Authorization/x-api-key header wins: some media providers reject
   // the default Bearer auth. Nodes can also declare the exact header/scheme.
@@ -6035,8 +6756,11 @@ function resolveUpstreamAuthHeaders(
     return lower === 'authorization' || lower === 'x-api-key'
   })
   if (hasCustomAuth) return headers
-  const headerName = String(conn?.apiKeyHeader || node?.apiKeyHeader || '').trim()
-  const scheme = String(conn?.authScheme || node?.authScheme || 'bearer').trim().toLowerCase()
+  // Cookie-only providers authenticate with the Cookie header alone; adding a
+  // Bearer token that is really the cookie value would corrupt the request.
+  if (isCookieAuth && (!cookieValue || cookieValue === upstreamKey)) return headers
+  const headerName = String(conn?.apiKeyHeader || node?.apiKeyHeader || psd.apiKeyHeader || '').trim()
+  const scheme = String(conn?.authScheme || node?.authScheme || psd.authScheme || 'bearer').trim().toLowerCase()
   if (headerName) {
     headers[headerName] = scheme === 'raw' || scheme === 'none' ? upstreamKey : `${scheme} ${upstreamKey}`
   } else {
@@ -6045,10 +6769,112 @@ function resolveUpstreamAuthHeaders(
   return headers
 }
 
+function awsCredentials(
+  node: Record<string, unknown> | null,
+  conn: Record<string, unknown> | null,
+): { accessKeyId: string; secretAccessKey: string; sessionToken: string; region: string; service: string } | null {
+  const nodePsd = (node?.providerSpecificData && typeof node.providerSpecificData === 'object'
+    ? node.providerSpecificData
+    : {}) as Record<string, unknown>
+  const connPsd = (conn?.providerSpecificData && typeof conn.providerSpecificData === 'object'
+    ? conn.providerSpecificData
+    : {}) as Record<string, unknown>
+  const psd = { ...nodePsd, ...connPsd }
+  const accessKeyId = String(psd.accessKeyId || psd.awsAccessKeyId || psd.accessKey || '').trim()
+  const secretAccessKey = String(psd.secretAccessKey || psd.awsSecretAccessKey || psd.secretKey || '').trim()
+  if (!accessKeyId || !secretAccessKey) return null
+  return {
+    accessKeyId,
+    secretAccessKey,
+    sessionToken: String(psd.sessionToken || psd.awsSessionToken || '').trim(),
+    region: String(psd.region || psd.awsRegion || 'us-east-1').trim(),
+    service: String(psd.service || psd.awsService || 'bedrock').trim(),
+  }
+}
+
+function awsUriEncode(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+/**
+ * Signs an upstream request with AWS Signature V4 when the provider node or
+ * connection carries accessKeyId/secretAccessKey. Bedrock and other AWS
+ * providers reject unsigned requests, so previously their keys were stored but
+ * unusable.
+ */
+function signAwsRequest(
+  headers: Record<string, string>,
+  method: string,
+  targetUrl: string,
+  body: string | FormData | undefined,
+  node: Record<string, unknown> | null,
+  conn: Record<string, unknown> | null,
+): void {
+  const creds = awsCredentials(node, conn)
+  if (!creds) return
+  const url = new URL(targetUrl)
+  const now = new Date()
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+  const dateStamp = amzDate.slice(0, 8)
+  const payload = typeof body === 'string' ? body : ''
+  const payloadHash = typeof body === 'string' ? createHash('sha256').update(payload).digest('hex') : 'UNSIGNED-PAYLOAD'
+
+  headers.host = url.host
+  headers['x-amz-date'] = amzDate
+  headers['x-amz-content-sha256'] = payloadHash
+  if (creds.sessionToken) headers['x-amz-security-token'] = creds.sessionToken
+
+  const canonicalQuery = Array.from(url.searchParams.entries())
+    .map(([k, v]) => [awsUriEncode(k), awsUriEncode(v)] as const)
+    .sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&')
+  const signedNames = Object.keys(headers)
+    .map((h) => h.toLowerCase())
+    .filter((h) => h === 'host' || h === 'content-type' || h.startsWith('x-amz-'))
+    .sort()
+  const canonicalHeaders = signedNames
+    .map((name) => {
+      const original = Object.keys(headers).find((h) => h.toLowerCase() === name) as string
+      return `${name}:${String(headers[original]).trim().replace(/\s+/g, ' ')}\n`
+    })
+    .join('')
+  const signedHeaders = signedNames.join(';')
+  const canonicalRequest = [
+    method.toUpperCase(),
+    url.pathname || '/',
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join('\n')
+  const scope = `${dateStamp}/${creds.region}/${creds.service}/aws4_request`
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    scope,
+    createHash('sha256').update(canonicalRequest).digest('hex'),
+  ].join('\n')
+  const hmac = (key: string | Buffer, data: string) => createHmac('sha256', key).update(data).digest()
+  const kDate = hmac(`AWS4${creds.secretAccessKey}`, dateStamp)
+  const kRegion = hmac(kDate, creds.region)
+  const kService = hmac(kRegion, creds.service)
+  const kSigning = hmac(kService, 'aws4_request')
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+  headers.Authorization =
+    `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`
+}
+
 async function fetchUpstreamWithConnections(
   providerId: string,
   endpoint: string | ((candidate: Record<string, unknown> | null) => string),
-  init: { method: string; body?: string | FormData; signal: AbortSignal; headers?: Record<string, string> },
+  init: {
+    method: string
+    body?: string | FormData | ((candidate: Record<string, unknown> | null) => string | FormData)
+    signal: AbortSignal
+    headers?: Record<string, string>
+  },
   candidates: Array<Record<string, unknown> | null>,
   node: Record<string, unknown> | null,
   isMultipart: boolean,
@@ -6067,19 +6893,25 @@ async function fetchUpstreamWithConnections(
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i]
     const targetEndpoint = typeof endpoint === 'function' ? endpoint(candidate) : endpoint
-    const upstreamKey = String(candidate?.apiKey || node?.apiKey || '').trim()
-    const headers = { ...(init.headers || {}), ...resolveUpstreamAuthHeaders(node, candidate, upstreamKey) }
+    const candidateNode =
+      candidate?.__node && typeof candidate.__node === 'object'
+        ? (candidate.__node as Record<string, unknown>)
+        : node
+    const upstreamKey = String(candidate?.apiKey || candidate?.cookie || candidateNode?.apiKey || node?.apiKey || '').trim()
+    const headers = { ...(init.headers || {}), ...resolveUpstreamAuthHeaders(candidateNode, candidate, upstreamKey) }
+    const bodyForAttempt = typeof init.body === 'function' ? init.body(candidate) : init.body
     // Only declare JSON when there is actually a body. GET/DELETE requests
     // should not look like they are uploading JSON.
-    if (!isMultipart && init.body !== undefined && !headers['Content-Type']) {
+    if (!isMultipart && bodyForAttempt !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
     }
+    signAwsRequest(headers, init.method, targetEndpoint, bodyForAttempt, candidateNode, candidate)
     const hasNext = autoFallback && i < candidates.length - 1
     try {
       const res = await fetchWithProviderProxy(
         providerId,
         targetEndpoint,
-        { method: init.method, body: init.body, signal: init.signal, headers },
+        { method: init.method, body: bodyForAttempt, signal: init.signal, headers },
         !upstreamKey,
       )
       if (res.ok || !hasNext || !shouldRotateOnStatus(res.status, fallbackConditions)) {
@@ -6163,6 +6995,404 @@ function isExpiredTimestamp(value: unknown): boolean {
   const ts = Date.parse(raw)
   if (!Number.isFinite(ts)) return true
   return ts < Date.now()
+}
+
+// ── OAuth / credential helpers ─────────────────────────────────────────────
+
+function base64Url(buf: Uint8Array): string {
+  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function loadOAuthConfig(provider: string): Promise<Record<string, unknown>> {
+  if (!provider) return {}
+  const settings = getAllSettings()
+  const map =
+    settings.oauthProviders && typeof settings.oauthProviders === 'object'
+      ? (settings.oauthProviders as Record<string, unknown>)
+      : {}
+  const nodes = await ensureSeeded('provider-nodes')
+  const conns = await ensureSeeded('connections')
+  const pLow = provider.toLowerCase()
+  const node = nodes.find(
+    (n) =>
+      String(n.id || '').toLowerCase() === pLow ||
+      String(n.prefix || '').toLowerCase() === pLow ||
+      String(n.name || '').toLowerCase() === pLow,
+  )
+  const conn = conns.find(
+    (c) => String(c.provider || '').toLowerCase() === pLow || String(c.name || '').toLowerCase().includes(pLow),
+  )
+  const pick = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
+  return {
+    ...pick(node?.oauth),
+    ...pick(conn?.oauth),
+    ...pick(map[provider]),
+  }
+}
+
+function buildOAuthAuthorizeUrl(
+  cfg: Record<string, unknown>,
+  opts: { state: string; redirectUri?: string; codeChallenge?: string; clientId?: string; baseUrl?: string },
+): string {
+  const raw = String(opts.baseUrl || cfg.authorizeUrl || '').trim()
+  if (!raw) throw new Error('authorizeUrl is not configured')
+  const u = new URL(raw)
+  u.searchParams.set('response_type', String(cfg.responseType || 'code'))
+  const clientId = String(opts.clientId || cfg.clientId || '')
+  if (clientId) u.searchParams.set('client_id', clientId)
+  if (opts.redirectUri) u.searchParams.set('redirect_uri', opts.redirectUri)
+  if (cfg.scopes) u.searchParams.set('scope', String(cfg.scopes))
+  if (opts.state) u.searchParams.set('state', opts.state)
+  if (opts.codeChallenge) {
+    u.searchParams.set('code_challenge', opts.codeChallenge)
+    u.searchParams.set('code_challenge_method', 'S256')
+  }
+  const extra = cfg.extraParams && typeof cfg.extraParams === 'object' ? (cfg.extraParams as Record<string, unknown>) : {}
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined && v !== null && String(v) !== '') u.searchParams.set(k, String(v))
+  }
+  return u.toString()
+}
+
+function saveProviderConnection(provider: string, fields: Record<string, unknown>): string {
+  const now = new Date().toISOString()
+  const rows = db
+    .query("SELECT id, data FROM resources WHERE collection = 'connections'")
+    .all() as Array<{ id: string; data: string }>
+  let existing: { id: string; data: Record<string, unknown> } | null = null
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.data) as Record<string, unknown>
+      const sameProvider = String(parsed.provider || '').toLowerCase() === provider.toLowerCase()
+      const sameName = !fields.name || String(parsed.name || '') === String(fields.name)
+      if (sameProvider && sameName) {
+        existing = { id: row.id, data: parsed }
+        break
+      }
+    } catch {
+      // ignore malformed rows
+    }
+  }
+  const id = existing?.id || `conn_${provider}_${Date.now()}`
+  const item = {
+    ...(existing?.data || {}),
+    ...fields,
+    id,
+    provider,
+    isActive: fields.isActive ?? existing?.data?.isActive ?? true,
+    updatedAt: now,
+    createdAt: existing?.data?.createdAt || now,
+  }
+  db.prepare(
+    'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+  ).run('connections', id, JSON.stringify(item), 0, now)
+  return id
+}
+
+async function oauthExchange(opts: {
+  provider: string
+  cfg: Record<string, unknown>
+  body: Record<string, unknown>
+  redirectUri: string
+  usePkce: boolean
+}): Promise<Response> {
+  const { provider, cfg, body, redirectUri, usePkce } = opts
+  const tokenUrl = String(body.tokenUrl || cfg.tokenUrl || '').trim()
+  const clientId = String(body.clientId || cfg.clientId || '').trim()
+  const code = String(body.code || '').trim()
+  if (!provider || !code) return json({ status: 'error', error: 'provider and code are required' }, 400)
+  if (!tokenUrl || !clientId) {
+    return json(
+      { status: 'error', error: `OAuth token endpoint is not configured for "${provider}"` },
+      400,
+    )
+  }
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    client_id: clientId,
+  })
+  if (redirectUri) form.set('redirect_uri', redirectUri)
+  if (usePkce && body.codeVerifier) form.set('code_verifier', String(body.codeVerifier))
+  const clientSecret = String(body.clientSecret || cfg.clientSecret || '')
+  if (clientSecret) form.set('client_secret', clientSecret)
+  try {
+    const res = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: form,
+    })
+    const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
+    const accessToken = String(payload.access_token || payload.accessToken || '')
+    if (!res.ok || !accessToken) {
+      return json(
+        {
+          status: 'error',
+          error: String(payload.error_description || payload.error || `Token exchange failed (${res.status})`),
+        },
+        400,
+      )
+    }
+    const connectionId = saveProviderConnection(provider, {
+      name: String(body.name || `${provider} OAuth`),
+      apiKey: accessToken,
+      refreshToken: String(payload.refresh_token || ''),
+      authType: 'oauth',
+      providerSpecificData: {
+        tokenType: String(payload.token_type || 'Bearer'),
+        scope: String(payload.scope || ''),
+        expiresAt: payload.expires_in ? Date.now() + Number(payload.expires_in) * 1000 : undefined,
+      },
+    })
+    return json({ status: 'success', connectionId })
+  } catch (err) {
+    return json({ status: 'error', error: err instanceof Error ? err.message : String(err) }, 400)
+  }
+}
+
+interface WebProviderMeta {
+  provider: string
+  loginUrl: string
+  domain: string
+  cookieNames: string[]
+}
+
+function providerWebMeta(cfg: Record<string, unknown>, provider: string): WebProviderMeta {
+  const defaults: Record<string, string> = {
+    'gemini-web': 'https://gemini.google.com/app',
+    'deepseek-web': 'https://chat.deepseek.com',
+  }
+  const loginUrl = String(cfg.loginUrl || cfg.website || cfg.authorizeUrl || defaults[provider] || '').trim()
+  let domain = String(cfg.cookieDomain || '').trim()
+  if (!domain && loginUrl) {
+    try {
+      domain = new URL(loginUrl).hostname
+    } catch {
+      domain = ''
+    }
+  }
+  return {
+    provider,
+    loginUrl,
+    domain,
+    cookieNames: Array.isArray(cfg.cookieNames) ? cfg.cookieNames.map(String) : [],
+  }
+}
+
+let cachedChromeCookiePassword: string | null = null
+function chromeCookiePassword(): string {
+  if (cachedChromeCookiePassword !== null) return cachedChromeCookiePassword
+  for (const app of ['chrome', 'chromium', 'google-chrome']) {
+    try {
+      const res = Bun.spawnSync(['secret-tool', 'lookup', 'application', app])
+      if (res.exitCode === 0) {
+        const value = res.stdout.toString().trim()
+        if (value) {
+          cachedChromeCookiePassword = value
+          return value
+        }
+      }
+    } catch {
+      // secret-tool is optional
+    }
+  }
+  // Chromium's fallback when no keyring is available.
+  cachedChromeCookiePassword = 'peanuts'
+  return cachedChromeCookiePassword
+}
+
+function decryptChromeCookie(encrypted: Uint8Array, password: string): string {
+  const buf = Buffer.from(encrypted)
+  if (buf.length === 0) return ''
+  const prefix = buf.subarray(0, 3).toString()
+  if (prefix !== 'v10' && prefix !== 'v11') return buf.toString('utf8')
+  const key = pbkdf2Sync(password, 'saltysalt', 1, 16, 'sha1')
+  const decipher = createDecipheriv('aes-128-cbc', key, Buffer.alloc(16, ' '))
+  let out = Buffer.concat([decipher.update(buf.subarray(3)), decipher.final()])
+  // Chrome 130+ prefixes a 32-byte SHA256 of the host key on some platforms.
+  if (out.length > 32 && out.subarray(0, 32).some((b) => b < 9 || (b > 13 && b < 32) || b > 126)) {
+    out = out.subarray(32)
+  }
+  return out.toString('utf8')
+}
+
+async function readChromeCookies(meta: WebProviderMeta, profile: string): Promise<string> {
+  if (!meta.domain) return ''
+  const home = process.env.HOME || ''
+  const roots = [
+    path.join(home, '.config', 'google-chrome'),
+    path.join(home, '.config', 'chromium'),
+    path.join(home, '.config', 'microsoft-edge'),
+    path.join(home, '.config', 'BraveSoftware', 'Brave-Browser'),
+  ]
+  const profileDir = profile.trim() || 'Default'
+  const candidates: string[] = []
+  for (const root of roots) {
+    candidates.push(path.join(root, profileDir, 'Cookies'))
+    candidates.push(path.join(root, profileDir, 'Network', 'Cookies'))
+  }
+  const src = candidates.find((p) => existsSync(p))
+  if (!src) return ''
+  // Chrome keeps the live database locked; copy it (and its WAL) first.
+  const tmp = path.join(DB_DIR, `.chrome-cookies-${process.pid}-${Date.now()}.db`)
+  try {
+    writeFileSync(tmp, readFileSync(src))
+    if (existsSync(`${src}-wal`)) writeFileSync(`${tmp}-wal`, readFileSync(`${src}-wal`))
+    if (existsSync(`${src}-shm`)) writeFileSync(`${tmp}-shm`, readFileSync(`${src}-shm`))
+    const copy = new Database(tmp)
+    const rows = copy
+      .query('SELECT host_key, name, value, encrypted_value, expires_utc FROM cookies WHERE host_key LIKE ?')
+      .all(`%${meta.domain}%`) as Array<{
+      host_key: string
+      name: string
+      value: string
+      encrypted_value: Uint8Array
+      expires_utc: number
+    }>
+    copy.close()
+    const password = chromeCookiePassword()
+    const parts: string[] = []
+    for (const row of rows) {
+      if (meta.cookieNames.length > 0 && !meta.cookieNames.includes(row.name)) continue
+      const expires = Number(row.expires_utc || 0)
+      if (expires > 0 && expires / 1e6 - 11644473600 < Date.now() / 1000) continue
+      let value = row.value
+      if (!value) {
+        try {
+          value = decryptChromeCookie(row.encrypted_value, password)
+        } catch {
+          value = ''
+        }
+      }
+      if (value) parts.push(`${row.name}=${value}`)
+    }
+    return parts.join('; ')
+  } catch {
+    return ''
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        if (existsSync(`${tmp}${suffix}`)) unlinkSync(`${tmp}${suffix}`)
+      } catch {
+        // ignore cleanup failures
+      }
+    }
+  }
+}
+
+async function captureBrowserCookies(meta: WebProviderMeta, timeoutMs: number): Promise<string> {
+  if (meta.loginUrl) {
+    try {
+      Bun.spawn(['xdg-open', meta.loginUrl], { stdout: 'ignore', stderr: 'ignore' })
+    } catch {
+      // No desktop opener; the user can open the URL manually.
+    }
+  }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await Bun.sleep(3000)
+    const cookie = await readChromeCookies(meta, '')
+    if (cookie) return cookie
+  }
+  return ''
+}
+
+const codexLoopback: {
+  server: ReturnType<typeof Bun.serve> | null
+  state: string
+  status: 'pending' | 'done' | 'error'
+  connectionId?: string
+  error?: string
+} = { server: null, state: '', status: 'pending' }
+
+async function startCodexLoopback(opts: {
+  state: string
+  codeVerifier: string
+  redirectUri: string
+  name: string
+}): Promise<{ success: boolean; serverSide?: boolean; port?: number; reason?: string }> {
+  stopCodexLoopback()
+  codexLoopback.state = opts.state
+  codexLoopback.status = 'pending'
+  codexLoopback.connectionId = undefined
+  codexLoopback.error = undefined
+  try {
+    codexLoopback.server = Bun.serve({
+      port: 1455,
+      hostname: '127.0.0.1',
+      async fetch(cbReq) {
+        const cbUrl = new URL(cbReq.url)
+        const code = cbUrl.searchParams.get('code') || ''
+        const error = cbUrl.searchParams.get('error_description') || cbUrl.searchParams.get('error') || ''
+        if (error) {
+          codexLoopback.status = 'error'
+          codexLoopback.error = error
+        } else if (code) {
+          try {
+            const cfg = await loadOAuthConfig('codex')
+            const tokenUrl = String(cfg.tokenUrl || 'https://auth.openai.com/oauth/token')
+            const clientId = String(cfg.clientId || 'app_EMoamEEZ73f0CkXaXp7hrann')
+            const form = new URLSearchParams({
+              grant_type: 'authorization_code',
+              code,
+              redirect_uri: opts.redirectUri,
+              client_id: clientId,
+              code_verifier: opts.codeVerifier,
+            })
+            const res = await fetch(tokenUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+              body: form,
+            })
+            const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
+            const accessToken = String(payload.access_token || '')
+            if (!res.ok || !accessToken) {
+              codexLoopback.status = 'error'
+              codexLoopback.error = String(payload.error_description || payload.error || 'Token exchange failed')
+            } else {
+              codexLoopback.connectionId = saveProviderConnection('codex', {
+                name: opts.name,
+                apiKey: accessToken,
+                refreshToken: String(payload.refresh_token || ''),
+                authType: 'oauth',
+                providerSpecificData: { tokenType: 'Bearer' },
+              })
+              codexLoopback.status = 'done'
+            }
+          } catch (err) {
+            codexLoopback.status = 'error'
+            codexLoopback.error = err instanceof Error ? err.message : String(err)
+          }
+        }
+        return new Response(
+          '<html><body style="font-family:sans-serif;padding:2rem"><h2>Login complete</h2><p>You can close this window and return to the dashboard.</p></body></html>',
+          { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        )
+      },
+    })
+    return { success: true, serverSide: true, port: 1455 }
+  } catch {
+    codexLoopback.server = null
+    return { success: false, reason: 'port_busy' }
+  }
+}
+
+function codexLoopbackStatus(state: string): { status: string; connectionId?: string; error?: string } {
+  if (!codexLoopback.server || codexLoopback.state !== state) return { status: 'unknown' }
+  return {
+    status: codexLoopback.status,
+    ...(codexLoopback.connectionId ? { connectionId: codexLoopback.connectionId } : {}),
+    ...(codexLoopback.error ? { error: codexLoopback.error } : {}),
+  }
+}
+
+function stopCodexLoopback(): void {
+  try {
+    codexLoopback.server?.stop(true)
+  } catch {
+    // already stopped
+  }
+  codexLoopback.server = null
 }
 
 /**
@@ -6562,6 +7792,10 @@ async function probeUpstreamModelsLive(
   apiKey: string,
   customHeaders?: Record<string, string>,
   providerId?: string,
+  authSource?: {
+    node: Record<string, unknown> | null
+    conn: Record<string, unknown> | null
+  },
 ): Promise<{
   models: string[]
   modelDetails: Array<{
@@ -6581,11 +7815,16 @@ async function probeUpstreamModelsLive(
 }> {
   const cleanBase = baseUrl.replace(/\/+$/, '')
   const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`
-  const headers: Record<string, string> = { Accept: 'application/json', ...(customHeaders || {}) }
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(customHeaders || {}),
+    ...(authSource ? resolveUpstreamAuthHeaders(authSource.node, authSource.conn, apiKey) : {}),
+  }
   const isKeyless = !apiKey
-  if (!isKeyless) {
+  if (!authSource && !isKeyless) {
     headers.Authorization = `Bearer ${apiKey}`
   }
+  if (authSource) signAwsRequest(headers, 'GET', endpoint, undefined, authSource.node, authSource.conn)
   const start = Date.now()
   try {
     const res = await fetchWithProviderProxy(providerId, endpoint, { headers, signal: AbortSignal.timeout(12000) }, isKeyless)
