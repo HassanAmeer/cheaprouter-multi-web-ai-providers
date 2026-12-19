@@ -1,13 +1,44 @@
 import { Database } from 'bun:sqlite'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { lookup } from 'node:dns/promises'
+import {
+  addSession,
+  corsHeaders,
+  legacySessions,
+  normalizeSessions,
+  parseAllowedOrigins,
+  parseCookie,
+  removeSession,
+  resolveCorsOrigin,
+  secretsMatch,
+  type AdminSession,
+} from './security'
 import { applyTokenSaverToChatRequest, compressRtkText, loadRtkFilters, testCaveman } from './tokensaver'
 import { anthropicToOpenAIRequest, createAnthropicStreamTranslator, openAIToAnthropicResponse } from './translate'
 
 const DEFAULT_PORT = 20131
 const PORT = Number(process.env.SQLITE_PORT || DEFAULT_PORT)
+const SESSION_TTL_SECONDS = 30 * 60
+const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000
+const SESSION_COOKIE = 'fr_session'
+const MAX_ADMIN_SESSIONS = 20
+// Failed admin logins are throttled per client address. The default password
+// is short by design, so this is the main defence against brute force.
+const LOGIN_WINDOW_MS = 15 * 60_000
+const LOGIN_MAX_FAILURES = 10
+const LOGIN_LOCK_MS = 15 * 60_000
+// Fresh installs get a working login instead of an open dashboard. The
+// password is "1234" (user-requested default); only the argon2 hash is stored.
+const DEFAULT_ADMIN_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=2,p=1$8HMbEdV2uFswytRWkU+Uq1TvLRxM2Vu3OTH7zAHzY2A$+ZFaPbADJZvGGlfxzNFg29otKzdMLVb8HL5TsgM9ULo'
+// Per-request CORS origin. AsyncLocalStorage keeps concurrent requests from
+// seeing each other's Origin header while json() stays a plain helper.
+const corsOriginStore = new AsyncLocalStorage<string | null>()
 const DB_DIR = path.resolve(process.cwd(), 'data')
 const DB_PATH = path.join(DB_DIR, 'finalrouter.db')
 const WEB_DIST = path.resolve(import.meta.dir, '..', 'web', 'dist')
@@ -129,6 +160,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
     key TEXT NOT NULL,
+    keyHash TEXT,
     keyDisplay TEXT NOT NULL,
     name TEXT NOT NULL,
     userId TEXT,
@@ -141,6 +173,7 @@ db.exec(`
     contextLimit INTEGER NOT NULL DEFAULT 0,
     usedTokens INTEGER NOT NULL DEFAULT 0,
     usedCount INTEGER NOT NULL DEFAULT 0,
+    planId TEXT,
     expiresAt TEXT,
     createdAt TEXT NOT NULL
   );
@@ -211,7 +244,30 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_trace_logs_time ON trace_logs(time);
+
+  CREATE TABLE IF NOT EXISTS rate_limit_events (
+    bucket TEXT NOT NULL,
+    ts INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_rate_limit_events_bucket_ts ON rate_limit_events(bucket, ts);
+  CREATE INDEX IF NOT EXISTS idx_rate_limit_events_ts ON rate_limit_events(ts);
 `)
+
+// Older databases predate these columns even though the API already reads and
+// writes them. Keep the migration idempotent so existing installs upgrade in
+// place and fresh installs start with the same schema.
+for (const [column, definition] of [
+  ['planId', 'TEXT'],
+  ['expiresAt', 'TEXT'],
+  ['keyHash', 'TEXT'],
+] as const) {
+  const columns = db.query('PRAGMA table_info(api_keys)').all() as Array<{ name?: string }>
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE api_keys ADD COLUMN ${column} ${definition}`)
+  }
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(keyHash)')
 
 let cachedProviderCatalog: unknown = null
 
@@ -372,12 +428,14 @@ function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
 
 function maskHeaders(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {}
+  const sensitive =
+    /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-api-secret|x-external-secret|x-9r-password)$/i
   headers.forEach((v, k) => {
-    if (k.toLowerCase() === 'authorization' && v.length > 16) {
-      out[k] = `${v.slice(0, 12)}****${v.slice(-4)}`
-    } else {
+    if (!sensitive.test(k)) {
       out[k] = v
+      return
     }
+    out[k] = v.length > 12 ? `${v.slice(0, 6)}****${v.slice(-4)}` : '****'
   })
   return out
 }
@@ -393,9 +451,7 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
     status,
     headers: {
       'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Plan-Id, X-External-Secret, X-Gateway-Debug',
+      ...corsHeaders(corsOriginStore.getStore() ?? null),
       'Access-Control-Expose-Headers': '*',
       ...(extraHeaders || {}),
     },
@@ -478,14 +534,192 @@ function listUsersWithStats() {
 }
 
 function generateCrKey(): string {
-  const rand = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
-  return `cr-${rand}`
+  return `cr-${randomBytes(24).toString('base64url')}`
 }
 
 function maskKey(raw: string): string {
   const suffix = raw.length > 4 ? raw.slice(-4) : raw
   return `cr-••••••••••••${suffix}`
 }
+
+// ── API key storage ───────────────────────────────────────────────────────
+// Keys are looked up by SHA-256 hash and encrypted at rest with AES-256-GCM.
+// The encryption secret lives beside the database (data/api-key.secret) and
+// is never written into the database itself, so a DB export alone cannot
+// recover the keys. FINALROUTER_KEY_SECRET can supply it in deployments.
+const API_KEY_ENC_PREFIX = 'enc:v1:'
+const API_KEY_SECRET_FILE = path.join(DB_DIR, 'api-key.secret')
+let cachedApiKeySecret: Buffer | null = null
+
+function getApiKeySecret(): Buffer {
+  if (cachedApiKeySecret) return cachedApiKeySecret
+  const fromEnv = String(process.env.FINALROUTER_KEY_SECRET || '').trim()
+  if (fromEnv) {
+    cachedApiKeySecret = createHash('sha256').update(fromEnv, 'utf8').digest()
+    return cachedApiKeySecret
+  }
+  try {
+    const existing = readFileSync(API_KEY_SECRET_FILE)
+    if (existing.length >= 32) {
+      cachedApiKeySecret = createHash('sha256').update(existing).digest()
+      return cachedApiKeySecret
+    }
+  } catch {
+    // First run: create the secret below.
+  }
+  const fresh = randomBytes(32)
+  mkdirSync(path.dirname(API_KEY_SECRET_FILE), { recursive: true })
+  writeFileSync(API_KEY_SECRET_FILE, fresh, { mode: 0o600 })
+  try {
+    chmodSync(API_KEY_SECRET_FILE, 0o600)
+  } catch {
+    // Best effort on filesystems without POSIX modes.
+  }
+  cachedApiKeySecret = createHash('sha256').update(fresh).digest()
+  return cachedApiKeySecret
+}
+
+function hashApiKey(raw: string): string {
+  return createHash('sha256').update(raw, 'utf8').digest('hex')
+}
+
+function isEncryptedApiKey(value: unknown): boolean {
+  return typeof value === 'string' && value.startsWith(API_KEY_ENC_PREFIX)
+}
+
+function encryptApiKey(raw: string): string {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', getApiKeySecret(), iv)
+  const encrypted = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()])
+  return `${API_KEY_ENC_PREFIX}${iv.toString('base64url')}:${cipher.getAuthTag().toString('base64url')}:${encrypted.toString('base64url')}`
+}
+
+function decryptApiKey(value: unknown): string {
+  const stored = String(value || '')
+  if (!stored.startsWith(API_KEY_ENC_PREFIX)) return stored
+  try {
+    const [ivB64, tagB64, dataB64] = stored.slice(API_KEY_ENC_PREFIX.length).split(':')
+    const decipher = createDecipheriv('aes-256-gcm', getApiKeySecret(), Buffer.from(ivB64, 'base64url'))
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64url'))
+    return Buffer.concat([
+      decipher.update(Buffer.from(dataB64, 'base64url')),
+      decipher.final(),
+    ]).toString('utf8')
+  } catch {
+    return ''
+  }
+}
+
+function newApiKeyId(): string {
+  return `ak_${randomUUID()}`
+}
+
+/** Finds a key by its hash, with a plaintext fallback for un-migrated rows. */
+function findApiKeyRow(rawKey: string): Record<string, unknown> | null {
+  if (!rawKey) return null
+  const byHash = db
+    .query('SELECT * FROM api_keys WHERE keyHash = ?')
+    .get(hashApiKey(rawKey)) as Record<string, unknown> | null
+  if (byHash) return byHash
+  return db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null
+}
+
+/** Decrypts a key row for the authenticated dashboard UI. */
+function hydrateApiKeyRow(row: Record<string, unknown>): Record<string, unknown> {
+  const key = decryptApiKey(row.key)
+  const { keyHash: _keyHash, ...rest } = row
+  return {
+    ...rest,
+    key,
+    keyDisplay: String(row.keyDisplay || (key ? maskKey(key) : '')),
+  }
+}
+
+/**
+ * One-time, idempotent migration: opaque row ids (the raw secret was the id),
+ * SHA-256 hashes for lookup and AES-GCM ciphertext instead of plaintext.
+ */
+function migrateApiKeyStorage(): void {
+  const rows = db
+    .query('SELECT id, key, keyDisplay FROM api_keys')
+    .all() as Array<{ id: string; key: string; keyDisplay?: string }>
+  if (rows.length === 0) return
+  const updateKey = db.prepare('UPDATE api_keys SET id = ?, key = ?, keyHash = ?, keyDisplay = ? WHERE id = ?')
+  const updateUsage = db.prepare('UPDATE usage_logs SET apiKeyId = ? WHERE apiKeyId = ?')
+  const updateTrace = db.prepare('UPDATE trace_logs SET keyId = ? WHERE keyId = ?')
+  const updateResource = db.prepare('UPDATE resources SET id = ? WHERE collection = ? AND id = ?')
+  const idMap = new Map<string, string>()
+  const run = db.transaction(() => {
+    for (const row of rows) {
+      const raw = decryptApiKey(row.key)
+      if (!raw) continue
+      const oldId = String(row.id)
+      const nextId = oldId.startsWith('ak_') ? oldId : newApiKeyId()
+      const stored = isEncryptedApiKey(row.key) ? String(row.key) : encryptApiKey(raw)
+      updateKey.run(nextId, stored, hashApiKey(raw), maskKey(raw), oldId)
+      if (nextId === oldId) continue
+      idMap.set(oldId, nextId)
+      updateUsage.run(nextId, oldId)
+      updateTrace.run(nextId, oldId)
+      for (const collection of ['api-key-models', 'api-key-policy', 'api-key-budget']) {
+        updateResource.run(nextId, collection, oldId)
+      }
+    }
+  })
+  run()
+  if (idMap.size === 0) return
+  // The dashboard keeps per-key expiry overrides in a settings map keyed by id.
+  try {
+    const row = db.query('SELECT value FROM settings WHERE key = ?').get('apiKeyExpiries') as
+      | { value: string }
+      | null
+    if (row?.value) {
+      const parsed = JSON.parse(row.value) as Record<string, unknown>
+      let changed = false
+      for (const [oldId, nextId] of idMap) {
+        if (Object.prototype.hasOwnProperty.call(parsed, oldId)) {
+          parsed[nextId] = parsed[oldId]
+          delete parsed[oldId]
+          changed = true
+        }
+      }
+      if (changed) {
+        db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(JSON.stringify(parsed), 'apiKeyExpiries')
+      }
+    }
+  } catch {
+    // Settings are optional; never block startup on this migration.
+  }
+}
+
+/**
+ * Safe projection for API-key rows returned to external websites. The raw key
+ * is also the row id in this schema, so both fields are replaced.
+ */
+function publicApiKeyRow(row: Record<string, unknown>): Record<string, unknown> {
+  const display = String(row.keyDisplay || '••••••••')
+  return {
+    id: display,
+    keyDisplay: display,
+    name: row.name,
+    userId: row.userId,
+    isActive: row.isActive,
+    planId: row.planId,
+    tokenQuota: row.tokenQuota,
+    usedTokens: row.usedTokens,
+    usedCount: row.usedCount,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+  }
+}
+
+function publicApiKeyRows(rows: unknown[]): Record<string, unknown>[] {
+  return rows
+    .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object'))
+    .map(publicApiKeyRow)
+}
+
+migrateApiKeyStorage()
 
 function getAllSettings(): Record<string, unknown> {
   const rows = db.query('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>
@@ -498,6 +732,458 @@ function getAllSettings(): Record<string, unknown> {
     }
   }
   return out
+}
+
+function ensureSecurityDefaults(): void {
+  const all = getAllSettings()
+  const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
+  const upsert = db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  )
+  if (!hasPassword) upsert.run('adminPasswordHash', JSON.stringify(DEFAULT_ADMIN_PASSWORD_HASH))
+  if (all.requireLogin === undefined) upsert.run('requireLogin', JSON.stringify(true))
+}
+
+ensureSecurityDefaults()
+
+function getCorsAllowedOrigins(): string[] {
+  const fromEnv = parseAllowedOrigins(process.env.CORS_ALLOWED_ORIGINS)
+  if (fromEnv.length > 0) return fromEnv
+  return parseAllowedOrigins(getAllSettings().corsAllowedOrigins)
+}
+
+// Settings that must never leave the server in an API response. Sessions and
+// password material are always stripped; external API secrets are reported
+// only as a boolean so the UI can show whether one is configured.
+const SECRET_SETTING_KEYS = new Set([
+  'adminPassword',
+  'adminPasswordHash',
+  'authSession',
+  'authSessions',
+  'authSessionToken',
+  'currentPassword',
+  'newPassword',
+])
+
+function redactSettings(all: Record<string, unknown>): {
+  settings: Record<string, unknown>
+  externalApiSecretSet: boolean
+  hasPassword: boolean
+} {
+  const settings: Record<string, unknown> = {}
+  let externalApiSecretSet = false
+  for (const [key, value] of Object.entries(all)) {
+    if (key === 'externalApiSecret' || key.startsWith('externalApiSecret_')) {
+      externalApiSecretSet = externalApiSecretSet || Boolean(String(value || '').trim())
+      continue
+    }
+    if (SECRET_SETTING_KEYS.has(key)) continue
+    settings[key] = value
+  }
+  const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
+  return { settings, externalApiSecretSet, hasPassword }
+}
+
+// ── Admin login throttling ──────────────────────────────────────────────
+type LoginAttempt = { failures: number; windowStart: number; blockedUntil: number }
+const loginAttempts = new Map<string, LoginAttempt>()
+
+function loginClientKey(req: Request, server?: { requestIP?: (request: Request) => { address?: string } | null }): string {
+  try {
+    const address = server?.requestIP?.(req)?.address
+    if (address) return address
+  } catch {
+    // requestIP is optional on older Bun versions
+  }
+  const forwarded = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim()
+  return forwarded || req.headers.get('x-real-ip') || 'local'
+}
+
+function loginLimitState(clientKey: string): { blocked: boolean; retryAfter: number } {
+  const now = Date.now()
+  const attempt = loginAttempts.get(clientKey)
+  if (!attempt) return { blocked: false, retryAfter: 0 }
+  if (attempt.blockedUntil > now) {
+    return { blocked: true, retryAfter: Math.ceil((attempt.blockedUntil - now) / 1000) }
+  }
+  if (now - attempt.windowStart > LOGIN_WINDOW_MS) {
+    loginAttempts.delete(clientKey)
+    return { blocked: false, retryAfter: 0 }
+  }
+  return { blocked: false, retryAfter: 0 }
+}
+
+function recordLoginFailure(clientKey: string): void {
+  const now = Date.now()
+  const attempt = loginAttempts.get(clientKey)
+  if (!attempt || now - attempt.windowStart > LOGIN_WINDOW_MS) {
+    loginAttempts.set(clientKey, { failures: 1, windowStart: now, blockedUntil: 0 })
+  } else {
+    attempt.failures += 1
+    if (attempt.failures >= LOGIN_MAX_FAILURES) attempt.blockedUntil = now + LOGIN_LOCK_MS
+  }
+  if (loginAttempts.size > 2000) {
+    for (const [key, value] of loginAttempts) {
+      if (value.blockedUntil < now && now - value.windowStart > LOGIN_WINDOW_MS) loginAttempts.delete(key)
+    }
+  }
+}
+
+function clearLoginFailures(clientKey: string): void {
+  loginAttempts.delete(clientKey)
+}
+
+// ── External website integration scoping ──────────────────────────────
+function normalizeWebsiteKey(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/+$/, '')
+}
+
+interface WebsiteScope {
+  websiteId: string
+  keys: Set<string>
+  userIds: Set<string>
+}
+
+/**
+ * Resolves the ids a website may operate on. A website can be addressed by its
+ * project id or by its subdomain; end users are linked through `subdomain`.
+ */
+function resolveWebsiteScope(raw: string): WebsiteScope | null {
+  const key = normalizeWebsiteKey(raw)
+  if (!key) return null
+  const rows = db.query('SELECT id, subdomain FROM users').all() as Array<{ id: string; subdomain?: string | null }>
+  const project =
+    rows.find((r) => normalizeWebsiteKey(r.id) === key || normalizeWebsiteKey(r.subdomain) === key) || null
+  const keys = new Set<string>([key])
+  if (project) {
+    keys.add(normalizeWebsiteKey(project.id))
+    if (project.subdomain) keys.add(normalizeWebsiteKey(project.subdomain))
+  }
+  const userIds = new Set<string>()
+  for (const row of rows) {
+    const id = normalizeWebsiteKey(row.id)
+    const sub = normalizeWebsiteKey(row.subdomain)
+    if (keys.has(id) || (sub !== '' && keys.has(sub))) userIds.add(String(row.id))
+  }
+  return { websiteId: String(project?.id || raw.trim()), keys, userIds }
+}
+
+function userInWebsiteScope(user: Record<string, unknown> | null | undefined, scope: WebsiteScope): boolean {
+  if (!user) return false
+  if (scope.userIds.has(String(user.id || ''))) return true
+  return scope.keys.has(normalizeWebsiteKey(user.subdomain))
+}
+
+function resolveExternalApiSecret(websiteId: string): { secret: string; scoped: boolean } {
+  const settings = getAllSettings()
+  const envSuffix = String(websiteId || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+  const perWebsite = String(
+    (envSuffix ? process.env[`EXTERNAL_API_SECRET_${envSuffix}`] : '') ||
+      settings[`externalApiSecret_${websiteId}`] ||
+      '',
+  ).trim()
+  if (perWebsite) return { secret: perWebsite, scoped: true }
+  const global = String(process.env.EXTERNAL_API_SECRET || settings.externalApiSecret || '').trim()
+  return { secret: global, scoped: false }
+}
+
+// ── Upstream target validation (SSRF defence) ─────────────────────────
+const upstreamHostCache = new Map<string, { expires: number; blocked: boolean }>()
+
+function isBlockedUpstreamAddress(address: string, strict: boolean): boolean {
+  const raw = String(address || '').trim().toLowerCase()
+  if (!raw) return false
+  const mapped = raw.startsWith('::ffff:') ? raw.slice(7) : raw
+  if (mapped.includes('.')) {
+    const parts = mapped.split('.').map(Number)
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+    const [a, b, c, d] = parts
+    // Cloud metadata / link-local is never a valid provider target.
+    if (a === 169 && b === 254) return true
+    if (a === 100 && b === 100 && c === 100 && d === 200) return true
+    if (a === 0) return true
+    if (!strict) return false
+    if (a === 127 || a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    if (a >= 224) return true
+    return false
+  }
+  if (raw === 'fd00:ec2::254') return true
+  if (raw === '::1' || raw === '::') return strict
+  if (/^fe[89ab][0-9a-f]:/.test(raw)) return true
+  if (strict && /^f[cd][0-9a-f]{2}:/.test(raw)) return true
+  return false
+}
+
+async function checkUpstreamHost(hostname: string): Promise<{ ok: boolean; reason?: string }> {
+  const host = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+  if (!host) return { ok: false, reason: 'invalid_host' }
+  const strict = getAllSettings().blockPrivateUpstreams === true
+  const cacheKey = `${strict ? 'strict' : 'default'}:${host}`
+  const cached = upstreamHostCache.get(cacheKey)
+  if (cached && cached.expires > Date.now()) {
+    return cached.blocked ? { ok: false, reason: 'private_upstream_blocked' } : { ok: true }
+  }
+  let addresses: Array<{ address: string }>
+  try {
+    addresses = net.isIP(host) ? [{ address: host }] : await lookup(host, { all: true })
+  } catch {
+    return { ok: false, reason: 'dns_lookup_failed' }
+  }
+  const blocked = addresses.some((entry) => isBlockedUpstreamAddress(entry.address, strict))
+  upstreamHostCache.set(cacheKey, { expires: Date.now() + 60_000, blocked })
+  return blocked ? { ok: false, reason: 'private_upstream_blocked' } : { ok: true }
+}
+
+async function checkUpstreamUrl(rawUrl: string): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, reason: 'unsupported_protocol' }
+    }
+    return checkUpstreamHost(parsed.hostname)
+  } catch {
+    return { ok: false, reason: 'invalid_url' }
+  }
+}
+
+type ClientModelCatalogResult =
+  | {
+      ok: true
+      models: Array<Record<string, unknown>>
+      matchedPlan: Record<string, unknown> | null
+      userRow: Record<string, unknown> | null
+    }
+  | { ok: false; response: Response }
+
+/**
+ * Model allow-list for a plan. `*` is the only explicit "all models" marker:
+ * an empty list means no models, so a deleted/blank plan cannot silently grant
+ * the whole catalog.
+ */
+function planModelPolicy(plan: Record<string, unknown> | null | undefined): {
+  allowAll: boolean
+  allowed: Set<string>
+} {
+  const allowed = new Set<string>()
+  let allowAll = false
+  const add = (value: unknown) => {
+    const v = String(value || '').trim().toLowerCase()
+    if (!v) return
+    if (v === '*') {
+      allowAll = true
+      return
+    }
+    allowed.add(v)
+  }
+  const rawAllowed = plan?.allowedModels
+  const addMany = (value: unknown) => {
+    if (Array.isArray(value)) {
+      value.forEach(add)
+      return
+    }
+    if (typeof value === 'string' && value.trim()) {
+      try {
+        const parsed = JSON.parse(value) as unknown
+        if (Array.isArray(parsed)) {
+          parsed.forEach(add)
+          return
+        }
+        if (typeof parsed === 'string') {
+          add(parsed)
+          return
+        }
+      } catch {
+        // Plain comma-separated value.
+      }
+      value.split(',').forEach(add)
+    }
+  }
+  addMany(rawAllowed)
+  const rawRules = plan?.modelRules
+  let rules: Array<Record<string, unknown>> = []
+  if (Array.isArray(rawRules)) {
+    rules = rawRules as Array<Record<string, unknown>>
+  } else if (typeof rawRules === 'string' && rawRules.trim()) {
+    try {
+      const parsed = JSON.parse(rawRules) as unknown
+      if (Array.isArray(parsed)) rules = parsed as Array<Record<string, unknown>>
+    } catch {
+      // Ignore malformed rules; allowedModels still applies.
+    }
+  }
+  for (const rule of rules) add(rule?.model)
+  return { allowAll, allowed }
+}
+
+/**
+ * Resolves the model catalog visible to this caller. Shared by the list and
+ * detail endpoints so both enforce the same key, plan and ban rules.
+ */
+async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatalogResult> {
+  const auth = req.headers.get('authorization') || ''
+  const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
+  const keyRow = rawKey ? findApiKeyRow(rawKey) : null
+  if (rawKey && !keyRow) {
+    return {
+      ok: false,
+      response: json({ error: { message: 'Invalid API key', type: 'authentication_error' } }, 401, {
+        'X-Status': 'invalid_api_key',
+      }),
+    }
+  }
+  if (rawKey && keyRow && keyRow.isActive === 0) {
+    return {
+      ok: false,
+      response: json({ error: { message: 'API key is disabled', type: 'authentication_error' } }, 401, {
+        'X-Status': 'key_disabled',
+        'X-Key-Id': String(keyRow.id || ''),
+      }),
+    }
+  }
+
+  const requireLogin = Boolean(getAllSettings().requireLogin)
+  const isDebugRequest =
+    req.headers.get('x-gateway-debug') === '1' && requestSession(req).valid
+  if (!keyRow && !isDebugRequest && requireLogin) {
+    return {
+      ok: false,
+      response: json(
+        {
+          error: {
+            message: 'API key required. Pass it as Authorization: Bearer <key>',
+            type: 'authentication_error',
+          },
+        },
+        401,
+        { 'X-Status': 'api_key_required' },
+      ),
+    }
+  }
+
+  const headerUserId = isDebugRequest ? String(req.headers.get('x-user-id') || '').trim() : ''
+  const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
+  const userRow = resolvedUserId
+    ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
+    : null
+  if (userRow?.isBanned) {
+    return {
+      ok: false,
+      response: json({ error: { message: 'User account is banned', type: 'permission_error' } }, 403, {
+        'X-Status': 'user_banned',
+        'X-User-Id': String(userRow.id || ''),
+      }),
+    }
+  }
+  if (isExpiredTimestamp(keyRow?.expiresAt)) {
+    return {
+      ok: false,
+      response: json({ error: { message: 'API key expired', type: 'authentication_error' } }, 401, {
+        'X-Status': 'key_expired',
+      }),
+    }
+  }
+  if (isExpiredTimestamp(userRow?.planExpiresAt)) {
+    return {
+      ok: false,
+      response: json(
+        { error: { message: 'Plan expired', type: 'permission_error' } },
+        403,
+        { 'X-Status': 'plan_expired', 'X-User-Id': String(userRow?.id || '') },
+      ),
+    }
+  }
+
+  const plans = await ensureSeeded('plans')
+  const matchedPlan =
+    (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
+    (userRow?.planTier
+      ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
+      : null)
+  const unresolvedPlan =
+    !matchedPlan &&
+    (Boolean(String(keyRow?.planId || '').trim()) ||
+      (plans.length > 0 && Boolean(String(userRow?.planTier || '').trim())))
+  if (unresolvedPlan) {
+    return {
+      ok: false,
+      response: json(
+        { error: { message: 'The plan assigned to this API key no longer exists', type: 'permission_error' } },
+        403,
+        { 'X-Status': 'plan_not_found', 'X-User-Id': String(userRow?.id || 'guest') },
+      ),
+    }
+  }
+
+  const curation = await ensureSeeded('curation-models')
+  // An unplanned key keeps the legacy "all models" behaviour. Once a plan is
+  // attached, its allow-list is authoritative and an empty list means none.
+  const policy = matchedPlan ? planModelPolicy(matchedPlan) : { allowAll: true, allowed: new Set<string>() }
+
+  const models = curation
+    .filter((m) => m.isActive !== false)
+    .filter((m) => {
+      if (policy.allowAll) return true
+      if (policy.allowed.size === 0) return false
+      const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
+      const alias = String(m.customAlias || '').trim().toLowerCase()
+      return policy.allowed.has(full) || (alias !== '' && policy.allowed.has(alias))
+    })
+    .map((m) => {
+      const mid = String(m.originalModelId || '').trim()
+      const customName = String(m.customName || '').trim() || String(m.displayName || '').trim() || mid
+      const customAlias = String(m.customAlias || '').trim() || mid
+      const customCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : Number(m.contextWindow || 0)
+      return {
+        id: customAlias,
+        object: 'model',
+        owned_by: String(m.providerId || 'cheaprouter'),
+        providerId: m.providerId,
+        customName,
+        customAlias,
+        contextWindow: customCtx,
+      }
+    })
+
+  return { ok: true, models, matchedPlan, userRow }
+}
+
+function readAdminSessions(all = getAllSettings()): AdminSession[] {
+  const now = Date.now()
+  return normalizeSessions(
+    [...normalizeSessions(all.authSessions, now), ...legacySessions(all.authSession, now)],
+    now,
+  )
+}
+
+function writeAdminSessions(sessions: AdminSession[]): void {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+    'authSessions',
+    JSON.stringify(normalizeSessions(sessions)),
+  )
+}
+
+function requestSession(req: Request): { valid: boolean; token: string; expiresAt: number | null } {
+  const token = parseCookie(req.headers.get('cookie') || '', SESSION_COOKIE)
+  if (!token) return { valid: false, token: '', expiresAt: null }
+  const session = readAdminSessions().find((s) => s.token === token)
+  return { valid: Boolean(session), token, expiresAt: session?.expiresAt ?? null }
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.url.startsWith('https://')) return true
+  return (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https'
 }
 
 async function ensureSeeded(collection: string, _upstreamPath?: string, _extractKey?: string): Promise<Array<Record<string, unknown>>> {
@@ -580,7 +1266,10 @@ async function handleCollection(
 
 Bun.serve({
   port: PORT,
-  async fetch(req) {
+  async fetch(req, server) {
+    // Keep the resolved Origin for this request only; json() reads it back
+    // without having to thread a request argument through every route.
+    return corsOriginStore.run(resolveCorsOrigin(req.headers.get('origin'), getCorsAllowedOrigins()), async () => {
     if (req.method === 'OPTIONS') {
       return json({ ok: true })
     }
@@ -589,86 +1278,99 @@ Bun.serve({
     const pathname = url.pathname
     const method = req.method.toUpperCase()
 
-    // Health check showing SQLite + WAL status
-    if (pathname === '/health') {
-      return json({ status: 'ok', backend: 'bun-sqlite', dbPath: DB_PATH, journalMode })
+    // The dashboard APIs expose provider keys, users and the database itself,
+    // so they are admin-only whenever login is enabled. The external website
+    // API authenticates with its own secret and the auth endpoints must stay
+    // reachable for the login screen.
+    const isApiPath = pathname === '/api' || pathname.startsWith('/api/')
+    const isExternalApi = pathname.startsWith('/api/external/')
+    const isPublicAuthApi =
+      pathname === '/api/auth/login' ||
+      pathname === '/api/auth/status' ||
+      pathname === '/api/auth/logout'
+    if (isApiPath && !isExternalApi && !isPublicAuthApi) {
+      const requireLogin = Boolean(getAllSettings().requireLogin)
+      if (requireLogin && !requestSession(req).valid) {
+        return json({ error: 'Unauthorized', code: 'login_required' }, 401)
+      }
     }
 
-    // OpenAI-compatible /v1/models and /v1/chat/completions for Playground & client verification
+    // Health check showing SQLite + WAL status
+    if (pathname === '/health') {
+      return json({ status: 'ok', backend: 'bun-sqlite', journalMode })
+    }
+
+    // OpenAI-compatible model catalog used by the Playground and client SDKs.
     if (pathname === '/v1/models' && method === 'GET') {
-      const auth = req.headers.get('authorization') || ''
-      const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
-      const keyRow = rawKey
-        ? (db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null)
-        : null
-      const headerUserId =
-        req.headers.get('x-gateway-debug') === '1' ? String(req.headers.get('x-user-id') || '').trim() : ''
-      const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
-      const userRow = resolvedUserId
-        ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
-        : null
-      const plans = await ensureSeeded('plans')
-      const matchedPlan =
-        (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
-        (userRow?.planTier
-          ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
-          : null)
-
-      const curation = await ensureSeeded('curation-models')
-      const allowedSet = new Set<string>()
-      if (matchedPlan) {
-        for (const m of (matchedPlan.allowedModels as string[]) || []) {
-          if (m) allowedSet.add(String(m).toLowerCase())
-        }
-        for (const r of (matchedPlan.modelRules as Array<{ model?: string }>) || []) {
-          if (r?.model) allowedSet.add(String(r.model).toLowerCase())
-        }
-      }
-
-      const data = curation
-        .filter((m) => m.isActive !== false)
-        .filter((m) => {
-          if (allowedSet.size === 0) return true
-          const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
-          const alias = String(m.customAlias || '').trim().toLowerCase()
-          return allowedSet.has(full) || (alias !== '' && allowedSet.has(alias))
-        })
-        .map((m) => {
-          const mid = String(m.originalModelId || '').trim()
-          const customName = String(m.customName || '').trim() || String(m.displayName || '').trim() || mid
-          const customAlias = String(m.customAlias || '').trim() || mid
-          const customCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : Number(m.contextWindow || 0)
-          return {
-            id: customAlias,
-            object: 'model',
-            providerId: m.providerId,
-            customName,
-            customAlias,
-            contextWindow: customCtx,
-          }
-        })
-
+      const catalog = await resolveClientModelCatalog(req)
+      if (!catalog.ok) return catalog.response
       return json(
-        { object: 'list', data },
+        { object: 'list', data: catalog.models },
         200,
         {
-          'X-Plan': String(matchedPlan?.name || 'All'),
-          'X-User-Id': String(userRow?.id || 'guest'),
+          'X-Plan': String(catalog.matchedPlan?.name || 'All'),
+          'X-User-Id': String(catalog.userRow?.id || 'guest'),
         },
       )
+    }
+
+    const modelDetailMatch = pathname.match(/^\/v1\/models\/([^/]+)$/)
+    if (modelDetailMatch && method === 'GET') {
+      const catalog = await resolveClientModelCatalog(req)
+      if (!catalog.ok) return catalog.response
+      let modelId = ''
+      try {
+        modelId = decodeURIComponent(modelDetailMatch[1])
+      } catch {
+        modelId = modelDetailMatch[1]
+      }
+      const wanted = modelId.toLowerCase()
+      const model = catalog.models.find(
+        (m) =>
+          String(m.id || '').toLowerCase() === wanted ||
+          String(m.customAlias || '').toLowerCase() === wanted,
+      )
+      if (!model) {
+        return json(
+          {
+            error: {
+              message: `Model "${modelId}" not found`,
+              type: 'invalid_request_error',
+              code: 'model_not_found',
+            },
+          },
+          404,
+          {
+            'X-Plan': String(catalog.matchedPlan?.name || 'All'),
+            'X-User-Id': String(catalog.userRow?.id || 'guest'),
+          },
+        )
+      }
+      return json(model, 200, {
+        'X-Plan': String(catalog.matchedPlan?.name || 'All'),
+        'X-User-Id': String(catalog.userRow?.id || 'guest'),
+      })
     }
 
     const V1_PROXY_SUBPATHS: Record<string, string> = {
       '/v1/chat/completions': '/chat/completions',
       '/v1/messages': '/messages',
+      '/v1/messages/count_tokens': '/messages/count_tokens',
       '/v1/responses': '/responses',
+      '/v1/responses/compact': '/responses/compact',
       '/v1/embeddings': '/embeddings',
+      '/v1/rerank': '/rerank',
       '/v1/images/generations': '/images/generations',
+      '/v1/images/edits': '/images/edits',
       '/v1/audio/speech': '/audio/speech',
+      '/v1/audio/music': '/audio/music',
       '/v1/audio/transcriptions': '/audio/transcriptions',
       '/v1/videos/generations': '/videos/generations',
+      '/v1/videos/edits': '/videos/edits',
+      '/v1/videos/extensions': '/videos/extensions',
       '/v1/systemone': '/systemone',
       '/v1/search': '/search',
+      '/v1/scrape': '/scrape',
       '/v1/web/fetch': '/web/fetch',
     }
 
@@ -699,7 +1401,7 @@ Bun.serve({
       }
 
       const keyRow = rawKey
-        ? (db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null)
+        ? findApiKeyRow(rawKey)
         : null
       if (rawKey && !keyRow) {
         return json(
@@ -716,8 +1418,11 @@ Bun.serve({
         )
       }
 
-      const isDebugRequest = req.headers.get('x-gateway-debug') === '1'
       const requireLogin = Boolean(getAllSettings().requireLogin)
+      // Impersonating a user for the playground is only allowed for a real
+      // dashboard session; the header alone is client-controlled.
+      const isDebugRequest =
+        req.headers.get('x-gateway-debug') === '1' && requestSession(req).valid
       if (!keyRow && !isDebugRequest && requireLogin) {
         return json(
           {
@@ -802,22 +1507,32 @@ Bun.serve({
         }
       }
 
+      const unresolvedPlan =
+        !matchedPlan &&
+        (Boolean(String(keyRow?.planId || '').trim()) ||
+          (plans.length > 0 && Boolean(String(userRow?.planTier || '').trim())))
+      if (unresolvedPlan) {
+        return json(
+          { error: { message: 'The plan assigned to this API key no longer exists', type: 'permission_error' } },
+          403,
+          {
+            'X-Status': 'plan_not_found',
+            'X-User-Id': String(userRow?.id || 'guest'),
+            'X-Key-Id': String(keyRow?.id || 'none'),
+          },
+        )
+      }
       if (matchedPlan) {
-        const allowed = new Set<string>()
-        for (const m of (matchedPlan.allowedModels as string[]) || []) {
-          if (m) allowed.add(String(m).toLowerCase())
-        }
-        for (const r of (matchedPlan.modelRules as Array<{ model?: string }>) || []) {
-          if (r?.model) allowed.add(String(r.model).toLowerCase())
-        }
-        if (allowed.size > 0) {
+        const policy = planModelPolicy(matchedPlan)
+        if (!policy.allowAll) {
           const fullTarget = resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase() : requestedModel.toLowerCase()
           const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
           const isAllowed =
-            allowed.has(requestedModel.toLowerCase()) ||
-            allowed.has(fullTarget) ||
-            allowed.has(resolvedModelId.toLowerCase()) ||
-            (aliasLower !== '' && allowed.has(aliasLower))
+            policy.allowed.size > 0 &&
+            (policy.allowed.has(requestedModel.toLowerCase()) ||
+              policy.allowed.has(fullTarget) ||
+              policy.allowed.has(resolvedModelId.toLowerCase()) ||
+              (aliasLower !== '' && policy.allowed.has(aliasLower)))
           if (!isAllowed) {
             return json(
               {
@@ -865,13 +1580,9 @@ Bun.serve({
       }
 
       const effectiveRpm = Number(matchedPlan?.rpmLimit ?? keyRow?.rateLimitRpm ?? 0)
-      if (effectiveRpm > 0 && rawKey) {
-        const nowMs = Date.now()
-        const bucketKey = `${String(keyRow?.id || rawKey)}::${String(matchedPlan?.id || 'default')}`
-        const g = globalThis as unknown as { __rpmBuckets?: Map<string, number[]> }
-        if (!g.__rpmBuckets) g.__rpmBuckets = new Map()
-        const recent = (g.__rpmBuckets.get(bucketKey) || []).filter((ts) => nowMs - ts < 60_000)
-        if (recent.length >= effectiveRpm) {
+      if (effectiveRpm > 0 && (keyRow || userRow)) {
+        const bucketKey = `${String(keyRow?.id || userRow?.id || 'guest')}::${String(matchedPlan?.id || 'default')}`
+        if (!consumeRpmLimit(bucketKey, effectiveRpm)) {
           const custom429 = await resolveCustomStatusError(429)
           return json(
             {
@@ -888,8 +1599,6 @@ Bun.serve({
             },
           )
         }
-        recent.push(nowMs)
-        g.__rpmBuckets.set(bucketKey, recent)
       }
 
       // ── Entitlement enforcement ─────────────────────────────────────────
@@ -901,30 +1610,24 @@ Bun.serve({
         'X-Plan': String(matchedPlan?.name || 'None'),
         'X-Key-Id': String(keyRow?.id || 'manual'),
       }
-      if (keyRow?.expiresAt) {
-        const exp = new Date(String(keyRow.expiresAt)).getTime()
-        if (Number.isFinite(exp) && exp > 0 && exp < nowMs) {
-          return json(
-            { error: { message: 'API key expired', type: 'authentication_error' } },
-            401,
-            { ...quotaHeaders, 'X-Status': 'key_expired' },
-          )
-        }
+      if (isExpiredTimestamp(keyRow?.expiresAt)) {
+        return json(
+          { error: { message: 'API key expired', type: 'authentication_error' } },
+          401,
+          { ...quotaHeaders, 'X-Status': 'key_expired' },
+        )
       }
-      if (userRow?.planExpiresAt) {
-        const exp = new Date(String(userRow.planExpiresAt)).getTime()
-        if (Number.isFinite(exp) && exp > 0 && exp < nowMs) {
-          return json(
-            {
-              error: {
-                message: `Plan "${matchedPlan?.name || userRow.planTier || ''}" expired`,
-                type: 'permission_error',
-              },
+      if (isExpiredTimestamp(userRow?.planExpiresAt)) {
+        return json(
+          {
+            error: {
+              message: `Plan "${matchedPlan?.name || userRow.planTier || ''}" expired`,
+              type: 'permission_error',
             },
-            403,
-            { ...quotaHeaders, 'X-Status': 'plan_expired' },
-          )
-        }
+          },
+          403,
+          { ...quotaHeaders, 'X-Status': 'plan_expired' },
+        )
       }
       const grantUid = userRow?.id ? String(userRow.id) : ''
       const grantRows = grantUid
@@ -1002,7 +1705,9 @@ Bun.serve({
         providerConns.length > 0 ? providerConns : [null]
 
       const isPlaygroundDebug = isDebugRequest
-      const baseUrl = String(node?.baseUrl || conn?.baseUrl || '').trim()
+      const baseUrl = String(
+        node?.baseUrl || providerConns.find((c) => String(c.baseUrl || '').trim())?.baseUrl || '',
+      ).trim()
       const upstreamKey = String(conn?.apiKey || node?.apiKey || '').trim()
       const publicHeaders: Record<string, string> = {
         'X-User-Id': String(userRow?.id || 'guest'),
@@ -1049,19 +1754,22 @@ Bun.serve({
             : 'openai'
       const translateToOpenAI = pathname === '/v1/messages' && upstreamFormat === 'openai' && !isMultipart
       const effectiveSubpath = translateToOpenAI ? '/chat/completions' : upstreamSubpath
-      const endpoint = cleanBase.endsWith(effectiveSubpath) ? cleanBase : `${cleanBase}${effectiveSubpath}`
+      // Each connection may live on a different host; rebuild the URL per
+      // attempt instead of pinning the first connection's baseUrl.
+      const buildEndpoint = (candidate: Record<string, unknown> | null): string => {
+        const candidateBase = String(candidate?.baseUrl || node?.baseUrl || baseUrl)
+          .trim()
+          .replace(/\/+$/, '')
+        return candidateBase.endsWith(effectiveSubpath)
+          ? candidateBase
+          : `${candidateBase}${effectiveSubpath}`
+      }
+      const endpoint = buildEndpoint(conn ?? null)
       verifyHeaders['X-Upstream-Url'] = endpoint
       if (translateToOpenAI) verifyHeaders['X-Format-Translation'] = 'anthropic->openai'
-      const headers: Record<string, string> = {
-        ...((node?.customHeaders as Record<string, string>) || {}),
-      }
-      if (!isMultipart) {
-        headers['Content-Type'] = 'application/json'
-      }
       const isKeyless = !upstreamKey
-      if (!isKeyless) {
-        headers.Authorization = `Bearer ${upstreamKey}`
-      }
+      const headers = resolveUpstreamAuthHeaders(node, conn, upstreamKey)
+      if (!isMultipart) headers['Content-Type'] = 'application/json'
       const { project: _ignoredProject, plan: _ignoredPlan, ...cleanBody } = body
       const rawUpstreamPayload: Record<string, unknown> = {
         ...cleanBody,
@@ -1183,11 +1891,14 @@ Bun.serve({
         const timeoutMs = body.stream === true ? 600_000 : 60_000
         const upstreamRes = await fetchUpstreamWithConnections(
           resolvedProviderId,
-          endpoint,
+          buildEndpoint,
           {
             method: 'POST',
             body: upstreamBody,
             signal: AbortSignal.timeout(timeoutMs),
+            // Auth/custom headers are rebuilt for each connection inside the
+            // retry loop, so one account's header cannot leak into another.
+            headers: {},
           },
           connCandidates,
           node ?? null,
@@ -1197,7 +1908,7 @@ Bun.serve({
         const respContentType = (upstreamRes.headers.get('content-type') || '').toLowerCase()
         const isBinaryAudio =
           upstreamRes.ok &&
-          pathname === '/v1/audio/speech' &&
+          (pathname === '/v1/audio/speech' || pathname === '/v1/audio/music') &&
           !respContentType.includes('application/json')
 
         publicHeaders['X-Latency-Ms'] = String(latencyMs)
@@ -1259,6 +1970,12 @@ Bun.serve({
             status: upstreamRes.status,
             headers: {
               'Content-Type': respContentType || 'audio/mpeg',
+              ...(upstreamRes.headers.get('content-disposition')
+                ? { 'Content-Disposition': upstreamRes.headers.get('content-disposition') as string }
+                : {}),
+              ...(upstreamRes.headers.get('x-request-id')
+                ? { 'X-Request-Id': upstreamRes.headers.get('x-request-id') as string }
+                : {}),
               ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
             },
           })
@@ -1443,6 +2160,22 @@ Bun.serve({
       }
     }
 
+    // Management/media lanes that do not carry a model in the body. They use
+    // the same API-key, plan-expiry and provider-connection checks as the
+    // main proxy, then forward the upstream response without buffering it.
+    if (pathname === '/v1/audio/voices' && method === 'GET') {
+      return proxyUpstreamPassthrough(req, '/audio/voices', method)
+    }
+    if (pathname === '/v1/audio/sound-generation' && method === 'POST') {
+      return proxyUpstreamPassthrough(req, '/audio/sound-generation', method)
+    }
+    if (/^\/v1\/videos\/[^/]+$/.test(pathname) && method === 'GET' && !/^\/v1\/videos\/(generations|edits|extensions)$/.test(pathname)) {
+      return proxyUpstreamPassthrough(req, pathname.slice('/v1'.length), method)
+    }
+    if (/^\/v1\/(files|batches)(?:\/|$)/.test(pathname) && ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      return proxyUpstreamPassthrough(req, pathname.slice('/v1'.length), method)
+    }
+
     // Console Logs & Full Request/Response/Headers Traces
     if (pathname === '/api/translator/console-logs/level') {
       if (method === 'GET') {
@@ -1493,7 +2226,7 @@ Bun.serve({
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(corsOriginStore.getStore() ?? null),
         },
       })
     }
@@ -1563,6 +2296,11 @@ Bun.serve({
       const traceLogs = db.query('SELECT * FROM trace_logs ORDER BY time DESC LIMIT 200').all()
       const cacheEntries = db.query('SELECT * FROM cache_entries').all()
       const settings = getAllSettings()
+      // Sessions are short-lived credentials, not data worth restoring. A
+      // backup that carried them would hand out live dashboard access.
+      delete settings.authSession
+      delete settings.authSessions
+      delete settings.authSessionToken
       const resourceRows = db.query('SELECT collection, id, data, sortOrder, updatedAt FROM resources').all() as Array<{
         collection: string
         id: string
@@ -1760,6 +2498,9 @@ Bun.serve({
         }
       })()
 
+      // Backups may carry legacy plaintext keys and raw-key ids; normalize
+      // them immediately so the restored database is encrypted and hashed.
+      migrateApiKeyStorage()
       return json({ success: true, mode })
     }
 
@@ -2006,29 +2747,61 @@ Bun.serve({
       }
     }
 
-    // External Website Integration APIs (100% SQLite)
+    // External Website Integration APIs (100% SQLite). Every call is bound to
+    // one website so a secret holder cannot read or mutate another tenant.
+    let externalScope: WebsiteScope | null = null
     if (pathname.startsWith('/api/external/')) {
-      const allSettings = getAllSettings()
-      const expectedSecret =
-        process.env.EXTERNAL_API_SECRET ||
-        (typeof allSettings.externalApiSecret === 'string' ? allSettings.externalApiSecret.trim() : '')
-      if (expectedSecret) {
-        const headerSecret = req.headers.get('x-api-secret') || ''
-        const authHeader = req.headers.get('authorization') || ''
-        const bearerSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
-        if (headerSecret !== expectedSecret && bearerSecret !== expectedSecret) {
-          return json({ error: 'Unauthorized external API secret' }, 401)
+      let websiteId = String(
+        req.headers.get('x-website-id') || url.searchParams.get('websiteId') || '',
+      ).trim()
+      if (!websiteId && !['GET', 'HEAD', 'DELETE'].includes(method)) {
+        // Peek at a clone so the route handler can still read the real body.
+        try {
+          const preview = await readBody(req.clone())
+          websiteId = String(preview.websiteId || '').trim()
+        } catch {
+          // unreadable body: the handler will report the real error
         }
+      }
+      if (!websiteId) {
+        return json(
+          { error: 'websiteId is required (X-Website-Id header, query or body)', code: 'website_id_required' },
+          400,
+        )
+      }
+      externalScope = resolveWebsiteScope(websiteId)
+      if (!externalScope) {
+        return json({ error: 'Invalid websiteId', code: 'invalid_website_id' }, 400)
+      }
+      const { secret: expectedSecret } = resolveExternalApiSecret(externalScope.websiteId)
+      // These endpoints can create users and API keys, so an unset secret must
+      // fail closed instead of exposing the whole integration API.
+      if (!expectedSecret) {
+        return json(
+          {
+            error: `External API secret is not configured for website "${externalScope.websiteId}"`,
+            code: 'external_api_secret_required',
+          },
+          503,
+        )
+      }
+      const authHeader = req.headers.get('authorization') || ''
+      const providedSecret =
+        (req.headers.get('x-api-secret') || '').trim() ||
+        (req.headers.get('x-external-secret') || '').trim() ||
+        (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '')
+      if (!secretsMatch(providedSecret, expectedSecret)) {
+        return json({ error: 'Unauthorized external API secret' }, 401)
       }
     }
 
     if (pathname === '/api/external/plans' && method === 'GET') {
       const plans = await ensureSeeded('plans')
-      const websiteId = url.searchParams.get('websiteId')?.trim()
-      const filtered = websiteId
-        ? plans.filter((p) => !p.websiteId || String(p.websiteId) === websiteId)
-        : plans
-      return json({ ok: true, websiteId: websiteId || null, plans: filtered })
+      const scope = externalScope
+      const filtered = plans.filter(
+        (p) => !p.websiteId || (scope ? scope.keys.has(normalizeWebsiteKey(p.websiteId)) : false),
+      )
+      return json({ ok: true, websiteId: scope?.websiteId || null, plans: filtered })
     }
 
     if (
@@ -2040,11 +2813,16 @@ Bun.serve({
       if (!normalizedCode) {
         return json({ error: 'couponCode is required' }, 400)
       }
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
       const websiteId = typeof body.websiteId === 'string' ? body.websiteId.trim() : ''
+      if (websiteId && !scope.keys.has(normalizeWebsiteKey(websiteId))) {
+        return json({ error: 'websiteId does not match the authenticated website' }, 403)
+      }
       const plans = await ensureSeeded('plans')
-      const candidates = websiteId
-        ? plans.filter((p) => !p.websiteId || String(p.websiteId) === websiteId)
-        : plans
+      const candidates = plans.filter(
+        (p) => !p.websiteId || scope.keys.has(normalizeWebsiteKey(p.websiteId)),
+      )
 
       let matchedPlan: Record<string, unknown> | null = null
       let matchedCouponIdx = -1
@@ -2109,6 +2887,9 @@ Bun.serve({
         let existing = rawUserId
           ? (db.query('SELECT * FROM users WHERE id = ?').get(rawUserId) as Record<string, unknown> | null)
           : (db.query('SELECT * FROM users WHERE email = ?').get(rawEmail) as Record<string, unknown> | null)
+        if (existing && !userInWebsiteScope(existing, scope)) {
+          return json({ error: 'User not found' }, 404)
+        }
         const resolvedUserId = existing ? String(existing.id) : rawUserId || `usr-${Date.now()}`
         const expiresAt =
           matchedPlan.period === 'daily'
@@ -2132,7 +2913,7 @@ Bun.serve({
             expiresAt,
             Number(matchedPlan.limitTokens || 0),
             Number(matchedPlan.rpmLimit || 0),
-            websiteId || null,
+            scope.websiteId,
             nowIso,
             nowIso,
           )
@@ -2169,11 +2950,13 @@ Bun.serve({
         remainingUses: maxUses > 0 ? Math.max(0, maxUses - nextUsedCount) : null,
         plan: updatedPlan,
         user,
-        apiKeys,
+        apiKeys: publicApiKeyRows(apiKeys),
       })
     }
 
     if (pathname === '/api/external/users/sync' && method === 'POST') {
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
       const body = await readBody(req)
       const now = new Date().toISOString()
       const email = String(body.email || '').trim()
@@ -2184,6 +2967,9 @@ Bun.serve({
         : email
           ? (db.query('SELECT * FROM users WHERE email = ?').get(email) as Record<string, unknown> | null)
           : null
+      if (existing && !userInWebsiteScope(existing, scope)) {
+        return json({ error: 'User not found' }, 404)
+      }
       const userId = existing ? String(existing.id) : explicitId || `usr-${Date.now()}`
       if (!existing) {
         db.prepare(`
@@ -2196,7 +2982,7 @@ Bun.serve({
           String(body.planTier || 'Free'),
           Number(body.tokenBudget || 0),
           Number(body.rpmLimit || 0),
-          body.websiteId ? String(body.websiteId) : null,
+          scope.websiteId,
           now,
           now,
         )
@@ -2206,16 +2992,23 @@ Bun.serve({
         existing = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>
       }
       const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId)
-      return json({ ok: true, user: existing, apiKeys })
+      return json({ ok: true, websiteId: scope.websiteId, user: existing, apiKeys: publicApiKeyRows(apiKeys) })
     }
 
     if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/assign-plan') && method === 'POST') {
       const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/assign-plan'.length))
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
+      const targetUser = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
+      if (!targetUser || !userInWebsiteScope(targetUser, scope)) return json({ error: 'User not found' }, 404)
       const body = await readBody(req)
       const planId = String(body.planId || '').trim()
       const plans = await ensureSeeded('plans')
       const plan = plans.find((p) => String(p.id || '') === planId || String(p.name || '').toLowerCase() === planId.toLowerCase())
       if (!plan) return json({ error: 'Plan not found' }, 404)
+      if (plan.websiteId && !scope.keys.has(normalizeWebsiteKey(plan.websiteId))) {
+        return json({ error: 'Plan not found' }, 404)
+      }
       const now = new Date()
       const nowIso = now.toISOString()
       const expiresAt =
@@ -2243,11 +3036,15 @@ Bun.serve({
       )
       const user = db.query('SELECT * FROM users WHERE id = ?').get(userId)
       const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId)
-      return json({ ok: true, user, plan, apiKeys })
+      return json({ ok: true, user, plan, apiKeys: publicApiKeyRows(apiKeys) })
     }
 
     if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/grant') && method === 'POST') {
       const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/grant'.length))
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
+      const targetUser = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
+      if (!targetUser || !userInWebsiteScope(targetUser, scope)) return json({ error: 'User not found' }, 404)
       const body = await readBody(req)
       const now = new Date()
       const nowIso = now.toISOString()
@@ -2284,8 +3081,10 @@ Bun.serve({
 
     if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/quota') && method === 'GET') {
       const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/quota'.length))
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
       const user = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
-      if (!user) return json({ error: 'User not found' }, 404)
+      if (!user || !userInWebsiteScope(user, scope)) return json({ error: 'User not found' }, 404)
       const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId) as Array<Record<string, unknown>>
       const plans = await ensureSeeded('plans')
       const assignedPlan =
@@ -2296,16 +3095,19 @@ Bun.serve({
       const grants = grantRows.map((r) => JSON.parse(r.data))
       const allLimits = await ensureSeeded('limits')
       const limits = allLimits.filter((l) => String(l.userId || '') === userId)
-      return json({ ok: true, user, plan: assignedPlan, grants, limits, apiKeys })
+      return json({ ok: true, websiteId: scope.websiteId, user, plan: assignedPlan, grants, limits, apiKeys: publicApiKeyRows(apiKeys) })
     }
 
     if (pathname.startsWith('/api/external/users/') && pathname.endsWith('/keys') && method === 'POST') {
       const userId = decodeURIComponent(pathname.slice('/api/external/users/'.length, -'/keys'.length))
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
       const user = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
-      if (!user) return json({ error: 'User not found' }, 404)
+      if (!user || !userInWebsiteScope(user, scope)) return json({ error: 'User not found' }, 404)
       const body = await readBody(req)
       const now = new Date().toISOString()
       const rawKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : generateCrKey()
+      const id = newApiKeyId()
       const keyDisplay = maskKey(rawKey)
       const name = String(body.name || 'Website Key').trim()
       const planId = typeof body.planId === 'string' ? body.planId.trim() : null
@@ -2315,19 +3117,23 @@ Bun.serve({
         const plans = await ensureSeeded('plans')
         const plan = plans.find((p) => String(p.id || '') === planId)
         if (plan) {
+          if (plan.websiteId && !scope.keys.has(normalizeWebsiteKey(plan.websiteId))) {
+            return json({ error: 'Plan not found' }, 404)
+          }
           rateLimitRpm = Number(plan.rpmLimit || rateLimitRpm)
           tokenQuota = Number(plan.limitTokens || tokenQuota)
         }
       }
       db.prepare(`
         INSERT INTO api_keys (
-          id, key, keyDisplay, name, userId, machineId, isActive,
+          id, key, keyHash, keyDisplay, name, userId, machineId, isActive,
           rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
           tokenQuota, contextLimit, usedTokens, usedCount, expiresAt, createdAt
-        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, 0, ?, 0, 0, 0, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 0, ?, 0, 0, 0, ?, ?)
       `).run(
-        rawKey,
-        rawKey,
+        id,
+        encryptApiKey(rawKey),
+        hashApiKey(rawKey),
         keyDisplay,
         name,
         userId,
@@ -2339,23 +3145,24 @@ Bun.serve({
       )
       if (planId) {
         try {
-          db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(planId, rawKey)
+          db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(planId, id)
         } catch {}
       }
-      return json({ ok: true, id: rawKey, key: rawKey, keyDisplay, userId, planId, rateLimitRpm, tokenQuota })
+      return json({ ok: true, id, key: rawKey, keyDisplay, userId, planId, rateLimitRpm, tokenQuota })
     }
 
     // API Keys CRUD
     if (pathname === '/api/keys') {
       if (method === 'GET') {
-        const rows = db.query('SELECT * FROM api_keys ORDER BY createdAt DESC').all()
-        return json(rows)
+        const rows = db.query('SELECT * FROM api_keys ORDER BY createdAt DESC').all() as Array<Record<string, unknown>>
+        return json(rows.map(hydrateApiKeyRow))
       }
       if (method === 'POST') {
         const body = await readBody(req)
         const now = new Date().toISOString()
         const rawKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : generateCrKey()
-        const id = rawKey
+        const id = newApiKeyId()
+        const keyDisplay = maskKey(rawKey)
         const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Code Work'
         const userId = typeof body.userId === 'string' ? body.userId : null
         const machineId = typeof body.machineId === 'string' ? body.machineId : null
@@ -2364,13 +3171,24 @@ Bun.serve({
 
         db.prepare(`
           INSERT INTO api_keys (
-            id, key, keyDisplay, name, userId, machineId, isActive,
+            id, key, keyHash, keyDisplay, name, userId, machineId, isActive,
             rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
             tokenQuota, contextLimit, usedTokens, usedCount, createdAt
-          ) VALUES (?, ?, ?, ?, ?, ?, 1, 60, 100000, 8, ?, ?, 0, 0, ?)
-        `).run(id, rawKey, maskKey(rawKey), name, userId, machineId, tokenQuota, contextLimit, now)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 60, 100000, 8, ?, ?, 0, 0, ?)
+        `).run(
+          id,
+          encryptApiKey(rawKey),
+          hashApiKey(rawKey),
+          keyDisplay,
+          name,
+          userId,
+          machineId,
+          tokenQuota,
+          contextLimit,
+          now,
+        )
 
-        return json({ success: true, id, key: rawKey })
+        return json({ success: true, id, key: rawKey, keyDisplay })
       }
     }
 
@@ -2398,7 +3216,9 @@ Bun.serve({
 
       if (action === 'rotate' && method === 'POST') {
         const newKey = generateCrKey()
-        const res = db.prepare('UPDATE api_keys SET key = ?, keyDisplay = ? WHERE id = ?').run(newKey, maskKey(newKey), keyId)
+        const res = db
+          .prepare('UPDATE api_keys SET key = ?, keyHash = ?, keyDisplay = ? WHERE id = ?')
+          .run(encryptApiKey(newKey), hashApiKey(newKey), maskKey(newKey), keyId)
         if (res.changes === 0) return json({ error: 'api key not found' }, 404)
         return json({ status: 'ok', id: keyId, key: newKey })
       }
@@ -2510,18 +3330,13 @@ Bun.serve({
     // Settings (SQLite only)
     if (pathname === '/api/settings') {
       if (method === 'GET') {
-        const all = { ...getAllSettings() }
-        const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
-        delete all.adminPasswordHash
-        delete all.adminPassword
-        delete all.authSessionToken
-        delete all.currentPassword
-        delete all.newPassword
+        const { settings, externalApiSecretSet, hasPassword } = redactSettings(getAllSettings())
         return json({
           customProvidersAllowed: true,
-          requireLogin: false,
+          requireLogin: Boolean(settings.requireLogin),
           hasPassword,
-          ...all,
+          externalApiSecretSet,
+          ...settings,
         })
       }
       if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
@@ -2544,17 +3359,32 @@ Bun.serve({
           const hashed = await Bun.password.hash(body.newPassword)
           upsert.run('adminPasswordHash', JSON.stringify(hashed))
           db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run('adminPassword', 'currentPassword', 'newPassword')
+          const current = requestSession(req)
+          writeAdminSessions(current.valid ? readAdminSessions().filter((s) => s.token === current.token) : [])
+          db.prepare('DELETE FROM settings WHERE key = ?').run('authSession')
         }
         for (const [k, v] of Object.entries(body)) {
-          if (k === 'currentPassword' || k === 'newPassword' || k === 'adminPassword' || k === 'adminPasswordHash' || k === 'authSessionToken') continue
+          if (
+            k === 'currentPassword' ||
+            k === 'newPassword' ||
+            k === 'adminPassword' ||
+            k === 'adminPasswordHash' ||
+            k === 'authSession' ||
+            k === 'authSessions' ||
+            k === 'authSessionToken'
+          ) {
+            continue
+          }
           upsert.run(k, JSON.stringify(v))
         }
         const refreshed = { ...getAllSettings() }
-        const hasPassword = Boolean(refreshed.adminPasswordHash || refreshed.adminPassword || process.env.ADMIN_PASSWORD)
-        delete refreshed.adminPasswordHash
-        delete refreshed.adminPassword
-        delete refreshed.authSessionToken
-        return json({ success: true, hasPassword, ...refreshed })
+        const { settings, externalApiSecretSet, hasPassword } = redactSettings(refreshed)
+        return json({
+          success: true,
+          hasPassword,
+          externalApiSecretSet,
+          ...settings,
+        })
       }
     }
 
@@ -3327,7 +4157,7 @@ Bun.serve({
         return json({
           requireLogin: Boolean(all.requireLogin),
           tunnelDashboardAccess: Boolean(all.tunnelDashboardAccess),
-          authenticated: true,
+          authenticated: requestSession(req).valid,
         })
       }
       if (method === 'POST' || method === 'PUT') {
@@ -3623,7 +4453,9 @@ Bun.serve({
 
     if (pathname.startsWith('/api/plans/') && pathname.endsWith('/keys') && method === 'GET') {
       const planId = decodeURIComponent(pathname.slice('/api/plans/'.length, -'/keys'.length))
-      const keys = db.query('SELECT * FROM api_keys WHERE planId = ? ORDER BY createdAt DESC').all(planId)
+      const keys = (db.query('SELECT * FROM api_keys WHERE planId = ? ORDER BY createdAt DESC').all(planId) as Array<
+        Record<string, unknown>
+      >).map(hydrateApiKeyRow)
       return json({ keys })
     }
 
@@ -3643,11 +4475,17 @@ Bun.serve({
       if (res) return res
     }
 
-    // Auth Login / Logout / Status / Change Password (SQLite settings with Bun.password hashing & 30-min session)
-    const SESSION_TTL_SECONDS = 30 * 60
-    const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000
-
+    // Auth Login / Logout / Status / Change Password (SQLite settings with Bun.password hashing & 30-min sessions)
     if (pathname === '/api/auth/login' && method === 'POST') {
+      const clientKey = loginClientKey(req, server)
+      const limit = loginLimitState(clientKey)
+      if (limit.blocked) {
+        return json(
+          { error: `Too many failed login attempts. Try again in ${limit.retryAfter}s.` },
+          429,
+          { 'Retry-After': String(limit.retryAfter) },
+        )
+      }
       const body = await readBody(req)
       const all = getAllSettings()
       const storedHash = typeof all.adminPasswordHash === 'string' ? all.adminPasswordHash : ''
@@ -3660,11 +4498,20 @@ Bun.serve({
         if (storedHash) return await Bun.password.verify(candidate, storedHash)
         if (legacyPlain) return candidate === legacyPlain
         if (envPlain) return candidate === envPlain
-        return true
+        return false
       }
 
       const hasPassword = Boolean(storedHash || legacyPlain || envPlain)
+      // A fresh install has no password. The login view handles this by asking
+      // for a new password; a plain login must never succeed with any input.
+      if (!hasPassword && !newPassword) {
+        return json(
+          { error: 'Admin password is not configured. Create one to continue.', requiresPasswordSetup: true },
+          401,
+        )
+      }
       if (hasPassword && !(await verifyPw(password))) {
+        recordLoginFailure(clientKey)
         return json({ error: 'Invalid password' }, 401)
       }
       if (newPassword) {
@@ -3675,25 +4522,24 @@ Bun.serve({
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('adminPasswordHash', JSON.stringify(hashed))
         db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run('adminPassword', 'currentPassword', 'newPassword')
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('requireLogin', JSON.stringify(true))
+        // A password change invalidates every session issued for the old one.
+        db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run('authSessions', 'authSession')
       } else if (legacyPlain && password === legacyPlain) {
         const hashed = await Bun.password.hash(password)
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('adminPasswordHash', JSON.stringify(hashed))
         db.prepare('DELETE FROM settings WHERE key = ?').run('adminPassword')
       }
 
-      const token = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+      const token = `sess-${crypto.randomUUID()}`
       const expiresAt = Date.now() + SESSION_TTL_MS
-      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
-        'authSession',
-        JSON.stringify({ token, expiresAt }),
+      clearLoginFailures(clientKey)
+      writeAdminSessions(
+        addSession(readAdminSessions(), { token, expiresAt, createdAt: Date.now() }, MAX_ADMIN_SESSIONS),
       )
-      return new Response(JSON.stringify({ success: true, ok: true, authenticated: true, token, expiresAt }), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Set-Cookie': `fr_session=${token}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax`,
-          'Access-Control-Allow-Origin': '*',
-        },
+      db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run('authSession', 'authSessionToken')
+      const secure = isHttpsRequest(req) ? '; Secure' : ''
+      return json({ success: true, ok: true, authenticated: true, expiresAt }, 200, {
+        'Set-Cookie': `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax${secure}`,
       })
     }
     if (pathname === '/api/auth/change-password' && method === 'POST') {
@@ -3715,36 +4561,32 @@ Bun.serve({
       const hashed = await Bun.password.hash(newPassword)
       db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('adminPasswordHash', JSON.stringify(hashed))
       db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run('adminPassword', 'currentPassword', 'newPassword')
+      // Keep the caller's session, drop every other one.
+      const current = requestSession(req)
+      writeAdminSessions(current.valid ? readAdminSessions().filter((s) => s.token === current.token) : [])
+      db.prepare('DELETE FROM settings WHERE key = ?').run('authSession')
       return json({ success: true, ok: true })
     }
     if (pathname === '/api/auth/logout' && method === 'POST') {
+      const token = requestSession(req).token
+      writeAdminSessions(removeSession(readAdminSessions(), token))
       db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run('authSession', 'authSessionToken')
-      return new Response(JSON.stringify({ ok: true, authenticated: false }), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Set-Cookie': 'fr_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax',
-          'Access-Control-Allow-Origin': '*',
-        },
+      const secure = isHttpsRequest(req) ? '; Secure' : ''
+      return json({ ok: true, authenticated: false }, 200, {
+        'Set-Cookie': `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`,
       })
     }
     if (pathname === '/api/auth/status') {
       const all = getAllSettings()
       const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
-      const cookie = req.headers.get('cookie') || ''
-      const sess = all.authSession as { token?: string; expiresAt?: number } | undefined
-      const sessionValid =
-        Boolean(sess?.token) &&
-        typeof sess?.expiresAt === 'number' &&
-        sess.expiresAt > Date.now() &&
-        cookie.includes(`fr_session=${sess.token}`)
+      const session = requestSession(req)
       return json({
-        authenticated: sessionValid,
-        requireLogin: true,
+        authenticated: session.valid,
+        requireLogin: Boolean(all.requireLogin),
         hasPassword,
-        defaultPasswordActive: false,
+        defaultPasswordActive: all.adminPasswordHash === DEFAULT_ADMIN_PASSWORD_HASH,
         authMode: 'password',
-        sessionExpiresAt: sessionValid ? sess?.expiresAt : null,
+        sessionExpiresAt: session.expiresAt,
       })
     }
 
@@ -3972,6 +4814,10 @@ Bun.serve({
       }
       if (!hostname || !port || Number.isNaN(port) || port <= 0) {
         return json({ ok: false, id, valid: false, error: 'Proxy pool not found or missing endpoint' }, 400)
+      }
+      const hostGate = await checkUpstreamHost(hostname)
+      if (!hostGate.ok) {
+        return json({ ok: false, id, valid: false, error: 'Blocked private/internal address' }, 400)
       }
       const result = await new Promise<{ ok: boolean; latencyMs?: number; error?: string }>((resolve) => {
         const start = Date.now()
@@ -4536,6 +5382,7 @@ Bun.serve({
     if (webAsset) return webAsset
 
     return json({ error: `Route not found: ${method} ${pathname}` }, 404)
+    })
   },
 })
 
@@ -5124,6 +5971,18 @@ async function fetchWithProviderProxy(
   init: RequestInit,
   isKeyless = false,
 ): Promise<Response> {
+  const gate = await checkUpstreamUrl(targetUrl)
+  if (!gate.ok) {
+    return new Response(
+      JSON.stringify({
+        error: {
+          message: `Blocked upstream target (${gate.reason || 'not allowed'})`,
+          type: 'ssrf_blocked',
+        },
+      }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    )
+  }
   const { primaryProxyUrl, fallbackProxyUrls, autoFallbackOnLimit, rotationTrigger, fallbackConditions } =
     resolveProviderProxyUrls(providerId, isKeyless)
   const shouldRotate = autoFallbackOnLimit || isKeyless || rotationTrigger === 'on_limit'
@@ -5159,10 +6018,37 @@ async function fetchWithProviderProxy(
  * one of them is rate limited, unauthorized or failing. Each attempt rebuilds
  * the auth headers from that connection's key.
  */
+function resolveUpstreamAuthHeaders(
+  node: Record<string, unknown> | null,
+  conn: Record<string, unknown> | null,
+  upstreamKey: string,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...((node?.customHeaders as Record<string, string>) || {}),
+    ...((conn?.customHeaders as Record<string, string>) || {}),
+  }
+  if (!upstreamKey) return headers
+  // A custom Authorization/x-api-key header wins: some media providers reject
+  // the default Bearer auth. Nodes can also declare the exact header/scheme.
+  const hasCustomAuth = Object.keys(headers).some((name) => {
+    const lower = name.toLowerCase()
+    return lower === 'authorization' || lower === 'x-api-key'
+  })
+  if (hasCustomAuth) return headers
+  const headerName = String(conn?.apiKeyHeader || node?.apiKeyHeader || '').trim()
+  const scheme = String(conn?.authScheme || node?.authScheme || 'bearer').trim().toLowerCase()
+  if (headerName) {
+    headers[headerName] = scheme === 'raw' || scheme === 'none' ? upstreamKey : `${scheme} ${upstreamKey}`
+  } else {
+    headers.Authorization = `Bearer ${upstreamKey}`
+  }
+  return headers
+}
+
 async function fetchUpstreamWithConnections(
   providerId: string,
-  endpoint: string,
-  init: { method: string; body: string | FormData; signal: AbortSignal },
+  endpoint: string | ((candidate: Record<string, unknown> | null) => string),
+  init: { method: string; body?: string | FormData; signal: AbortSignal; headers?: Record<string, string> },
   candidates: Array<Record<string, unknown> | null>,
   node: Record<string, unknown> | null,
   isMultipart: boolean,
@@ -5180,18 +6066,20 @@ async function fetchUpstreamWithConnections(
 
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i]
+    const targetEndpoint = typeof endpoint === 'function' ? endpoint(candidate) : endpoint
     const upstreamKey = String(candidate?.apiKey || node?.apiKey || '').trim()
-    const headers: Record<string, string> = {
-      ...((node?.customHeaders as Record<string, string>) || {}),
+    const headers = { ...(init.headers || {}), ...resolveUpstreamAuthHeaders(node, candidate, upstreamKey) }
+    // Only declare JSON when there is actually a body. GET/DELETE requests
+    // should not look like they are uploading JSON.
+    if (!isMultipart && init.body !== undefined && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json'
     }
-    if (!isMultipart) headers['Content-Type'] = 'application/json'
-    if (upstreamKey) headers.Authorization = `Bearer ${upstreamKey}`
     const hasNext = autoFallback && i < candidates.length - 1
     try {
       const res = await fetchWithProviderProxy(
         providerId,
-        endpoint,
-        { ...init, headers },
+        targetEndpoint,
+        { method: init.method, body: init.body, signal: init.signal, headers },
         !upstreamKey,
       )
       if (res.ok || !hasNext || !shouldRotateOnStatus(res.status, fallbackConditions)) {
@@ -5205,6 +6093,351 @@ async function fetchUpstreamWithConnections(
   }
   if (lastResponse) return lastResponse
   throw lastError instanceof Error ? lastError : new Error('Upstream request failed')
+}
+
+async function resolvePassthroughProvider(providerHint: string): Promise<{
+  providerId: string
+  node: Record<string, unknown> | null
+  conns: Array<Record<string, unknown>>
+}> {
+  const nodes = await ensureSeeded('provider-nodes')
+  const connections = (await ensureSeeded('connections')).filter((c) => c.isActive !== false)
+  const hint = providerHint.trim().toLowerCase()
+  const matchesProvider = (c: Record<string, unknown>) =>
+    String(c.provider || '').toLowerCase() === hint ||
+    String(c.name || '').toLowerCase() === hint ||
+    (hint !== '' && String(c.name || '').toLowerCase().includes(hint))
+  let conns = hint ? connections.filter(matchesProvider) : []
+  let node = hint
+    ? nodes.find((n) => [n.id, n.prefix, n.name].some((v) => String(v || '').toLowerCase() === hint))
+    : undefined
+  if (conns.length === 0 && node) {
+    conns = connections.filter(
+      (c) => String(c.provider || '').toLowerCase() === String(node?.id || '').toLowerCase(),
+    )
+  }
+  if (conns.length === 0) {
+    const first = connections.find((c) => String(c.baseUrl || '').trim()) || connections[0]
+    if (first) {
+      conns = [first]
+      node =
+        nodes.find((n) => String(n.id || '').toLowerCase() === String(first.provider || '').toLowerCase()) ||
+        node
+    }
+  }
+  if (!node) node = nodes.find((n) => String(n.baseUrl || '').trim())
+  return {
+    providerId: String(node?.id || conns[0]?.provider || '').trim(),
+    node: node ?? null,
+    conns,
+  }
+}
+
+/**
+ * Sliding-window RPM counter backed by SQLite, so limits survive restarts and
+ * are shared by every process using the same database. The insert happens
+ * first: concurrent callers each get a row, and any caller over the limit
+ * removes its own row again.
+ */
+function consumeRpmLimit(bucketKey: string, limit: number, nowMs = Date.now()): boolean {
+  if (!(limit > 0)) return true
+  const windowStart = nowMs - 60_000
+  const info = db.prepare('INSERT INTO rate_limit_events (bucket, ts) VALUES (?, ?)').run(bucketKey, nowMs)
+  const row = db
+    .query('SELECT COUNT(*) as cnt FROM rate_limit_events WHERE bucket = ? AND ts > ?')
+    .get(bucketKey, windowStart) as { cnt?: number } | null
+  db.prepare('DELETE FROM rate_limit_events WHERE ts <= ?').run(windowStart)
+  if (Number(row?.cnt || 0) > limit) {
+    db.prepare('DELETE FROM rate_limit_events WHERE rowid = ?').run(info.lastInsertRowid)
+    return false
+  }
+  return true
+}
+
+function isExpiredTimestamp(value: unknown): boolean {
+  if (value === null || value === undefined) return false
+  const raw = String(value).trim()
+  // Empty/"0"/"never" mean "no expiry". Anything else that cannot be parsed is
+  // treated as expired so a typo cannot silently disable the check.
+  if (!raw || raw === '0' || raw.toLowerCase() === 'never') return false
+  const ts = Date.parse(raw)
+  if (!Number.isFinite(ts)) return true
+  return ts < Date.now()
+}
+
+/**
+ * Forwards management/media endpoints (files, batches, voices, sound effects)
+ * that have no model lane. The provider is taken from X-Provider(-Id) or the
+ * query string, otherwise the first active connection is used.
+ */
+function recordUsageEvent(ctx: {
+  userId?: unknown
+  apiKeyId?: unknown
+  provider: string
+  model: string
+  promptTokens?: number
+  completionTokens?: number
+  latencyMs: number
+  status: number
+}): void {
+  const promptTokens = Math.max(0, Number(ctx.promptTokens || 0))
+  const completionTokens = Math.max(0, Number(ctx.completionTokens || 0))
+  const total = promptTokens + completionTokens
+  const billable = ctx.status >= 200 && ctx.status < 400 ? total : 0
+  const nowIso = new Date().toISOString()
+  try {
+    db.prepare(
+      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)',
+    ).run(
+      `ul_${Date.now()}_${randomBytes(4).toString('hex')}`,
+      ctx.userId ? String(ctx.userId) : null,
+      ctx.apiKeyId ? String(ctx.apiKeyId) : null,
+      ctx.provider || 'direct',
+      ctx.model || 'media',
+      promptTokens,
+      completionTokens,
+      ctx.latencyMs,
+      ctx.status,
+      nowIso,
+    )
+    if (ctx.userId && billable > 0) {
+      db.prepare('UPDATE users SET tokensUsed = COALESCE(tokensUsed, 0) + ?, updatedAt = ? WHERE id = ?').run(
+        billable,
+        nowIso,
+        String(ctx.userId),
+      )
+    }
+    if (ctx.apiKeyId) {
+      db.prepare(
+        'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
+      ).run(billable, String(ctx.apiKeyId))
+    }
+  } catch {
+    // Usage accounting is best effort and must never fail the request.
+  }
+}
+
+async function proxyUpstreamPassthrough(req: Request, subpath: string, method: string): Promise<Response> {
+  const started = Date.now()
+  const auth = req.headers.get('authorization') || ''
+  const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
+  const keyRow = rawKey ? findApiKeyRow(rawKey) : null
+  if (rawKey && !keyRow) {
+    return json({ error: { message: 'Invalid API key', type: 'authentication_error' } }, 401, {
+      'X-Status': 'invalid_api_key',
+    })
+  }
+  if (rawKey && keyRow && keyRow.isActive === 0) {
+    return json({ error: { message: 'API key is disabled', type: 'authentication_error' } }, 401, {
+      'X-Status': 'key_disabled',
+      'X-Key-Id': String(keyRow.id || ''),
+    })
+  }
+  const requireLogin = Boolean(getAllSettings().requireLogin)
+  const isDebugRequest =
+    req.headers.get('x-gateway-debug') === '1' && requestSession(req).valid
+  if (!keyRow && !isDebugRequest && requireLogin) {
+    return json(
+      {
+        error: {
+          message: 'API key required. Pass it as Authorization: Bearer <key>',
+          type: 'authentication_error',
+        },
+      },
+      401,
+      { 'X-Status': 'api_key_required' },
+    )
+  }
+  const headerUserId = isDebugRequest ? String(req.headers.get('x-user-id') || '').trim() : ''
+  const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
+  const userRow = resolvedUserId
+    ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
+    : null
+  if (userRow?.isBanned) {
+    return json({ error: { message: 'User account is banned', type: 'permission_error' } }, 403, {
+      'X-Status': 'user_banned',
+      'X-User-Id': String(userRow.id || ''),
+    })
+  }
+  if (isExpiredTimestamp(keyRow?.expiresAt)) {
+    return json({ error: { message: 'API key expired', type: 'authentication_error' } }, 401, {
+      'X-Status': 'key_expired',
+    })
+  }
+  if (isExpiredTimestamp(userRow?.planExpiresAt)) {
+    return json({ error: { message: 'Plan expired', type: 'permission_error' } }, 403, {
+      'X-Status': 'plan_expired',
+    })
+  }
+  // Every passthrough lane (files, videos, voices, audio, batches) spends on
+  // the same user/key budgets, so enforce them before forwarding anything.
+  const budget = Number(userRow?.tokenBudget || 0)
+  const used = Number(userRow?.tokensUsed || 0)
+  if (budget > 0 && used >= budget) {
+    return json({ error: { message: 'Token budget exhausted', type: 'quota_exceeded' } }, 403, {
+      'X-Status': 'quota_exhausted',
+    })
+  }
+  const quota = Number(keyRow?.tokenQuota || 0)
+  const keyUsed = Number(keyRow?.usedTokens || 0)
+  if (quota > 0 && keyUsed >= quota) {
+    return json({ error: { message: 'API key token quota exhausted', type: 'quota_exceeded' } }, 403, {
+      'X-Status': 'key_quota_exhausted',
+    })
+  }
+
+  const plans = await ensureSeeded('plans')
+  const matchedPlan =
+    (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
+    (userRow?.planTier
+      ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
+      : null)
+  const unresolvedPlan =
+    !matchedPlan &&
+    (Boolean(String(keyRow?.planId || '').trim()) ||
+      (plans.length > 0 && Boolean(String(userRow?.planTier || '').trim())))
+  if (unresolvedPlan) {
+    return json({ error: { message: 'The plan assigned to this API key no longer exists', type: 'permission_error' } }, 403, {
+      'X-Status': 'plan_not_found',
+    })
+  }
+  const effectiveRpm = Number(matchedPlan?.rpmLimit ?? keyRow?.rateLimitRpm ?? 0)
+  if (effectiveRpm > 0 && (keyRow || userRow)) {
+    const bucketKey = `${String(keyRow?.id || userRow?.id || 'guest')}::${String(matchedPlan?.id || 'default')}`
+    if (!consumeRpmLimit(bucketKey, effectiveRpm)) {
+      return json(
+        {
+          error: {
+            message: `Rate limit exceeded (${effectiveRpm} RPM)`,
+            type: 'rate_limit_error',
+          },
+        },
+        429,
+        { 'X-Status': 'rate_limited', 'X-Key-Id': String(keyRow?.id || 'manual') },
+      )
+    }
+  }
+
+  const url = new URL(req.url)
+  const providerHint =
+    req.headers.get('x-provider-id') ||
+    req.headers.get('x-provider') ||
+    url.searchParams.get('provider') ||
+    ''
+  const { providerId, node, conns } = await resolvePassthroughProvider(providerHint)
+  const baseUrl = String(
+    conns.find((c) => String(c.baseUrl || '').trim())?.baseUrl || node?.baseUrl || '',
+  ).trim()
+  if (!baseUrl) {
+    return json(
+      { error: { message: 'No upstream provider connection configured', type: 'upstream_not_configured' } },
+      400,
+      { 'X-Status': 'no_upstream_baseurl' },
+    )
+  }
+
+  const contentType = (req.headers.get('content-type') || '').toLowerCase()
+  const isMultipart = contentType.includes('multipart/form-data')
+  let body: string | FormData | undefined
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+    if (isMultipart) {
+      body = (await req.formData().catch(() => null)) ?? undefined
+      if (!body) {
+        return json(
+          { error: { message: 'Invalid multipart/form-data body', type: 'invalid_request_error' } },
+          400,
+        )
+      }
+    } else {
+      body = await req.text()
+    }
+  } else if (method === 'DELETE') {
+    const text = await req.text().catch(() => '')
+    if (text) body = text
+  }
+
+  const forwardedQuery = new URLSearchParams(url.searchParams)
+  forwardedQuery.delete('provider')
+  const query = forwardedQuery.toString()
+  const buildEndpoint = (candidate: Record<string, unknown> | null): string => {
+    const candidateBase = String(candidate?.baseUrl || node?.baseUrl || baseUrl)
+      .trim()
+      .replace(/\/+$/, '')
+    return `${candidateBase}${subpath}${query ? `?${query}` : ''}`
+  }
+  const headers: Record<string, string> = { Accept: req.headers.get('accept') || 'application/json' }
+  // FormData must let fetch generate its own multipart boundary; reusing the
+  // incoming Content-Type would send a boundary that no longer matches.
+  if (body !== undefined && contentType && !isMultipart) headers['Content-Type'] = contentType
+  const range = req.headers.get('range')
+  if (range) headers.Range = range
+
+  try {
+    const upstreamRes = await fetchUpstreamWithConnections(
+      providerId,
+      buildEndpoint,
+      { method, body, signal: AbortSignal.timeout(120_000), headers },
+      conns.length > 0 ? conns : [null],
+      node,
+      isMultipart,
+    )
+    const latencyMs = Date.now() - started
+    let promptTokens = 0
+    let completionTokens = 0
+    if ((upstreamRes.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+      const payload = (await upstreamRes.clone().json().catch(() => null)) as Record<string, unknown> | null
+      const usage = (payload?.usage || {}) as Record<string, unknown>
+      promptTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0)
+      completionTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0)
+    }
+    recordUsageEvent({
+      userId: userRow?.id,
+      apiKeyId: keyRow?.id,
+      provider: providerId || 'direct',
+      model: req.headers.get('x-model') || subpath.replace(/^\//, '') || 'media',
+      promptTokens,
+      completionTokens,
+      latencyMs,
+      status: upstreamRes.status,
+    })
+    const outHeaders = new Headers(corsHeaders(corsOriginStore.getStore() ?? null))
+    for (const name of [
+      'content-type',
+      'content-disposition',
+      'content-length',
+      'x-request-id',
+      'openai-processing-ms',
+      'retry-after',
+    ]) {
+      const value = upstreamRes.headers.get(name)
+      if (value) outHeaders.set(name, value)
+    }
+    outHeaders.set('X-Upstream-Provider', providerId || 'direct')
+    return new Response(method === 'HEAD' ? null : upstreamRes.body, {
+      status: upstreamRes.status,
+      statusText: upstreamRes.statusText,
+      headers: outHeaders,
+    })
+  } catch (err) {
+    recordUsageEvent({
+      userId: userRow?.id,
+      apiKeyId: keyRow?.id,
+      provider: providerId || 'direct',
+      model: req.headers.get('x-model') || subpath.replace(/^\//, '') || 'media',
+      latencyMs: Date.now() - started,
+      status: 502,
+    })
+    return json(
+      {
+        error: {
+          message: err instanceof Error ? err.message : 'Upstream request failed',
+          type: 'upstream_error',
+        },
+      },
+      502,
+      { 'X-Status': 'upstream_error' },
+    )
+  }
 }
 
 /**
