@@ -1,13 +1,17 @@
 import { Database } from 'bun:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { lookup } from 'node:dns/promises'
 import { PROVIDER_BASE_URLS } from './providerBaseUrls'
+// Bun embeds JSON imports in the compiled output, so a bundled server keeps
+// the provider catalog even when web/src is not part of the deployment.
+// @ts-expect-error JSON modules are resolved by Bun at build time.
+import bundledProviderCatalog from '../web/src/api/providerCatalogData.json'
 import {
   addSession,
   corsHeaders,
@@ -285,7 +289,608 @@ for (const [column, definition] of [
 }
 db.exec('CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(keyHash)')
 
+// Cache entries gained a stored response and lifetime so the semantic cache
+// can actually serve hits instead of only counting rows.
+for (const [column, definition] of [
+  ['misses', 'INTEGER NOT NULL DEFAULT 0'],
+  ['expiresAt', 'TEXT'],
+  ['response', 'TEXT'],
+] as const) {
+  const columns = db.query('PRAGMA table_info(cache_entries)').all() as Array<{ name?: string }>
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE cache_entries ADD COLUMN ${column} ${definition}`)
+  }
+}
+
 let cachedProviderCatalog: unknown = null
+
+// The catalog lives in web/src during development, but production ships only
+// web/dist (or a bundled server), so resolve every layout we may run in.
+function resolveProviderCatalogPath(): string {
+  const candidates = [
+    String(process.env.FINALROUTER_PROVIDER_CATALOG || '').trim(),
+    path.resolve(import.meta.dir, 'providerCatalogData.json'),
+    path.resolve(import.meta.dir, '../web/src/api/providerCatalogData.json'),
+    path.resolve(WEB_DIST, 'providerCatalogData.json'),
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  throw new Error(
+    `Provider catalog not found. Checked: ${candidates.join(', ')}. ` +
+      'Set FINALROUTER_PROVIDER_CATALOG or ship providerCatalogData.json next to the server.',
+  )
+}
+
+function loadProviderCatalog(): unknown {
+  try {
+    return JSON.parse(readFileSync(resolveProviderCatalogPath(), 'utf8'))
+  } catch {
+    return bundledProviderCatalog
+  }
+}
+
+// Exact-match semantic cache. The memory map is a hot layer in front of the
+// cache_entries table; entries expire and are bounded so a long run cannot grow
+// without limit.
+const semanticCacheMemory = new Map<string, { payload: unknown; expiresAt: number }>()
+const SEMANTIC_CACHE_MEMORY_MAX = 500
+
+function semanticCacheTtlMs(settings: Record<string, unknown>): number {
+  const raw = Number(settings.semanticCacheTtlMs)
+  return Number.isFinite(raw) && raw > 0 ? raw : 60 * 60 * 1000
+}
+
+function semanticCacheKey(
+  scope: string,
+  provider: string,
+  model: string,
+  pathname: string,
+  payload: unknown,
+): string {
+  return createHash('sha256')
+    .update(`${scope}|${provider}|${model}|${pathname}|${JSON.stringify(payload)}`)
+    .digest('hex')
+}
+
+function rememberSemanticCache(key: string, payload: unknown, expiresAt: number): void {
+  if (semanticCacheMemory.size >= SEMANTIC_CACHE_MEMORY_MAX) {
+    const oldest = semanticCacheMemory.keys().next().value
+    if (oldest) semanticCacheMemory.delete(oldest)
+  }
+  semanticCacheMemory.set(key, { payload, expiresAt })
+}
+
+function lookupSemanticCache(key: string): { payload: unknown } | null {
+  const memoryHit = semanticCacheMemory.get(key)
+  if (memoryHit) {
+    if (memoryHit.expiresAt > Date.now()) return { payload: memoryHit.payload }
+    semanticCacheMemory.delete(key)
+  }
+  const row = db.query('SELECT response, expiresAt FROM cache_entries WHERE id = ?').get(key) as
+    | { response?: string | null; expiresAt?: string | null }
+    | null
+  if (!row?.response) return null
+  const expiresAt = row.expiresAt ? Date.parse(row.expiresAt) : Number.POSITIVE_INFINITY
+  if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    db.prepare('DELETE FROM cache_entries WHERE id = ?').run(key)
+    return null
+  }
+  try {
+    const payload = JSON.parse(row.response) as unknown
+    rememberSemanticCache(key, payload, Number.isFinite(expiresAt) ? expiresAt : Date.now() + 60 * 60 * 1000)
+    return { payload }
+  } catch {
+    return null
+  }
+}
+
+function storeSemanticCache(
+  key: string,
+  provider: string,
+  model: string,
+  payload: unknown,
+  ttlMs: number,
+): void {
+  const now = new Date()
+  const expiresAt = new Date(now.getTime() + ttlMs).toISOString()
+  db.prepare(
+    `INSERT INTO cache_entries (id, provider, model, promptHash, hits, misses, savedTokens, createdAt, updatedAt, expiresAt, response)
+     VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET response = excluded.response, expiresAt = excluded.expiresAt, updatedAt = excluded.updatedAt`,
+  ).run(key, provider, model, key, now.toISOString(), now.toISOString(), expiresAt, JSON.stringify(payload))
+  rememberSemanticCache(key, payload, Date.parse(expiresAt))
+}
+
+function recordSemanticCacheHit(key: string, savedTokens: number): void {
+  db.prepare(
+    'UPDATE cache_entries SET hits = hits + 1, savedTokens = savedTokens + ?, updatedAt = ? WHERE id = ?',
+  ).run(Math.max(0, savedTokens), new Date().toISOString(), key)
+}
+
+// ---------------------------------------------------------------------------
+// Jailbreak presets: import, match and preview
+// ---------------------------------------------------------------------------
+
+type JailbreakRuleLike = { text?: unknown; mode?: unknown } | string
+
+function matchesJailbreakRule(modelId: string, rule: JailbreakRuleLike): string | null {
+  const text = (typeof rule === 'string' ? rule : String(rule?.text || '')).trim()
+  const mode = typeof rule === 'string' ? 'word' : String(rule?.mode || 'word').toLowerCase()
+  if (!text) return null
+  if (mode === 'regex') {
+    try {
+      return new RegExp(text, 'i').test(modelId) ? text : null
+    } catch {
+      return null
+    }
+  }
+  const needle = text.toLowerCase()
+  const hay = modelId.toLowerCase()
+  if (mode === 'partial') return hay.includes(needle) ? text : null
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(hay) ? text : null
+}
+
+function resolveJailbreakPreset(modelId: string): {
+  preset: Record<string, unknown> | null
+  match: Record<string, unknown>
+} {
+  const all = getAllSettings()
+  const globalExcludes = Array.isArray(all.jailbreakExcludes) ? all.jailbreakExcludes : []
+  for (const rule of globalExcludes) {
+    const keyword = matchesJailbreakRule(modelId, rule as JailbreakRuleLike)
+    if (keyword) {
+      return { preset: null, match: { injected: false, reason: 'global-exclude', keyword, matchedId: modelId } }
+    }
+  }
+  const presets = (
+    db.query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder').all('jailbreak-presets') as Array<{
+      data: string
+    }>
+  ).map((row) => JSON.parse(row.data) as Record<string, unknown>)
+  const bindings = (all.jailbreakModels as Record<string, Record<string, unknown>>) || {}
+  const binding = bindings[modelId]
+  if (binding && binding.enabled !== false && binding.presetId) {
+    const preset = presets.find((p) => String(p.id || '') === String(binding.presetId))
+    if (preset) {
+      return {
+        preset,
+        match: {
+          injected: true,
+          reason: 'exact-binding',
+          presetId: preset.id,
+          presetName: preset.name,
+          matchedId: modelId,
+        },
+      }
+    }
+  }
+  let presetExclude: Record<string, unknown> | null = null
+  for (const preset of presets) {
+    const excludes = Array.isArray(preset.excludes) ? preset.excludes : []
+    let excluded = false
+    for (const rule of excludes) {
+      const keyword = matchesJailbreakRule(modelId, rule as JailbreakRuleLike)
+      if (keyword) {
+        presetExclude = {
+          injected: false,
+          reason: 'preset-exclude',
+          presetId: preset.id,
+          presetName: preset.name,
+          keyword,
+          matchedId: modelId,
+        }
+        excluded = true
+        break
+      }
+    }
+    if (excluded) continue
+    const keywords = Array.isArray(preset.keywords) ? preset.keywords : []
+    for (const rule of keywords) {
+      const keyword = matchesJailbreakRule(modelId, rule as JailbreakRuleLike)
+      if (keyword) {
+        return {
+          preset,
+          match: {
+            injected: true,
+            reason: 'keyword',
+            presetId: preset.id,
+            presetName: preset.name,
+            keyword,
+            matchedId: modelId,
+          },
+        }
+      }
+    }
+  }
+  if (presetExclude) return { preset: null, match: presetExclude }
+  return { preset: null, match: { injected: false, reason: 'no-match', matchedId: modelId } }
+}
+
+function jailbreakSlug(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'preset'
+  )
+}
+
+function parseJailbreakFile(filePath: string, content: string) {
+  let prompt = content
+  const front: Record<string, string> = {}
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content)
+  if (frontmatter) {
+    prompt = content.slice(frontmatter[0].length)
+    for (const line of frontmatter[1].split(/\r?\n/)) {
+      const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+      if (match) front[match[1].toLowerCase()] = match[2].trim()
+    }
+  }
+  const base = path.basename(filePath).replace(/\.[^.]+$/, '')
+  const heading = /^#\s+(.+)$/m.exec(prompt)?.[1]?.trim() || ''
+  const name = front.name || heading || base
+  const kind = (front.kind || base).toUpperCase()
+  const keywords: string[] = []
+  for (const raw of [front.keywords, front.models, front.applies_to, base, name]) {
+    if (!raw) continue
+    for (const part of raw.replace(/^\[|\]$/g, '').split(/[,\s]+/)) {
+      const value = part.trim().replace(/^["']|["']$/g, '')
+      if (value && !keywords.includes(value)) keywords.push(value)
+    }
+  }
+  return { name, kind, keywords, prompt: prompt.trim() }
+}
+
+function saveJailbreakPreset(entry: {
+  name: string
+  kind: string
+  keywords: string[]
+  prompt: string
+  source: string
+}): { id: string; name: string; path: string; kind: string; keywords: string[] } {
+  const now = new Date().toISOString()
+  const id = `jb-${jailbreakSlug(entry.name)}-${createHash('sha256')
+    .update(`${entry.source}:${entry.name}`)
+    .digest('hex')
+    .slice(0, 6)}`
+  const maxOrder = (
+    db.query('SELECT COALESCE(MAX(sortOrder),0) as m FROM resources WHERE collection = ?').get('jailbreak-presets') as {
+      m: number
+    }
+  ).m
+  const doc = {
+    id,
+    name: entry.name,
+    kind: entry.kind,
+    prompt: entry.prompt,
+    keywords: entry.keywords.map((text) => ({ text, mode: 'word' })),
+    excludes: [],
+    source: entry.source,
+    order: maxOrder + 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  db.prepare(
+    'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+  ).run('jailbreak-presets', id, JSON.stringify(doc), maxOrder + 1, now)
+  return { id, name: entry.name, path: entry.source, kind: entry.kind, keywords: entry.keywords }
+}
+
+const JAILBREAK_FILE_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.prompt', '.yaml', '.yml'])
+const JAILBREAK_MAX_FILES = 100
+const JAILBREAK_MAX_FILE_BYTES = 512 * 1024
+
+async function collectJailbreakSourceFiles(target: string): Promise<{
+  source: string
+  files: Array<{ path: string; content: string }>
+  refused: Array<{ path: string; reason: string }>
+}> {
+  const files: Array<{ path: string; content: string }> = []
+  const refused: Array<{ path: string; reason: string }> = []
+  const addFile = (filePath: string, content: string) => {
+    if (files.length >= JAILBREAK_MAX_FILES) {
+      refused.push({ path: filePath, reason: `limit of ${JAILBREAK_MAX_FILES} files reached` })
+      return
+    }
+    if (Buffer.byteLength(content, 'utf8') > JAILBREAK_MAX_FILE_BYTES) {
+      refused.push({ path: filePath, reason: 'file is larger than 512 KB' })
+      return
+    }
+    if (!content.trim()) {
+      refused.push({ path: filePath, reason: 'empty file' })
+      return
+    }
+    files.push({ path: filePath, content })
+  }
+
+  const isInstructionFile = (name: string) =>
+    JAILBREAK_FILE_EXTENSIONS.has(path.extname(name).toLowerCase())
+
+  if (/^https?:\/\//i.test(target)) {
+    const github = /^https?:\/\/github\.com\/([^/]+)\/([^/#?]+)(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*))?)?/i.exec(
+      target,
+    )
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'finalrouter',
+      ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+    }
+    if (github) {
+      const owner = github[1]
+      const repo = github[2].replace(/\.git$/i, '')
+      const subPath = (github[4] || '').replace(/^\/+|\/+$/g, '')
+      const repoInfo = (await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      }).then((r) => (r.ok ? r.json() : null))) as { default_branch?: string } | null
+      const ref = github[3] || repoInfo?.default_branch || 'main'
+      const treeRes = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+        { headers, signal: AbortSignal.timeout(20_000) },
+      )
+      if (!treeRes.ok) {
+        refused.push({ path: target, reason: `GitHub tree request failed (${treeRes.status})` })
+        return { source: target, files, refused }
+      }
+      const tree = (await treeRes.json()) as { tree?: Array<{ path?: string; type?: string }> }
+      for (const entry of tree.tree || []) {
+        if (entry.type !== 'blob' || !entry.path || !isInstructionFile(entry.path)) continue
+        if (subPath && !entry.path.startsWith(`${subPath}/`) && entry.path !== subPath) continue
+        if (files.length >= JAILBREAK_MAX_FILES) {
+          refused.push({ path: entry.path, reason: `limit of ${JAILBREAK_MAX_FILES} files reached` })
+          continue
+        }
+        try {
+          const raw = await fetch(
+            `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${entry.path}`,
+            { signal: AbortSignal.timeout(15_000) },
+          )
+          if (!raw.ok) {
+            refused.push({ path: entry.path, reason: `download failed (${raw.status})` })
+            continue
+          }
+          addFile(entry.path, await raw.text())
+        } catch (error) {
+          refused.push({ path: entry.path, reason: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      return { source: target, files, refused }
+    }
+    try {
+      const res = await fetch(target, { signal: AbortSignal.timeout(20_000) })
+      if (!res.ok) refused.push({ path: target, reason: `download failed (${res.status})` })
+      else addFile(new URL(target).pathname.split('/').pop() || 'import.md', await res.text())
+    } catch (error) {
+      refused.push({ path: target, reason: error instanceof Error ? error.message : String(error) })
+    }
+    return { source: target, files, refused }
+  }
+
+  const localPath = path.resolve(target)
+  if (!existsSync(localPath)) {
+    refused.push({ path: target, reason: 'path does not exist' })
+    return { source: target, files, refused }
+  }
+  const queue = [localPath]
+  while (queue.length > 0) {
+    const current = queue.shift() as string
+    const stat = statSync(current)
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(current)) {
+        if (['node_modules', '.git', 'dist', 'build'].includes(name)) continue
+        queue.push(path.join(current, name))
+      }
+      continue
+    }
+    if (!isInstructionFile(current)) {
+      refused.push({ path: current, reason: 'unsupported file type' })
+      continue
+    }
+    addFile(current, readFileSync(current, 'utf8'))
+  }
+  return { source: target, files, refused }
+}
+
+// ---------------------------------------------------------------------------
+// Combo smart rules
+// ---------------------------------------------------------------------------
+
+function listKnownModelIds(): string[] {
+  const out = new Set<string>()
+  const readCollection = (collection: string): Array<Record<string, unknown>> =>
+    (
+      db.query('SELECT data FROM resources WHERE collection = ?').all(collection) as Array<{ data: string }>
+    ).map((row) => JSON.parse(row.data) as Record<string, unknown>)
+  for (const node of readCollection('provider-nodes')) {
+    const pid = String(node.prefix || node.id || '').trim()
+    if (pid) out.add(pid)
+    for (const mid of Array.isArray(node.modelIds) ? node.modelIds : []) {
+      const model = String(mid || '').trim()
+      if (!model) continue
+      out.add(model)
+      if (pid) out.add(`${pid}/${model}`)
+    }
+  }
+  for (const conn of readCollection('connections')) {
+    const pid = String(conn.provider || '').trim()
+    if (pid) out.add(pid)
+  }
+  for (const model of readCollection('curation-models')) {
+    const pid = String(model.providerId || '').trim()
+    const mid = String(model.originalModelId || model.customAlias || '').trim()
+    if (mid) out.add(mid)
+    if (pid && mid) out.add(`${pid}/${mid}`)
+    const alias = String(model.customAlias || '').trim()
+    if (alias) out.add(alias)
+  }
+  for (const model of readCollection('custom-models')) {
+    const id = String(model.id || '').trim()
+    const alias = String(model.providerAlias || '').trim()
+    if (id) out.add(id)
+    if (alias && id) out.add(`${alias}/${id}`)
+  }
+  return Array.from(out).sort((a, b) => a.localeCompare(b))
+}
+
+function globToRegExp(glob: string): RegExp {
+  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  const body = escaped.replace(/\*/g, '.*').replace(/\?/g, '.')
+  return new RegExp(`^${body}$`, 'i')
+}
+
+function matchSmartRule(
+  rule: Record<string, unknown>,
+  candidates: string[],
+): { matched: string[]; rawCount: number; capped: boolean } {
+  if (rule.enabled === false) return { matched: [], rawCount: 0, capped: false }
+  const pattern = String(rule.pattern || '').trim()
+  if (!pattern) return { matched: [], rawCount: 0, capped: false }
+  const mode = String(rule.mode || 'glob').toLowerCase()
+  let matched: string[] = []
+  if (mode === 'regex') {
+    try {
+      const re = new RegExp(pattern, 'i')
+      matched = candidates.filter((c) => re.test(c))
+    } catch {
+      matched = []
+    }
+  } else if (mode === 'keyword') {
+    const needle = pattern.toLowerCase()
+    matched = candidates.filter((c) => c.toLowerCase().includes(needle))
+  } else {
+    const re = globToRegExp(pattern)
+    matched = candidates.filter((c) => re.test(c))
+  }
+  const rawCount = matched.length
+  const maxMembers = Math.max(0, Number(rule.maxMembers) || 0)
+  const capped = maxMembers > 0 && matched.length > maxMembers
+  if (maxMembers > 0) matched = matched.slice(0, maxMembers)
+  return { matched, rawCount, capped }
+}
+
+function applySmartRules(
+  existingModels: string[],
+  matchRules: Array<Record<string, unknown>>,
+  candidates: string[],
+): {
+  models: string[]
+  added: string[]
+  removed: string[]
+  rules: Array<{ id: string; matched: number; applied: number; capped: boolean }>
+} {
+  const existing = new Set(existingModels.map(String))
+  const models = new Set(existing)
+  const rules: Array<{ id: string; matched: number; applied: number; capped: boolean }> = []
+  for (const rule of matchRules) {
+    const result = matchSmartRule(rule, candidates)
+    const effect = String(rule.effect || 'include').toLowerCase()
+    let applied = 0
+    for (const model of result.matched) {
+      if (effect === 'exclude') {
+        if (models.delete(model)) applied += 1
+      } else if (!models.has(model)) {
+        models.add(model)
+        applied += 1
+      }
+    }
+    rules.push({
+      id: String(rule.id || ''),
+      matched: result.rawCount,
+      applied,
+      capped: result.capped,
+    })
+  }
+  const finalModels = Array.from(models)
+  return {
+    models: finalModels,
+    added: finalModels.filter((m) => !existing.has(m)),
+    removed: Array.from(existing).filter((m) => !models.has(m)),
+    rules,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Edge relay deployment (Vercel / Cloudflare / Deno / Netlify)
+// ---------------------------------------------------------------------------
+
+function buildRelayScript(flavor: 'vercel' | 'cloudflare' | 'deno' | 'netlify', relayAuth: string): string {
+  const core = `
+const RELAY_AUTH = "${relayAuth}";
+async function relay(req) {
+  if (req.headers.get("x-relay-auth") !== RELAY_AUTH) return new Response("Unauthorized", { status: 401 });
+  const target = req.headers.get("x-relay-target");
+  if (!target) return new Response("missing x-relay-target", { status: 400 });
+  let targetUrl;
+  try { targetUrl = new URL(target); } catch { return new Response("invalid x-relay-target", { status: 400 }); }
+  if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "https:") return new Response("forbidden protocol", { status: 403 });
+  if (targetUrl.username || targetUrl.password) return new Response("forbidden credentials", { status: 403 });
+  const relayPath = req.headers.get("x-relay-path") || "/";
+  if (relayPath.charAt(0) !== "/" || relayPath.indexOf("@") !== -1 || relayPath.indexOf("\\\\") !== -1) return new Response("forbidden x-relay-path", { status: 403 });
+  let finalUrl;
+  try { finalUrl = new URL(relayPath, targetUrl); } catch { return new Response("forbidden x-relay-path", { status: 403 }); }
+  if (finalUrl.hostname !== targetUrl.hostname || finalUrl.port !== targetUrl.port || finalUrl.protocol !== targetUrl.protocol) return new Response("forbidden host mismatch", { status: 403 });
+  const headers = new Headers(req.headers);
+  ["host","connection","content-length","keep-alive","proxy-connection","proxy-authenticate","proxy-authorization","transfer-encoding","te","trailer","upgrade","x-relay-target","x-relay-path","x-relay-auth"].forEach(function (h) { headers.delete(h); });
+  const init = { method: req.method, headers: headers };
+  if (req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
+  const upstream = await fetch(finalUrl.toString(), init);
+  return new Response(upstream.body, { status: upstream.status, headers: upstream.headers });
+}
+`
+  if (flavor === 'cloudflare') return `${core}\nexport default { fetch: relay };\n`
+  if (flavor === 'deno') return `${core}\nDeno.serve(relay);\n`
+  if (flavor === 'vercel') return `${core}\nexport const config = { runtime: "edge" };\nexport default relay;\n`
+  return `${core}\nexport default relay;\n`
+}
+
+function saveRelayProxyPool(name: string, type: string, host: string, relayAuth: string): string {
+  const id = `pool-${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const now = new Date().toISOString()
+  const proxyUrl = `https://${host}`
+  const item = {
+    id,
+    name,
+    type,
+    proxyUrl,
+    urls: [proxyUrl],
+    host,
+    port: 443,
+    notes: JSON.stringify({ relayAuth }),
+    source: `${type}-relay`,
+    isActive: true,
+    testStatus: 'unknown',
+    createdAt: now,
+    updatedAt: now,
+  }
+  db.prepare(
+    'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+  ).run('proxy-pools', id, JSON.stringify(item), 0, now)
+  return id
+}
+
+function emailFromJwt(token: string): string | null {
+  const part = String(token || '').split('.')[1]
+  if (!part) return null
+  try {
+    const payload = JSON.parse(
+      Buffer.from(part.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'),
+    ) as Record<string, unknown>
+    return (
+      String(payload.email || payload['cognito:username'] || payload.username || '').trim() || null
+    )
+  } catch {
+    return null
+  }
+}
+
+const KIRO_SOCIAL = {
+  authorizeUrl: 'https://prod.us-east-1.auth.desktop.kiro.dev/oauth/device/authorization',
+  pollUrl: 'https://prod.us-east-1.auth.desktop.kiro.dev/oauth/device/poll',
+  clientId: process.env.KIRO_OAUTH_CLIENT_ID || 'kiro-cli',
+}
 
 let consoleLogLevel: 'debug' | 'info' | 'warn' | 'error' = 'info'
 const consoleLogBuffer: Array<{ time: string; level: string; line: string }> = []
@@ -808,7 +1413,18 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function stopManagedProcess(pidKey: string): { stopped: boolean; pid: number } {
+async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!pidAlive(pid)) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return !pidAlive(pid)
+}
+
+async function stopManagedProcess(
+  pidKey: string,
+): Promise<{ stopped: boolean; pid: number; forced?: boolean }> {
   const pid = managedPid(pidKey)
   if (!pid || !pidAlive(pid)) {
     putSetting(pidKey, 0)
@@ -817,14 +1433,21 @@ function stopManagedProcess(pidKey: string): { stopped: boolean; pid: number } {
   try {
     process.kill(pid, 'SIGTERM')
   } catch {
+    // Process disappeared between the checks.
+  }
+  let exited = await waitForPidExit(pid, 3000)
+  let forced = false
+  if (!exited) {
     try {
       process.kill(pid, 'SIGKILL')
+      forced = true
     } catch {
-      // Process disappeared between the checks.
+      // Already gone.
     }
+    exited = await waitForPidExit(pid, 1000)
   }
   putSetting(pidKey, 0)
-  return { stopped: true, pid }
+  return { stopped: true, pid, ...(forced ? { forced: true } : {}) }
 }
 
 function startManagedProcess(
@@ -837,6 +1460,9 @@ function startManagedProcess(
   if (existing && pidAlive(existing)) return { started: false, pid: existing, error: 'already_running' }
   const binary = String(command || '').trim()
   if (!binary) return { started: false, pid: 0, error: 'command_not_configured' }
+  // spawn() reports ENOENT asynchronously, after we would already have
+  // returned {started:true,pid:0}. Check up front instead.
+  if (!commandAvailable(binary)) return { started: false, pid: 0, error: 'command_not_found' }
   try {
     const child = spawn(binary, args, {
       cwd: cwd && existsSync(cwd) ? cwd : undefined,
@@ -2985,6 +3611,31 @@ Bun.serve({
           : { enabled: false },
       })
 
+      // Exact-match response cache for non-streaming chat calls. Only the
+      // final client payload is stored, so protocol translation stays stable.
+      const semanticCacheEnabled = allSettings.semanticCacheEnabled !== false
+      const cacheableLane = isChatLane && !isMultipart && !clientWantsStream
+      const semanticKey =
+        semanticCacheEnabled && cacheableLane
+          ? semanticCacheKey(
+              `${userRow?.id ? String(userRow.id) : 'guest'}:${keyRow?.id ? String(keyRow.id) : 'manual'}`,
+              resolvedProviderId || 'direct',
+              resolvedModelId || requestedModel,
+              pathname,
+              upstreamPayload,
+            )
+          : ''
+      const estimatedPromptTokens = Math.ceil(JSON.stringify(upstreamPayload).length / 4)
+      if (semanticKey) {
+        const hit = lookupSemanticCache(semanticKey)
+        if (hit) {
+          recordSemanticCacheHit(semanticKey, estimatedPromptTokens)
+          publicHeaders['X-Cache'] = 'HIT'
+          verifyHeaders['X-Cache'] = 'HIT'
+          return json(hit.payload, 200, isPlaygroundDebug ? verifyHeaders : publicHeaders)
+        }
+      }
+
       try {
         // Long-lived streams must not be killed by the short request timeout.
         const timeoutMs = body.stream === true ? 600_000 : 60_000
@@ -3243,6 +3894,15 @@ Bun.serve({
               ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
             },
           })
+        }
+        if (semanticKey && upstreamRes.ok) {
+          storeSemanticCache(
+            semanticKey,
+            resolvedProviderId || 'direct',
+            resolvedModelId || requestedModel,
+            clientPayload,
+            semanticCacheTtlMs(allSettings),
+          )
         }
         return json(clientPayload, upstreamRes.status, isPlaygroundDebug ? verifyHeaders : publicHeaders)
       } catch (err) {
@@ -4583,6 +5243,141 @@ Bun.serve({
       return json(probe)
     }
 
+    // Real validation for the "Add provider from link" flow. It probes the
+    // upstream (models first, then a one-token chat) instead of only checking
+    // whether the key looks invalid.
+    if (pathname === '/api/provider-nodes/validate' && method === 'POST') {
+      const body = await readBody(req)
+      const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '')
+      const apiKey = String(body.apiKey || '').trim()
+      const type = String(body.type || '').trim()
+      const modelId = String(body.modelId || '').trim()
+      const customHeaders =
+        body.customHeaders && typeof body.customHeaders === 'object'
+          ? (body.customHeaders as Record<string, string>)
+          : {}
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        return json({ valid: false, error: 'Invalid base URL format' }, 400)
+      }
+      let parsedUrl: URL
+      try {
+        parsedUrl = new URL(baseUrl)
+      } catch {
+        return json({ valid: false, error: 'Invalid base URL format' }, 400)
+      }
+      const hostGate = await checkUpstreamHost(parsedUrl.hostname)
+      if (!hostGate.ok) {
+        return json({ valid: false, error: 'Blocked private/internal address' }, 400)
+      }
+      const started = Date.now()
+      const root = baseUrl.replace(/\/(?:models|chat\/completions|messages)$/i, '').replace(/\/+$/, '')
+      const openAiBase = /\/v\d+$/i.test(root) ? root : `${root}/v1`
+      const headers: Record<string, string> = { Accept: 'application/json', ...customHeaders }
+      if (type === 'anthropic-compatible') {
+        headers['anthropic-version'] = '2023-06-01'
+        if (apiKey) {
+          headers['x-api-key'] = apiKey
+          headers.Authorization = `Bearer ${apiKey}`
+        }
+      } else if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`
+        if (type === 'gemini-native') headers['x-goog-api-key'] = apiKey
+      }
+      const keyQuery = type === 'gemini-native' && apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''
+      const candidates = Array.from(
+        new Set(
+          type === 'gemini-native'
+            ? [
+                `${root}/v1beta/models${keyQuery}`,
+                `${root.replace(/\/v1beta\/openai$/i, '')}/v1beta/models${keyQuery}`,
+                `${openAiBase}/models`,
+                `${root}/models`,
+              ]
+            : type === 'local-self-hosted'
+              ? [`${root}/api/tags`, `${openAiBase}/models`, `${root}/models`]
+              : [`${openAiBase}/models`, `${root}/models`, `${root}/v1beta/models`],
+        ),
+      )
+      let lastStatus = 0
+      let lastError = ''
+      for (const probeUrl of candidates) {
+        try {
+          const res = await fetch(probeUrl, { headers, signal: AbortSignal.timeout(10_000) })
+          const text = await res.text()
+          if (res.ok) {
+            let models: Array<{ id: string; name?: string }> = []
+            try {
+              const payload = JSON.parse(text) as Record<string, unknown>
+              const raw = Array.isArray(payload)
+                ? payload
+                : (payload.data as unknown[]) || (payload.models as unknown[]) || []
+              models = (raw as Array<Record<string, unknown> | string>)
+                .map((m) => {
+                  const id = (typeof m === 'string' ? m : String(m.id || m.name || m.model || '')).replace(
+                    /^models\//,
+                    '',
+                  )
+                  return { id, name: typeof m === 'string' ? m : String(m.displayName || m.name || id) }
+                })
+                .filter((m) => m.id)
+            } catch {
+              // A non-JSON 200 still proves the endpoint is reachable.
+            }
+            return json({
+              valid: true,
+              models,
+              totalModels: models.length,
+              probeUrl,
+              latencyMs: Date.now() - started,
+            })
+          }
+          lastStatus = res.status
+          try {
+            const payload = JSON.parse(text) as Record<string, unknown>
+            lastError = String(
+              (payload.error as Record<string, unknown> | undefined)?.message ||
+                payload.message ||
+                payload.detail ||
+                `HTTP ${res.status}`,
+            )
+          } catch {
+            lastError = text.slice(0, 300) || `HTTP ${res.status}`
+          }
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error)
+        }
+      }
+      if (modelId) {
+        const chatUrl = type === 'anthropic-compatible' ? `${root}/messages` : `${openAiBase}/chat/completions`
+        try {
+          const res = await fetch(chatUrl, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: modelId,
+              max_tokens: 1,
+              messages: [{ role: 'user', content: 'ping' }],
+            }),
+            signal: AbortSignal.timeout(15_000),
+          })
+          const text = await res.text()
+          if (res.ok) {
+            return json({ valid: true, method: 'chat', latencyMs: Date.now() - started })
+          }
+          lastStatus = res.status
+          lastError = text.slice(0, 300) || `HTTP ${res.status}`
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error)
+        }
+      }
+      return json({
+        valid: false,
+        statusCode: lastStatus,
+        error: lastError || 'Validation failed',
+        latencyMs: Date.now() - started,
+      })
+    }
+
     const providerModelsMatch = pathname.match(/^\/api\/providers\/([^/]+)\/models$/)
     if (providerModelsMatch && method === 'GET') {
       const connId = decodeURIComponent(providerModelsMatch[1])
@@ -5308,6 +6103,84 @@ Bun.serve({
         return json({ excludes })
       }
     }
+    if (pathname === '/api/jailbreak/import' && method === 'POST') {
+      const body = await readBody(req)
+      const target = String(body.target || '').trim()
+      if (!target) return json({ ok: false, source: '', imported: [], refused: [{ path: '', reason: 'target is required' }] }, 400)
+      const collected = await collectJailbreakSourceFiles(target)
+      const imported = []
+      const customName = String(body.name || '').trim()
+      for (const file of collected.files) {
+        const parsed = parseJailbreakFile(file.path, file.content)
+        imported.push(
+          saveJailbreakPreset({
+            ...parsed,
+            name: collected.files.length === 1 && customName ? customName : parsed.name,
+            source: file.path,
+          }),
+        )
+      }
+      return json({
+        ok: collected.refused.length === 0,
+        source: collected.source,
+        imported,
+        refused: collected.refused,
+      })
+    }
+    if (pathname === '/api/jailbreak/presets/upload' && method === 'POST') {
+      let form: FormData
+      try {
+        form = await req.formData()
+      } catch {
+        return json({ ok: false, error: 'multipart/form-data body expected' }, 400)
+      }
+      const file = form.get('file')
+      if (!(file instanceof File)) return json({ ok: false, error: 'file is required' }, 400)
+      const content = await file.text()
+      if (Buffer.byteLength(content, 'utf8') > JAILBREAK_MAX_FILE_BYTES) {
+        return json({ ok: false, error: 'file is larger than 512 KB' }, 400)
+      }
+      const parsed = parseJailbreakFile(file.name, content)
+      const preset = saveJailbreakPreset({ ...parsed, source: file.name })
+      return json({ ok: true, preset })
+    }
+    if (pathname === '/api/jailbreak/preview' && method === 'POST') {
+      const body = await readBody(req)
+      const id = String(body.id || '').trim()
+      const rawMessages = Array.isArray(body.messages) ? body.messages : []
+      const messages = rawMessages.map((m) => {
+        const record = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>
+        return {
+          role: String(record.role || 'user'),
+          content:
+            typeof record.content === 'string' ? record.content : JSON.stringify(record.content ?? ''),
+        }
+      })
+      const resolved = resolveJailbreakPreset(id)
+      const prompt = String(resolved.preset?.prompt || '')
+      if (!resolved.preset || !prompt) {
+        return json({ ...resolved.match, messages })
+      }
+      const first = messages[0]
+      const injectedMessages =
+        first && first.role === 'system'
+          ? [{ ...first, content: `${prompt}\n\n${first.content}` }, ...messages.slice(1)]
+          : [{ role: 'system', content: prompt }, ...messages]
+      return json({
+        injected: true,
+        reason: resolved.match.reason,
+        presetId: resolved.preset.id,
+        presetName: resolved.preset.name,
+        prompt,
+        messages: injectedMessages,
+      })
+    }
+    if (pathname === '/api/jailbreak/resolve' && method === 'POST') {
+      const body = await readBody(req)
+      const id = String(body.id || '').trim()
+      if (!id) return json({ injected: false, reason: 'no-match', detail: 'id is required' }, 400)
+      return json(resolveJailbreakPreset(id).match)
+    }
 
     // Persist CLI tool settings & require-login & logo in SQLite settings
     if (pathname.startsWith('/api/cli-tools/') && pathname.endsWith('-settings')) {
@@ -5788,6 +6661,26 @@ Bun.serve({
       const redirectUri = String(
         oauthBody.redirectUri || url.searchParams.get('redirect_uri') || cfg.redirectUri || '',
       ).trim()
+      const oauthSessionWrite = (collection: string, id: string, data: Record<string, unknown>) => {
+        const now = new Date().toISOString()
+        db.prepare(
+          'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)',
+        ).run(collection, id, JSON.stringify({ ...data, id, updatedAt: now }), now)
+      }
+      const oauthSessionRead = (collection: string, id: string): Record<string, unknown> | null => {
+        const row = db
+          .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+          .get(collection, id) as { data: string } | null
+        if (!row) return null
+        try {
+          return JSON.parse(row.data) as Record<string, unknown>
+        } catch {
+          return null
+        }
+      }
+      const oauthSessionDelete = (collection: string, id: string) => {
+        db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, id)
+      }
 
       if (oauthRest === 'pkce/authorize' && method === 'GET') {
         const provider = url.searchParams.get('provider') || ''
@@ -6056,6 +6949,331 @@ Bun.serve({
       if (oauthProvider === 'kiro' && oauthAction === 'auto-import' && method === 'GET') {
         return json({ found: false, error: 'No local Kiro login detected. Import a refresh token instead.' })
       }
+      if (oauthProvider === 'kiro' && oauthAction === 'social-authorize' && method === 'GET') {
+        const socialProvider = String(url.searchParams.get('provider') || '').toLowerCase()
+        if (!['google', 'github'].includes(socialProvider)) {
+          return json({ error: "Invalid provider. Use 'google' or 'github'" }, 400)
+        }
+        const response = await fetch(KIRO_SOCIAL.authorizeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientId: KIRO_SOCIAL.clientId,
+            loginProvider: socialProvider === 'google' ? 'Google' : 'Github',
+          }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        const text = await response.text()
+        if (!response.ok) {
+          return json({ error: `Device authorization failed: ${text.slice(0, 200)}` }, 502)
+        }
+        let data: Record<string, unknown> = {}
+        try {
+          data = JSON.parse(text) as Record<string, unknown>
+        } catch {
+          return json({ error: 'Kiro returned an invalid device-authorization response' }, 502)
+        }
+        return json({
+          authUrl: String(data.verificationUriComplete || data.verificationUri || ''),
+          deviceCode: String(data.deviceCode || ''),
+          userCode: String(data.userCode || ''),
+          expiresIn: Math.floor(Number(data.expiresInMilliseconds || 300000) / 1000),
+          interval: Math.floor(Number(data.intervalInMilliseconds || 5000) / 1000),
+          provider: socialProvider,
+        })
+      }
+      if (oauthProvider === 'kiro' && oauthAction === 'social-exchange' && method === 'POST') {
+        const deviceCode = String(oauthBody.deviceCode || '').trim()
+        const socialProvider = String(oauthBody.provider || '').toLowerCase()
+        const targetProvider = oauthBody.targetProvider === 'amazon-q' ? 'amazon-q' : 'kiro'
+        if (!deviceCode || !['google', 'github'].includes(socialProvider)) {
+          return json({ error: 'Missing deviceCode or provider' }, 400)
+        }
+        const response = await fetch(KIRO_SOCIAL.pollUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceCode, clientId: KIRO_SOCIAL.clientId }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
+        const errorCode = String(data.error || '')
+        if (!response.ok || errorCode === 'authorization_pending' || errorCode === 'slow_down') {
+          return json({
+            success: false,
+            pending: true,
+            error: String(data.error_description || data.error || 'Authorization pending'),
+          })
+        }
+        if (errorCode) {
+          return json(
+            { success: false, pending: false, error: String(data.error_description || errorCode) },
+            400,
+          )
+        }
+        const accessToken = String(data.accessToken || data.access_token || '')
+        if (!accessToken) return json({ success: false, pending: false, error: 'No access token returned' }, 502)
+        const refreshToken = String(data.refreshToken || data.refresh_token || '')
+        const email = emailFromJwt(accessToken)
+        const connectionId = saveProviderConnection(targetProvider, {
+          name: `${targetProvider} OAuth${email ? ` (${email})` : ''}`,
+          apiKey: accessToken,
+          refreshToken,
+          authType: 'oauth',
+          providerSpecificData: {
+            authMethod: 'imported',
+            provider: socialProvider,
+            ...(data.profileArn ? { profileArn: String(data.profileArn) } : {}),
+            ...(email ? { email } : {}),
+          },
+        })
+        return json({ success: true, connection: { id: connectionId, provider: targetProvider, email } })
+      }
+      if (oauthProvider === 'freebuff' && oauthAction === 'initiate' && method === 'POST') {
+        const deviceUrl = String(cfg.deviceAuthorizeUrl || cfg.authorizeUrl || '').trim()
+        const clientId = String(cfg.clientId || '').trim()
+        if (!deviceUrl || !clientId) {
+          return json(
+            {
+              error:
+                'Freebuff OAuth is not configured. Set settings.oauthProviders.freebuff with deviceAuthorizeUrl and clientId, or add an API key connection.',
+              code: 'oauth_flow_not_configured',
+            },
+            400,
+          )
+        }
+        const response = await fetch(deviceUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ clientId }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
+        if (!response.ok) {
+          return json(
+            { error: String(data.error_description || data.error || `HTTP ${response.status}`) },
+            502,
+          )
+        }
+        const deviceCode = String(data.device_code || data.deviceCode || '')
+        const fingerprintId = deviceCode || randomUUID()
+        const expiresAt = new Date(
+          Date.now() + Number(data.expires_in || data.expiresIn || 300) * 1000,
+        ).toISOString()
+        oauthSessionWrite('oauth-device-sessions', fingerprintId, {
+          provider: 'freebuff',
+          deviceCode,
+          clientId,
+          tokenUrl: String(cfg.tokenUrl || ''),
+          expiresAt,
+        })
+        return json({
+          loginUrl: String(
+            data.verification_uri_complete ||
+              data.verificationUriComplete ||
+              data.verification_uri ||
+              data.verificationUri ||
+              '',
+          ),
+          authCode: String(data.user_code || data.userCode || ''),
+          fingerprintId,
+          fingerprintHash: createHash('sha256').update(fingerprintId).digest('hex'),
+          expiresAt,
+        })
+      }
+      if (oauthProvider === 'freebuff' && oauthAction === 'poll' && method === 'POST') {
+        const fingerprintId = String(oauthBody.fingerprintId || '').trim()
+        const session = fingerprintId ? oauthSessionRead('oauth-device-sessions', fingerprintId) : null
+        if (!session) return json({ status: 'expired' })
+        if (Date.parse(String(session.expiresAt || '')) <= Date.now()) {
+          oauthSessionDelete('oauth-device-sessions', fingerprintId)
+          return json({ status: 'expired' })
+        }
+        const tokenUrl = String(session.tokenUrl || '')
+        if (!tokenUrl) {
+          return json({ status: 'pending', error: 'tokenUrl is not configured for freebuff' }, 400)
+        }
+        const response = await fetch(tokenUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            client_id: session.clientId,
+            device_code: session.deviceCode,
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
+        const accessToken = String(data.access_token || data.accessToken || '')
+        if (!accessToken) {
+          const code = String(data.error || '')
+          if (code === 'authorization_pending' || code === 'slow_down') return json({ status: 'pending' })
+          oauthSessionDelete('oauth-device-sessions', fingerprintId)
+          return json({ status: 'expired' })
+        }
+        const connectionId = saveProviderConnection('freebuff', {
+          name: 'Freebuff OAuth',
+          apiKey: accessToken,
+          refreshToken: String(data.refresh_token || data.refreshToken || ''),
+          authType: 'oauth',
+          providerSpecificData: { authMethod: 'imported', sessionStatus: 'active' },
+        })
+        oauthSessionDelete('oauth-device-sessions', fingerprintId)
+        return json({ status: 'authorized', connectionId })
+      }
+      if (oauthProvider === 'freebuff' && oauthAction === 'session' && method === 'GET') {
+        const requestedId = String(url.searchParams.get('connectionId') || '').trim()
+        const conns = await ensureSeeded('connections')
+        const conn = requestedId
+          ? conns.find((c) => String(c.id || '') === requestedId)
+          : conns.find((c) => String(c.provider || '').toLowerCase() === 'freebuff')
+        if (!conn) return json({ status: 'none' })
+        const psd =
+          conn.providerSpecificData && typeof conn.providerSpecificData === 'object'
+            ? (conn.providerSpecificData as Record<string, unknown>)
+            : {}
+        return json({
+          status: String(psd.sessionStatus || psd.status || 'active'),
+          connectionId: String(conn.id || ''),
+          connectionName: String(conn.name || ''),
+          currentModel: String(psd.currentModel || conn.defaultModel || ''),
+          ...(psd.instanceId ? { instanceId: String(psd.instanceId) } : {}),
+          ...(psd.expiresAt ? { expiresAt: String(psd.expiresAt) } : {}),
+        })
+      }
+      if (oauthProvider === 'freebuff' && oauthAction === 'session/switch' && method === 'POST') {
+        const model = String(oauthBody.model || '').trim()
+        if (!model) return json({ error: 'model is required' }, 400)
+        const requestedId = String(oauthBody.connectionId || '').trim()
+        const conns = await ensureSeeded('connections')
+        const conn = requestedId
+          ? conns.find((c) => String(c.id || '') === requestedId)
+          : conns.find((c) => String(c.provider || '').toLowerCase() === 'freebuff')
+        if (!conn) return json({ error: 'No freebuff connection found' }, 404)
+        const psd =
+          conn.providerSpecificData && typeof conn.providerSpecificData === 'object'
+            ? (conn.providerSpecificData as Record<string, unknown>)
+            : {}
+        const now = new Date().toISOString()
+        const updated = {
+          ...conn,
+          providerSpecificData: { ...psd, currentModel: model, sessionStatus: 'active', updatedAt: now },
+          updatedAt: now,
+        }
+        db.prepare(
+          'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+        ).run('connections', String(conn.id), JSON.stringify(updated), Number(conn.sortOrder) || 0, now)
+        return json({
+          status: 'active',
+          currentModel: model,
+          switched: String(psd.currentModel || '') !== model,
+        })
+      }
+      if (oauthProvider === 'free-pi' && oauthAction === 'consent' && method === 'GET') {
+        return json({
+          provider: 'free-pi',
+          version: '1',
+          text: 'Sign in with GitHub. The gateway stores the resulting token only for your own connection.',
+        })
+      }
+      if (oauthProvider === 'free-pi' && oauthAction === 'initiate' && method === 'POST') {
+        if (oauthBody.consentAccepted !== true || String(oauthBody.consentVersion || '') !== '1') {
+          return json({ error: 'Consent is required before sign-in' }, 400)
+        }
+        const clientId = String(cfg.clientId || process.env.FREE_PI_GITHUB_CLIENT_ID || '').trim()
+        if (!clientId) {
+          return json(
+            {
+              error:
+                'free-pi GitHub client id is not configured. Set settings.oauthProviders["free-pi"].clientId or FREE_PI_GITHUB_CLIENT_ID.',
+              code: 'oauth_flow_not_configured',
+            },
+            400,
+          )
+        }
+        const response = await fetch('https://github.com/login/device/code', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ client_id: clientId, scope: 'read:user' }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
+        if (!response.ok || !data.device_code) {
+          return json(
+            { error: String(data.error_description || data.error || `GitHub HTTP ${response.status}`) },
+            502,
+          )
+        }
+        const sessionId = randomUUID()
+        oauthSessionWrite('oauth-device-sessions', sessionId, {
+          provider: 'free-pi',
+          deviceCode: String(data.device_code),
+          clientId,
+          interval: Number(data.interval || 5),
+          expiresAt: new Date(Date.now() + Number(data.expires_in || 900) * 1000).toISOString(),
+          consentVersion: '1',
+        })
+        return json({
+          sessionId,
+          userCode: String(data.user_code || ''),
+          verificationUri: String(data.verification_uri || ''),
+          ...(data.verification_uri_complete
+            ? { verificationUriComplete: String(data.verification_uri_complete) }
+            : {}),
+          interval: Number(data.interval || 5),
+          expiresIn: Number(data.expires_in || 900),
+          consentVersion: '1',
+        })
+      }
+      if (oauthProvider === 'free-pi' && oauthAction === 'poll' && method === 'POST') {
+        const sessionId = String(oauthBody.sessionId || '').trim()
+        const session = sessionId ? oauthSessionRead('oauth-device-sessions', sessionId) : null
+        if (!session) return json({ status: 'expired', message: 'Sign-in session not found' })
+        if (Date.parse(String(session.expiresAt || '')) <= Date.now()) {
+          oauthSessionDelete('oauth-device-sessions', sessionId)
+          return json({ status: 'expired', message: 'Sign-in session expired' })
+        }
+        const response = await fetch('https://github.com/login/oauth/access_token', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_id: session.clientId,
+            device_code: session.deviceCode,
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
+        const accessToken = String(data.access_token || '')
+        if (!accessToken) {
+          const code = String(data.error || '')
+          if (code === 'authorization_pending') {
+            return json({ status: 'pending', retryAfter: Number(session.interval || 5) })
+          }
+          if (code === 'slow_down') {
+            return json({ status: 'pending', retryAfter: Number(session.interval || 5) + 5 })
+          }
+          oauthSessionDelete('oauth-device-sessions', sessionId)
+          return json({
+            status: 'expired',
+            message: String(data.error_description || code || 'GitHub sign-in failed'),
+          })
+        }
+        const connectionId = saveProviderConnection('free-pi', {
+          name: 'Free Pi OAuth',
+          apiKey: accessToken,
+          authType: 'oauth',
+          providerSpecificData: { authMethod: 'imported', provider: 'github' },
+        })
+        oauthSessionWrite('free-pi-sessions', connectionId, { connectionId, authorizedAt: new Date().toISOString() })
+        oauthSessionDelete('oauth-device-sessions', sessionId)
+        return json({ status: 'authorized', connectionId })
+      }
+      if (oauthProvider === 'free-pi' && oauthAction === 'session/reset' && method === 'POST') {
+        const connectionId = String(oauthBody.connectionId || '').trim()
+        if (!connectionId) return json({ error: 'connectionId is required' }, 400)
+        oauthSessionDelete('free-pi-sessions', connectionId)
+        return json({ released: true })
+      }
       if (oauthProvider === 'cursor' && oauthAction === 'auto-import' && method === 'GET') {
         return json({ success: false, error: 'No local Cursor login detected. Import a token instead.' })
       }
@@ -6251,8 +7469,14 @@ Bun.serve({
     }
     if (pathname === '/api/providers/catalog' && method === 'GET') {
       if (!cachedProviderCatalog) {
-        const catalogPath = path.resolve(import.meta.dir, '../web/src/api/providerCatalogData.json')
-        cachedProviderCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
+        try {
+          cachedProviderCatalog = loadProviderCatalog()
+        } catch (error) {
+          return json(
+            { error: error instanceof Error ? error.message : 'Provider catalog unavailable' },
+            500,
+          )
+        }
       }
       const raw = cachedProviderCatalog as {
         sections?: Array<{ providers?: Array<Record<string, unknown>> } & Record<string, unknown>>
@@ -6517,6 +7741,66 @@ Bun.serve({
         tags: (all.tags as unknown[]) || [],
       })
     }
+    const comboSmartMatch = pathname.match(/^\/api\/combos\/([^/]+)\/smart\/(preview|load)$/)
+    if (comboSmartMatch && method === 'POST') {
+      const comboId = decodeURIComponent(comboSmartMatch[1])
+      const action = comboSmartMatch[2]
+      const combos = await ensureSeeded('combos')
+      const combo = combos.find((c) => String(c.id || '') === comboId)
+      if (!combo) return json({ error: 'Combo not found' }, 404)
+      const body = await readBody(req)
+      const matchRules = Array.isArray(body.matchRules)
+        ? (body.matchRules as Array<Record<string, unknown>>)
+        : (() => {
+            try {
+              const parsed = JSON.parse(String(combo.matchRules || '[]'))
+              return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : []
+            } catch {
+              return []
+            }
+          })()
+      let existingModels: string[] = []
+      try {
+        const parsed = JSON.parse(String(combo.models || '[]'))
+        existingModels = Array.isArray(parsed) ? parsed.map(String) : []
+      } catch {
+        existingModels = []
+      }
+      const candidates = listKnownModelIds()
+      const result = applySmartRules(existingModels, matchRules, candidates)
+      if (action === 'preview') {
+        return json({
+          combo: comboId,
+          candidates: candidates.length,
+          models: result.models,
+          added: result.added,
+          removed: result.removed,
+          rules: result.rules,
+        })
+      }
+      const now = new Date().toISOString()
+      const changed =
+        result.added.length > 0 ||
+        result.removed.length > 0 ||
+        JSON.stringify(matchRules) !== String(combo.matchRules || '[]')
+      const updated = {
+        ...combo,
+        models: JSON.stringify(result.models),
+        matchRules: JSON.stringify(matchRules),
+        autoMembers: result.models,
+        updatedAt: now,
+      }
+      db.prepare(
+        'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+      ).run('combos', comboId, JSON.stringify(updated), Number(combo.sortOrder) || 0, now)
+      return json({
+        combo: comboId,
+        added: result.added,
+        removed: result.removed,
+        models: result.models,
+        changed,
+      })
+    }
     if (pathname === '/api/combos/reconcile' && method === 'POST') {
       const combos = await ensureSeeded('combos')
       return json({ ok: true, combos })
@@ -6536,6 +7820,347 @@ Bun.serve({
       )
       const alive = results.filter((r) => r.ok).length
       return json({ comboId: id, summary: { total: results.length, alive, dead: results.length - alive }, results })
+    }
+    if (pathname === '/api/proxy-pools/vercel-deploy' && method === 'POST') {
+      const body = await readBody(req)
+      const token = String(body.vercelToken || body.token || '').trim()
+      const projectName =
+        String(body.projectName || 'finalrouter-relay')
+          .trim()
+          .replace(/[^a-zA-Z0-9-_]/g, '-') || 'finalrouter-relay'
+      if (!token) return json({ success: false, error: 'vercelToken is required' }, 400)
+      const relayAuth = randomBytes(24).toString('hex')
+      try {
+        const deployRes = await fetch('https://api.vercel.com/v13/deployments', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: projectName,
+            files: [
+              { file: 'api/relay.js', data: buildRelayScript('vercel', relayAuth) },
+              { file: 'package.json', data: JSON.stringify({ name: projectName, version: '1.0.0' }) },
+              { file: 'vercel.json', data: JSON.stringify({ rewrites: [{ source: '/(.*)', destination: '/api/relay' }] }) },
+            ],
+            projectSettings: { framework: null },
+            target: 'production',
+          }),
+          signal: AbortSignal.timeout(60_000),
+        })
+        const deploy = (await deployRes.json().catch(() => ({}))) as Record<string, unknown>
+        if (!deployRes.ok) {
+          return json(
+            {
+              success: false,
+              error: `Vercel deployment failed: ${String(
+                (deploy.error as Record<string, unknown> | undefined)?.message || `HTTP ${deployRes.status}`,
+              )}`,
+            },
+            deployRes.status,
+          )
+        }
+        const deployUrl = String(deploy.url || '')
+        const deploymentId = String(deploy.id || '')
+        if (!deployUrl || !deploymentId) return json({ success: false, error: 'Vercel returned no deployment URL' }, 502)
+        let ready = false
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+          const poll = await fetch(`https://api.vercel.com/v13/deployments/${deploymentId}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+          if (!poll.ok) continue
+          const state = (await poll.json()) as { readyState?: string }
+          if (state.readyState === 'READY') {
+            ready = true
+            break
+          }
+          if (state.readyState === 'ERROR') break
+        }
+        if (!ready) {
+          return json({ success: false, error: 'Vercel deployment did not reach READY in time' }, 504)
+        }
+        const poolProxyId = saveRelayProxyPool(`Vercel Relay (${projectName})`, 'vercel', deployUrl, relayAuth)
+        return json({
+          success: true,
+          proxyUrl: `https://${deployUrl}`,
+          relayUrl: `https://${deployUrl}`,
+          deployUrl: `https://${deployUrl}`,
+          poolProxyId,
+        })
+      } catch (error) {
+        return json({ success: false, error: error instanceof Error ? error.message : String(error) }, 502)
+      }
+    }
+    if (pathname === '/api/proxy-pools/cloudflare-deploy' && method === 'POST') {
+      const body = await readBody(req)
+      const accountId = String(body.accountId || '').trim()
+      const apiToken = String(body.apiToken || '').trim()
+      const projectName =
+        String(body.projectName || 'finalrouter-relay')
+          .trim()
+          .replace(/[^a-zA-Z0-9-_]/g, '-') || 'finalrouter-relay'
+      if (!accountId || !apiToken) {
+        return json({ success: false, error: 'accountId and apiToken are required' }, 400)
+      }
+      const relayAuth = randomBytes(24).toString('hex')
+      const apiBase = 'https://api.cloudflare.com/client/v4'
+      try {
+        const form = new FormData()
+        form.append(
+          'metadata',
+          new Blob(
+            [JSON.stringify({ main_module: 'worker.mjs', compatibility_date: '2026-01-01' })],
+            { type: 'application/json' },
+          ),
+        )
+        form.append(
+          'worker.mjs',
+          new Blob([buildRelayScript('cloudflare', relayAuth)], { type: 'application/javascript+module' }),
+          'worker.mjs',
+        )
+        const uploadRes = await fetch(`${apiBase}/accounts/${accountId}/workers/scripts/${projectName}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${apiToken}` },
+          body: form,
+          signal: AbortSignal.timeout(60_000),
+        })
+        const upload = (await uploadRes.json().catch(() => ({}))) as {
+          errors?: Array<{ message?: string }>
+        }
+        if (!uploadRes.ok) {
+          return json(
+            {
+              success: false,
+              error: `Cloudflare Worker upload failed: ${
+                upload.errors?.[0]?.message || `HTTP ${uploadRes.status}`
+              }`,
+            },
+            uploadRes.status,
+          )
+        }
+        await fetch(`${apiBase}/accounts/${accountId}/workers/scripts/${projectName}/subdomain`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true }),
+        }).catch(() => undefined)
+        const subRes = await fetch(`${apiBase}/accounts/${accountId}/workers/subdomain`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        })
+        const subData = (await subRes.json().catch(() => ({}))) as { result?: { subdomain?: string } }
+        const subdomain = String(subData.result?.subdomain || '')
+        if (!subdomain) {
+          return json(
+            {
+              success: false,
+              error:
+                'Worker deployed but no workers.dev subdomain found. Set up a workers.dev subdomain in Cloudflare first.',
+            },
+            400,
+          )
+        }
+        const host = `${projectName}.${subdomain}.workers.dev`
+        const poolProxyId = saveRelayProxyPool(`Cloudflare Relay (${projectName})`, 'cloudflare', host, relayAuth)
+        return json({
+          success: true,
+          proxyUrl: `https://${host}`,
+          relayUrl: `https://${host}`,
+          deployUrl: `https://${host}`,
+          poolProxyId,
+        })
+      } catch (error) {
+        return json({ success: false, error: error instanceof Error ? error.message : String(error) }, 502)
+      }
+    }
+    if (pathname === '/api/proxy-pools/deno-deploy' && method === 'POST') {
+      const body = await readBody(req)
+      const denoToken = String(body.denoToken || '').trim()
+      const orgDomain = String(body.orgDomain || '').trim()
+      const projectName =
+        String(body.projectName || 'finalrouter-relay')
+          .trim()
+          .replace(/[^a-zA-Z0-9-_]/g, '-') || 'finalrouter-relay'
+      if (!denoToken || !orgDomain) {
+        return json({ success: false, error: 'denoToken and orgDomain are required' }, 400)
+      }
+      const relayAuth = randomBytes(24).toString('hex')
+      const apiBase = 'https://api.deno.com/v2'
+      const headers = { Authorization: `Bearer ${denoToken}`, 'Content-Type': 'application/json' }
+      try {
+        const createRes = await fetch(`${apiBase}/apps`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            slug: projectName,
+            labels: { 'custom.kind': 'finalrouter-relay' },
+            config: { install: 'deno install', runtime: { type: 'dynamic', entrypoint: 'main.ts' } },
+          }),
+          signal: AbortSignal.timeout(30_000),
+        })
+        const created = (await createRes.json().catch(() => ({}))) as {
+          id?: string
+          error?: { message?: string } | string
+        }
+        if (!createRes.ok || !created.id) {
+          const message =
+            (typeof created.error === 'object' && created.error?.message) ||
+            (typeof created.error === 'string' && created.error) ||
+            `HTTP ${createRes.status}`
+          return json(
+            {
+              success: false,
+              error:
+                createRes.status === 409
+                  ? `Deno Deploy app "${projectName}" already exists. Choose another name.`
+                  : `Deno Deploy create-app failed: ${message}`,
+            },
+            createRes.status,
+          )
+        }
+        const deployRes = await fetch(`${apiBase}/apps/${created.id}/deploy`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            assets: {
+              'main.ts': { kind: 'file', content: buildRelayScript('deno', relayAuth), encoding: 'utf-8' },
+            },
+          }),
+          signal: AbortSignal.timeout(60_000),
+        })
+        const revision = (await deployRes.json().catch(() => ({}))) as {
+          id?: string
+          status?: string
+          error?: { message?: string } | string
+        }
+        if (!deployRes.ok) {
+          await fetch(`${apiBase}/apps/${created.id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${denoToken}` },
+          }).catch(() => undefined)
+          const message =
+            (typeof revision.error === 'object' && revision.error?.message) ||
+            (typeof revision.error === 'string' && revision.error) ||
+            `HTTP ${deployRes.status}`
+          return json({ success: false, error: `Deno Deploy failed: ${message}` }, deployRes.status)
+        }
+        let status = String(revision.status || '')
+        if (revision.id && status !== 'succeeded' && status !== 'failed' && status !== 'errored') {
+          for (let attempt = 0; attempt < 30; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 2000))
+            const poll = await fetch(`${apiBase}/revisions/${revision.id}`, {
+              headers: { Authorization: `Bearer ${denoToken}` },
+            })
+            if (!poll.ok) continue
+            const state = (await poll.json()) as { status?: string }
+            status = String(state.status || '')
+            if (status === 'succeeded' || status === 'failed' || status === 'errored') break
+          }
+        }
+        if (status !== 'succeeded') {
+          await fetch(`${apiBase}/apps/${created.id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${denoToken}` },
+          }).catch(() => undefined)
+          return json({ success: false, error: `Deno Deploy revision ended as "${status || 'timeout'}"` }, 502)
+        }
+        const orgSlug = orgDomain
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/+$/, '')
+          .split('.')[0]
+        const host = `${projectName}.${orgSlug}.deno.net`
+        const poolProxyId = saveRelayProxyPool(`Deno Relay (${projectName})`, 'deno', host, relayAuth)
+        return json({
+          success: true,
+          proxyUrl: `https://${host}`,
+          relayUrl: `https://${host}`,
+          deployUrl: `https://${host}`,
+          poolProxyId,
+        })
+      } catch (error) {
+        return json({ success: false, error: error instanceof Error ? error.message : String(error) }, 502)
+      }
+    }
+    if (pathname === '/api/proxy-pools/netlify-deploy' && method === 'POST') {
+      const body = await readBody(req)
+      const netlifyToken = String(body.netlifyToken || '').trim()
+      const projectName =
+        String(body.projectName || 'finalrouter-relay')
+          .trim()
+          .replace(/[^a-zA-Z0-9-_]/g, '-') || 'finalrouter-relay'
+      if (!netlifyToken) return json({ success: false, error: 'netlifyToken is required' }, 400)
+      const relayAuth = randomBytes(24).toString('hex')
+      try {
+        const siteRes = await fetch('https://api.netlify.com/api/v1/sites', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${netlifyToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: projectName }),
+          signal: AbortSignal.timeout(30_000),
+        })
+        const site = (await siteRes.json().catch(() => ({}))) as {
+          id?: string
+          ssl_url?: string
+          url?: string
+          message?: string
+        }
+        if (!siteRes.ok || !site.id) {
+          return json(
+            { success: false, error: `Netlify site creation failed: ${site.message || `HTTP ${siteRes.status}`}` },
+            siteRes.status,
+          )
+        }
+        const files: Record<string, string> = {
+          '/netlify/functions/relay.mjs': buildRelayScript('netlify', relayAuth),
+          '/_redirects': '/* /.netlify/functions/relay 200\n',
+        }
+        const digests: Record<string, string> = {}
+        for (const [filePath, content] of Object.entries(files)) {
+          digests[filePath] = createHash('sha1').update(content).digest('hex')
+        }
+        const deployRes = await fetch(`https://api.netlify.com/api/v1/sites/${site.id}/deploys`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${netlifyToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: digests }),
+          signal: AbortSignal.timeout(60_000),
+        })
+        const deploy = (await deployRes.json().catch(() => ({}))) as {
+          id?: string
+          required?: string[]
+          message?: string
+        }
+        if (!deployRes.ok || !deploy.id) {
+          return json(
+            { success: false, error: `Netlify deploy failed: ${deploy.message || `HTTP ${deployRes.status}`}` },
+            deployRes.status,
+          )
+        }
+        for (const [filePath, content] of Object.entries(files)) {
+          const digest = digests[filePath]
+          if (Array.isArray(deploy.required) && !deploy.required.includes(digest)) continue
+          const uploadPath = filePath.replace(/^\//, '')
+          const upload = await fetch(
+            `https://api.netlify.com/api/v1/deploys/${deploy.id}/files/${uploadPath}`,
+            {
+              method: 'PUT',
+              headers: { Authorization: `Bearer ${netlifyToken}`, 'Content-Type': 'application/octet-stream' },
+              body: content,
+              signal: AbortSignal.timeout(60_000),
+            },
+          )
+          if (!upload.ok) {
+            return json({ success: false, error: `Netlify file upload failed for ${filePath} (${upload.status})` }, 502)
+          }
+        }
+        const host = String(site.ssl_url || site.url || '').replace(/^https?:\/\//, '')
+        if (!host) return json({ success: false, error: 'Netlify returned no site URL' }, 502)
+        const poolProxyId = saveRelayProxyPool(`Netlify Relay (${projectName})`, 'netlify', host, relayAuth)
+        return json({
+          success: true,
+          proxyUrl: `https://${host}`,
+          relayUrl: `https://${host}`,
+          deployUrl: `https://${host}`,
+          poolProxyId,
+        })
+      } catch (error) {
+        return json({ success: false, error: error instanceof Error ? error.message : String(error) }, 502)
+      }
     }
     if (pathname.startsWith('/api/proxy-pools/') && pathname.endsWith('/test') && method === 'POST') {
       const id = decodeURIComponent(pathname.slice('/api/proxy-pools/'.length, -'/test'.length))
@@ -6735,7 +8360,7 @@ Bun.serve({
       return json({ success: true, pid: result.pid })
     }
     if (pathname === '/api/headroom/stop' && method === 'POST') {
-      const result = stopManagedProcess('headroomPid')
+      const result = await stopManagedProcess('headroomPid')
       return json({ success: true, stopped: result.stopped, pid: result.pid })
     }
     if (pathname === '/api/headroom/restart' && method === 'POST') {
@@ -6744,7 +8369,7 @@ Bun.serve({
       if (engine !== 'external') {
         return json({ success: false, error: 'Built-in engine runs in-process; there is no proxy process to restart.' }, 400)
       }
-      stopManagedProcess('headroomPid')
+      await stopManagedProcess('headroomPid')
       const command = String(all.headroomCommand || process.env.HEADROOM_COMMAND || '').trim()
       const result = startManagedProcess('headroomPid', command, settingArgs(all.headroomArgs), String(all.headroomCwd || ''))
       if (result.error) {
@@ -6767,6 +8392,53 @@ Bun.serve({
       const next = method === 'DELETE' ? current.filter((e) => !reqExtras.includes(e)) : Array.from(new Set([...current, ...reqExtras]))
       db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomExtras', JSON.stringify(next))
       return json({ ok: true, installed: next, available: ['llmlingua', 'tiktoken', 'redis'], log: '' })
+    }
+    if (pathname === '/api/headroom/proxy/dashboard' && method === 'GET') {
+      const all = getAllSettings()
+      const headroomUrl = String(all.headroomUrl || '').trim().replace(/\/+$/, '')
+      if (headroomUrl) {
+        for (const upstreamPath of ['/dashboard', '/']) {
+          try {
+            const upstream = await fetch(`${headroomUrl}${upstreamPath}`, {
+              signal: AbortSignal.timeout(3000),
+            })
+            const contentType = upstream.headers.get('content-type') || ''
+            if (upstream.ok && contentType.includes('text/html')) {
+              return new Response(await upstream.text(), {
+                headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+              })
+            }
+          } catch {
+            // Fall back to the local status page below.
+          }
+        }
+      }
+      const pid = managedPid('headroomPid')
+      const running = pid > 0 && pidAlive(pid)
+      const engine = all.headroomEngine === 'external' ? 'external' : 'builtin'
+      const extras = Array.isArray(all.headroomExtras) ? (all.headroomExtras as string[]) : []
+      const escapeHtml = (value: unknown) =>
+        String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+      const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Headroom proxy</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:32px;background:#0b0d12;color:#e6e8ee}
+h1{font-size:20px;margin:0 0 20px}.card{background:#151924;border:1px solid #262b3a;border-radius:12px;padding:20px;max-width:640px}
+table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td:first-child{color:#8b93a7;width:160px}
+.ok{color:#4ade80}.off{color:#f87171}code{background:#0b0d12;padding:2px 6px;border-radius:6px}</style></head>
+<body><h1>Headroom proxy</h1><div class="card"><table>
+<tr><td>Engine</td><td><code>${escapeHtml(engine)}</code></td></tr>
+<tr><td>Process</td><td class="${running ? 'ok' : 'off'}">${running ? `running (pid ${pid})` : 'stopped'}</td></tr>
+<tr><td>Upstream URL</td><td><code>${escapeHtml(headroomUrl || 'not configured')}</code></td></tr>
+<tr><td>Extras</td><td>${extras.length ? extras.map((e) => `<code>${escapeHtml(e)}</code>`).join(' ') : 'none'}</td></tr>
+</table><p>Upstream dashboard reachable nahi tha, is liye ye local status page dikhaya gaya hai.</p></div></body></html>`
+      return new Response(html, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      })
     }
     if (pathname === '/api/headroom/status') {
       const all = getAllSettings()
@@ -6862,18 +8534,35 @@ Bun.serve({
       const oldSecret = getApiKeySecret()
       const newSecret = createHash('sha256').update(masterKey, 'utf8').digest()
       const rows = db.query('SELECT id, key FROM api_keys').all() as Array<{ id: string; key: string }>
-      const update = db.prepare('UPDATE api_keys SET key = ? WHERE id = ?')
       const failures: string[] = []
-      let rewrapped = 0
+      const rewrapped: Array<{ id: string; key: string }> = []
       for (const row of rows) {
         const raw = decryptApiKeyWithSecret(row.key, oldSecret)
         if (!raw) {
           failures.push(row.id)
           continue
         }
-        update.run(encryptApiKeyWithSecret(raw, newSecret), row.id)
-        rewrapped += 1
+        rewrapped.push({ id: row.id, key: encryptApiKeyWithSecret(raw, newSecret) })
       }
+      // Never write the new secret while any row is still unreadable: those
+      // rows could no longer be decrypted with the old or the new key.
+      if (failures.length > 0) {
+        return json(
+          {
+            status: 'aborted',
+            rewrapped: 0,
+            failures,
+            error:
+              'Rotation aborted: some API keys could not be decrypted with the current secret. ' +
+              'Repair or delete those keys first; nothing was changed.',
+          },
+          409,
+        )
+      }
+      db.transaction(() => {
+        const update = db.prepare('UPDATE api_keys SET key = ? WHERE id = ?')
+        for (const row of rewrapped) update.run(row.key, row.id)
+      })()
       mkdirSync(path.dirname(API_KEY_SECRET_FILE), { recursive: true })
       writeFileSync(API_KEY_SECRET_FILE, masterKey, { mode: 0o600 })
       try {
@@ -6882,7 +8571,7 @@ Bun.serve({
         // Best effort on filesystems without POSIX modes.
       }
       cachedApiKeySecret = newSecret
-      return json({ status: failures.length ? 'partial' : 'ok', rewrapped, failures })
+      return json({ status: 'ok', rewrapped: rewrapped.length, failures })
     }
     if (pathname === '/api/tunnel/enable' && method === 'POST') {
       const body = await readBody(req).catch(() => ({}))
@@ -6904,7 +8593,7 @@ Bun.serve({
       return json({ success: true, pid: result.pid, tunnelUrl: publicUrl, publicUrl, mode: body.mode || all.tunnelMode })
     }
     if (pathname === '/api/tunnel/disable' && method === 'POST') {
-      const result = stopManagedProcess('tunnelPid')
+      const result = await stopManagedProcess('tunnelPid')
       putSetting('tunnelEnabled', false)
       return json({ success: true, stopped: result.stopped, pid: result.pid })
     }
@@ -7366,19 +9055,349 @@ Bun.serve({
       const slice = rows.slice(offset, offset + limit).map(formatRequestDetailItem)
       return json({ ok: true, details: slice, total: rows.length, limit, offset })
     }
+    // GLM (Z.ai) reset cards. The UI calls this for provider == "glm"; without
+    // an explicit route it fell into the generic /api/usage/ handler and got a
+    // fake empty 200.
+    if (
+      pathname.startsWith('/api/usage/') &&
+      pathname.endsWith('/glm-reset-cards') &&
+      (method === 'GET' || method === 'POST')
+    ) {
+      const connectionId = decodeURIComponent(
+        pathname.slice('/api/usage/'.length, -'/glm-reset-cards'.length),
+      )
+      const connections = await ensureSeeded('connections')
+      const conn = connections.find((c) => String(c.id || '') === connectionId)
+      if (!conn) return json({ availableCount: 0, cards: [], error: 'Connection not found' }, 404)
+      const apiKey = String(conn.apiKey || '').trim()
+      if (!apiKey) return json({ availableCount: 0, cards: [], error: 'Connection has no API key' }, 400)
+      const psd =
+        conn.providerSpecificData && typeof conn.providerSpecificData === 'object'
+          ? (conn.providerSpecificData as Record<string, unknown>)
+          : {}
+      const resetBase =
+        psd.apiRegion === 'china'
+          ? 'https://open.bigmodel.cn/api/biz/customer-package-reset'
+          : 'https://api.z.ai/api/biz/customer-package-reset'
+      const resetHeaders: Record<string, string> = {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+      }
+      const orgId = String(
+        psd.glmOrganizationId || psd.bigmodelOrganization || psd.glmOrganization || '',
+      ).trim()
+      const projectId = String(psd.glmProjectId || psd.bigmodelProject || psd.glmProject || '').trim()
+      if (orgId && projectId) {
+        resetHeaders['bigmodel-organization'] = orgId
+        resetHeaders['bigmodel-project'] = projectId
+      }
+      const firstString = (record: Record<string, unknown>, keys: string[]): string => {
+        for (const k of keys) {
+          const v = record[k]
+          if (typeof v === 'string' && v.trim()) return v.trim()
+          if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+        }
+        return ''
+      }
+      const isUnavailableCard = (record: Record<string, unknown>): boolean => {
+        const status = String(record.status ?? record.state ?? record.code ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '')
+        if (['consumed', 'redeeming', 'redeemed', 'used', 'expired', 'unavailable'].includes(status)) return true
+        return record.available === false || record.consumed === true || record.redeemed === true
+      }
+      const parseCards = (payload: Record<string, unknown>) => {
+        const data =
+          payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+            ? (payload.data as Record<string, unknown>)
+            : {}
+        const cards: Array<{ recordId: string; type: 'FIVE_HOUR' | 'WEEK'; expiresAt: string }> = []
+        for (const [bucket, type] of [
+          ['fiveHourResets', 'FIVE_HOUR'],
+          ['weekResets', 'WEEK'],
+        ] as const) {
+          const entries = data[bucket]
+          if (!Array.isArray(entries)) continue
+          for (const entry of entries) {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+            const record = entry as Record<string, unknown>
+            if (isUnavailableCard(record)) continue
+            const recordId = firstString(record, ['recordId', 'id', 'packageResetId', 'resetId'])
+            if (!recordId) continue
+            const expiresAt = firstString(record, ['expireTime', 'expiredTime', 'expiresAt', 'endTime'])
+            if (expiresAt) {
+              const ts = Date.parse(expiresAt.replace(' ', 'T'))
+              if (Number.isFinite(ts) && ts <= Date.now()) continue
+            }
+            cards.push({ recordId, type, expiresAt })
+          }
+        }
+        return cards
+      }
+      const envelopeOk = (payload: Record<string, unknown>): boolean =>
+        payload.success === true && (payload.code === 0 || payload.code === 200)
+      try {
+        if (method === 'GET') {
+          const res = await fetch(`${resetBase}/list?targetType=PERSONAL`, {
+            headers: resetHeaders,
+            signal: AbortSignal.timeout(15_000),
+          })
+          const text = await res.text()
+          let payload: Record<string, unknown> = {}
+          try {
+            payload = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+          } catch {
+            payload = { message: text.slice(0, 300) }
+          }
+          if (!res.ok || !envelopeOk(payload)) {
+            const message = String(payload.msg ?? payload.message ?? `HTTP ${res.status}`)
+            return json({ availableCount: 0, cards: [], error: message }, res.ok ? 502 : res.status)
+          }
+          const cards = parseCards(payload)
+          return json({ availableCount: cards.length, cards })
+        }
+        const body = await readBody(req)
+        const recordId = String(body.recordId || '').trim()
+        const resetType = String(body.type || '').trim().toUpperCase()
+        if (!recordId || (resetType !== 'FIVE_HOUR' && resetType !== 'WEEK')) {
+          return json(
+            { reset: false, code: 'invalid_request', message: 'recordId and type (FIVE_HOUR|WEEK) are required', recordId, type: resetType, requestId: '' },
+            400,
+          )
+        }
+        const requestId = randomUUID()
+        const numericId = Number(recordId)
+        const res = await fetch(`${resetBase}/use`, {
+          method: 'POST',
+          headers: { ...resetHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetType: 'PERSONAL',
+            resetType,
+            recordId: Number.isFinite(numericId) ? numericId : recordId,
+            requestId,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        })
+        const text = await res.text()
+        let payload: Record<string, unknown> = {}
+        try {
+          payload = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+        } catch {
+          payload = { message: text.slice(0, 300) }
+        }
+        const ok = res.ok && envelopeOk(payload)
+        const message = String(payload.msg ?? payload.message ?? (ok ? 'Reset card redeemed' : `HTTP ${res.status}`))
+        return json(
+          {
+            reset: ok,
+            code: String(payload.code ?? res.status),
+            message,
+            recordId,
+            type: resetType,
+            requestId,
+            ...(!ok && /already|used|consume/i.test(message) ? { alreadyUsed: true } : {}),
+          },
+          ok ? 200 : res.ok ? 502 : res.status,
+        )
+      } catch (error) {
+        return json(
+          {
+            availableCount: 0,
+            cards: [],
+            reset: false,
+            code: 'request_failed',
+            message: error instanceof Error ? error.message : String(error),
+            recordId: '',
+            type: '',
+            requestId: '',
+          },
+          502,
+        )
+      }
+    }
+    if (pathname === '/api/cache') {
+      const cachePeriodCutoff = (period: string): string | null => {
+        const match = /^(\d+)([hdwm])$/.exec(period)
+        if (!match) return null
+        const unit = { h: 3_600_000, d: 86_400_000, w: 604_800_000, m: 2_592_000_000 }[
+          match[2] as 'h' | 'd' | 'w' | 'm'
+        ]
+        return new Date(Date.now() - Number(match[1]) * unit).toISOString()
+      }
+      if (method === 'GET') {
+        const period = url.searchParams.get('period') || url.searchParams.get('trendHours') || '24h'
+        const cutoff = cachePeriodCutoff(period)
+        const rows = db.query('SELECT * FROM cache_entries').all() as Array<Record<string, unknown>>
+        const hits = rows.reduce((sum, r) => sum + Number(r.hits || 0), 0)
+        const tokensSaved = rows.reduce((sum, r) => sum + Number(r.savedTokens || 0), 0)
+        const where = cutoff ? 'WHERE createdAt >= ?' : ''
+        const params = cutoff ? [cutoff] : []
+        const usage = db
+          .query(
+            `SELECT COUNT(*) as totalRequests,
+                    COALESCE(SUM(promptTokens),0) as inputTokens,
+                    COALESCE(SUM(cachedTokens),0) as cachedTokens,
+                    COALESCE(SUM(CASE WHEN cachedTokens > 0 THEN 1 ELSE 0 END),0) as cachedRequests
+             FROM usage_logs ${where}`,
+          )
+          .get(...params) as Record<string, number>
+        // Every request that was not served from cache is a miss; the period's
+        // usage rows are the authoritative request count.
+        const misses = Math.max(0, Number(usage.totalRequests || 0) - hits)
+        const providerRows = db
+          .query(
+            `SELECT provider, COUNT(*) as requests, COALESCE(SUM(promptTokens),0) as inputTokens,
+                    COALESCE(SUM(cachedTokens),0) as cachedTokens
+             FROM usage_logs ${where} GROUP BY provider`,
+          )
+          .all(...params) as Array<Record<string, unknown>>
+        const byProvider: Record<string, Record<string, number>> = {}
+        for (const r of providerRows) {
+          byProvider[String(r.provider || 'direct')] = {
+            requests: Number(r.requests || 0),
+            totalRequests: Number(r.requests || 0),
+            inputTokens: Number(r.inputTokens || 0),
+            cachedTokens: Number(r.cachedTokens || 0),
+            cacheCreationTokens: 0,
+          }
+        }
+        const trendRows = db
+          .query(
+            `SELECT substr(createdAt,1,13) as hour, COUNT(*) as requests,
+                    COALESCE(SUM(CASE WHEN cachedTokens > 0 THEN 1 ELSE 0 END),0) as cachedRequests,
+                    COALESCE(SUM(promptTokens),0) as inputTokens,
+                    COALESCE(SUM(cachedTokens),0) as cachedTokens
+             FROM usage_logs ${where} GROUP BY hour ORDER BY hour`,
+          )
+          .all(...params) as Array<Record<string, unknown>>
+        const all = getAllSettings()
+        return json({
+          semanticCache: {
+            memoryEntries: semanticCacheMemory.size,
+            dbEntries: rows.length,
+            hits,
+            misses,
+            hitRate: hits + misses > 0 ? `${((hits / (hits + misses)) * 100).toFixed(1)}%` : '0.0%',
+            tokensSaved,
+          },
+          promptCache: {
+            totalRequests: Number(usage.totalRequests || 0),
+            requestsWithCacheControl: Number(usage.cachedRequests || 0),
+            totalInputTokens: Number(usage.inputTokens || 0),
+            totalCachedTokens: Number(usage.cachedTokens || 0),
+            totalCacheCreationTokens: 0,
+            tokensSaved: Number(usage.cachedTokens || 0),
+            estimatedCostSaved: 0,
+            byProvider,
+            lastUpdated: new Date().toISOString(),
+            period,
+          },
+          trend: trendRows.map((r) => ({
+            timestamp: `${String(r.hour)}:00:00.000Z`,
+            requests: Number(r.requests || 0),
+            cachedRequests: Number(r.cachedRequests || 0),
+            inputTokens: Number(r.inputTokens || 0),
+            cachedTokens: Number(r.cachedTokens || 0),
+            cacheCreationTokens: 0,
+          })),
+          idempotency: {
+            activeKeys: (
+              db.query("SELECT COUNT(*) as cnt FROM resources WHERE collection = 'idempotency-keys'").get() as {
+                cnt: number
+              }
+            ).cnt,
+            windowMs: 24 * 60 * 60 * 1000,
+          },
+          config: { semanticCacheEnabled: all.semanticCacheEnabled !== false },
+        })
+      }
+      if (method === 'DELETE') {
+        const model = url.searchParams.get('model')
+        const signature = url.searchParams.get('signature')
+        const staleMsParam = url.searchParams.get('staleMs')
+        if ([model, signature, staleMsParam].filter(Boolean).length > 1) {
+          return json(
+            { success: false, error: 'Only one of model, signature or staleMs may be provided.' },
+            400,
+          )
+        }
+        let count = 0
+        let scope = 'all'
+        if (model) {
+          scope = 'model'
+          count = db.prepare('DELETE FROM cache_entries WHERE model = ?').run(model).changes
+        } else if (signature) {
+          scope = 'signature'
+          count = db.prepare('DELETE FROM cache_entries WHERE promptHash = ?').run(signature).changes
+        } else if (staleMsParam) {
+          const staleMs = Number(staleMsParam)
+          if (!Number.isFinite(staleMs) || staleMs <= 0) {
+            return json({ success: false, error: 'staleMs must be a positive integer.' }, 400)
+          }
+          scope = 'stale'
+          const cutoff = new Date(Date.now() - staleMs).toISOString()
+          count = db.prepare('DELETE FROM cache_entries WHERE updatedAt < ?').run(cutoff).changes
+        } else {
+          count = db.prepare('DELETE FROM cache_entries').run().changes
+        }
+        semanticCacheMemory.clear()
+        return json({ success: true, ok: true, count, invalidated: count, scope })
+      }
+    }
     if (pathname === '/api/cache/entries') {
       if (method === 'GET') {
-        const rows = db.query('SELECT * FROM cache_entries ORDER BY updatedAt DESC LIMIT 200').all()
-        return json({ ok: true, entries: rows })
+        const page = Math.max(1, Number(url.searchParams.get('page') || 1))
+        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 20)))
+        const search = String(url.searchParams.get('search') || '').trim()
+        const model = String(url.searchParams.get('model') || '').trim()
+        const sortByRaw = String(url.searchParams.get('sortBy') || 'updatedAt')
+        const sortBy = ['createdAt', 'updatedAt', 'hits', 'savedTokens', 'model'].includes(sortByRaw)
+          ? sortByRaw
+          : 'updatedAt'
+        const sortOrder = String(url.searchParams.get('sortOrder') || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC'
+        const clauses: string[] = []
+        const params: unknown[] = []
+        if (model) {
+          clauses.push('model = ?')
+          params.push(model)
+        }
+        if (search) {
+          clauses.push('(model LIKE ? OR promptHash LIKE ? OR id LIKE ?)')
+          params.push(`%${search}%`, `%${search}%`, `%${search}%`)
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+        const total = (
+          db.query(`SELECT COUNT(*) as cnt FROM cache_entries ${where}`).get(...params) as { cnt: number }
+        ).cnt
+        const rows = db
+          .query(`SELECT * FROM cache_entries ${where} ORDER BY ${sortBy} ${sortOrder} LIMIT ? OFFSET ?`)
+          .all(...params, limit, (page - 1) * limit) as Array<Record<string, unknown>>
+        return json({
+          entries: rows.map((r) => ({
+            id: String(r.id || ''),
+            signature: String(r.promptHash || ''),
+            model: String(r.model || ''),
+            hit_count: Number(r.hits || 0),
+            tokens_saved: Number(r.savedTokens || 0),
+            created_at: String(r.createdAt || ''),
+            expires_at: String(r.expiresAt || ''),
+          })),
+          pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+          },
+        })
       }
       if (method === 'DELETE') {
         const id = url.searchParams.get('id')
-        if (id) {
-          db.prepare('DELETE FROM cache_entries WHERE id = ?').run(id)
-        } else {
-          db.exec('DELETE FROM cache_entries;')
-        }
-        return json({ ok: true })
+        const count = id
+          ? db.prepare('DELETE FROM cache_entries WHERE id = ?').run(id).changes
+          : db.prepare('DELETE FROM cache_entries').run().changes
+        semanticCacheMemory.clear()
+        return json({ success: true, ok: true, count })
       }
     }
     if (pathname === '/api/usage/chart') {

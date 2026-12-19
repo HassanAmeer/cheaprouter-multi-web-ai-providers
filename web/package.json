@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && bun scripts/precompress.ts",
+    "build": "tsc -b && vite build && cp src/api/providerCatalogData.json dist/providerCatalogData.json && bun scripts/precompress.ts",
     "lint": "oxlint",
     "preview": "vite preview",
     "check:svelte": "svelte-check --tsconfig tsconfig.app.json --output machine",
