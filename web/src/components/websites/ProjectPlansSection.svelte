@@ -713,7 +713,6 @@
       oldLimitMicros: formShowOldPrice && oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
       limitMicros: formShowCurrentPrice && usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
       rpmLimit: 0,
-      tpmLimit: 0,
       concurrencyLimit: 0,
       limitTokens: 0,
       alertPct: 80,

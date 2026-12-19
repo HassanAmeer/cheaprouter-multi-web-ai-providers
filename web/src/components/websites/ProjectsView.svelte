@@ -138,7 +138,6 @@
     id: string
     totalTokenPool: number
     rpmLimit: number
-    tpmLimit: number
     resetWindow: 'lifetime' | 'monthly' | 'weekly' | 'daily'
     onExhaustion: 'error' | 'fallback'
     fallbackTarget: string
@@ -343,7 +342,6 @@
         id: matchedLim?.id || '',
         totalTokenPool: matchedLim?.totalTokenPool || 0,
         rpmLimit: matchedLim?.rpmLimit || 0,
-        tpmLimit: matchedLim?.tpmLimit || 0,
         resetWindow: matchedLim?.resetWindow || 'lifetime',
         onExhaustion: matchedLim?.onExhaustion || 'error',
         fallbackTarget: matchedLim?.fallbackTarget || '',
@@ -383,7 +381,6 @@
             providerId: m.providerId,
             totalTokenPool: Number(draft?.totalTokenPool) || 0,
             rpmLimit: Number(draft?.rpmLimit) || 0,
-            tpmLimit: Number(draft?.tpmLimit) || 0,
             resetWindow: draft?.resetWindow || 'lifetime',
             onExhaustion: globalOnExhaustion,
             fallbackTarget: fallback,

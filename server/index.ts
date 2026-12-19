@@ -10,7 +10,6 @@ import { lookup } from 'node:dns/promises'
 import { PROVIDER_BASE_URLS } from './providerBaseUrls'
 // Bun embeds JSON imports in the compiled output, so a bundled server keeps
 // the provider catalog even when web/src is not part of the deployment.
-// @ts-expect-error JSON modules are resolved by Bun at build time.
 import bundledProviderCatalog from '../web/src/api/providerCatalogData.json'
 import {
   addSession,
@@ -337,8 +336,17 @@ const semanticCacheMemory = new Map<string, { payload: unknown; expiresAt: numbe
 const SEMANTIC_CACHE_MEMORY_MAX = 500
 
 function semanticCacheTtlMs(settings: Record<string, unknown>): number {
-  const raw = Number(settings.semanticCacheTtlMs)
-  return Number.isFinite(raw) && raw > 0 ? raw : 60 * 60 * 1000
+  // The dashboard stores minutes in semanticCacheTTL; keep the older
+  // millisecond key as a fallback for scripted deployments.
+  const minutes = Number(settings.semanticCacheTTL)
+  if (Number.isFinite(minutes) && minutes > 0) return Math.round(minutes * 60_000)
+  const rawMs = Number(settings.semanticCacheTtlMs)
+  return Number.isFinite(rawMs) && rawMs > 0 ? rawMs : 60 * 60 * 1000
+}
+
+function semanticCacheLimit(settings: Record<string, unknown>): number {
+  const raw = Number(settings.semanticCacheMaxEntries)
+  return Number.isFinite(raw) && raw > 0 ? Math.min(100_000, Math.floor(raw)) : 1000
 }
 
 function semanticCacheKey(
@@ -353,15 +361,17 @@ function semanticCacheKey(
     .digest('hex')
 }
 
-function rememberSemanticCache(key: string, payload: unknown, expiresAt: number): void {
-  if (semanticCacheMemory.size >= SEMANTIC_CACHE_MEMORY_MAX) {
+function rememberSemanticCache(key: string, payload: unknown, expiresAt: number, maxEntries: number): void {
+  const cap = Math.max(1, Math.min(SEMANTIC_CACHE_MEMORY_MAX, maxEntries))
+  while (semanticCacheMemory.size >= cap) {
     const oldest = semanticCacheMemory.keys().next().value
     if (oldest) semanticCacheMemory.delete(oldest)
+    else break
   }
   semanticCacheMemory.set(key, { payload, expiresAt })
 }
 
-function lookupSemanticCache(key: string): { payload: unknown } | null {
+function lookupSemanticCache(key: string, maxEntries: number): { payload: unknown } | null {
   const memoryHit = semanticCacheMemory.get(key)
   if (memoryHit) {
     if (memoryHit.expiresAt > Date.now()) return { payload: memoryHit.payload }
@@ -378,7 +388,12 @@ function lookupSemanticCache(key: string): { payload: unknown } | null {
   }
   try {
     const payload = JSON.parse(row.response) as unknown
-    rememberSemanticCache(key, payload, Number.isFinite(expiresAt) ? expiresAt : Date.now() + 60 * 60 * 1000)
+    rememberSemanticCache(
+      key,
+      payload,
+      Number.isFinite(expiresAt) ? expiresAt : Date.now() + 60 * 60 * 1000,
+      maxEntries,
+    )
     return { payload }
   } catch {
     return null
@@ -391,6 +406,7 @@ function storeSemanticCache(
   model: string,
   payload: unknown,
   ttlMs: number,
+  maxEntries: number,
 ): void {
   const now = new Date()
   const expiresAt = new Date(now.getTime() + ttlMs).toISOString()
@@ -399,7 +415,178 @@ function storeSemanticCache(
      VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET response = excluded.response, expiresAt = excluded.expiresAt, updatedAt = excluded.updatedAt`,
   ).run(key, provider, model, key, now.toISOString(), now.toISOString(), expiresAt, JSON.stringify(payload))
-  rememberSemanticCache(key, payload, Date.parse(expiresAt))
+  if (maxEntries > 0) {
+    db.prepare(
+      `DELETE FROM cache_entries WHERE id NOT IN (
+         SELECT id FROM cache_entries ORDER BY updatedAt DESC, createdAt DESC LIMIT ?
+       )`,
+    ).run(maxEntries)
+  }
+  rememberSemanticCache(key, payload, Date.parse(expiresAt), maxEntries)
+}
+
+type ActiveRequestEntry = {
+  id: string
+  startedAt: number
+  provider: string
+  model: string
+  account: string
+  requestedModel: string
+  comboName: string
+}
+
+const activeRequestEntries = new Map<string, ActiveRequestEntry>()
+
+function beginActiveRequest(entry: Omit<ActiveRequestEntry, 'id' | 'startedAt'>): string {
+  const id = randomUUID()
+  activeRequestEntries.set(id, { ...entry, id, startedAt: Date.now() })
+  return id
+}
+
+function endActiveRequest(id: string): void {
+  if (id) activeRequestEntries.delete(id)
+}
+
+function snapshotActiveRequests(): Array<{
+  provider: string
+  model: string
+  account: string
+  count: number
+  requestedModel: string
+  comboName?: string
+}> {
+  const grouped = new Map<
+    string,
+    { provider: string; model: string; account: string; count: number; requestedModel: string; comboName: string }
+  >()
+  for (const entry of activeRequestEntries.values()) {
+    const key = `${entry.provider}|${entry.model}|${entry.account}|${entry.requestedModel}|${entry.comboName}`
+    const current = grouped.get(key)
+    if (current) {
+      current.count += 1
+    } else {
+      grouped.set(key, {
+        provider: entry.provider,
+        model: entry.model,
+        account: entry.account,
+        count: 1,
+        requestedModel: entry.requestedModel,
+        comboName: entry.comboName,
+      })
+    }
+  }
+  return Array.from(grouped.values()).map((entry) => ({
+    provider: entry.provider,
+    model: entry.model,
+    account: entry.account,
+    count: entry.count,
+    requestedModel: entry.requestedModel,
+    ...(entry.comboName ? { comboName: entry.comboName } : {}),
+  }))
+}
+
+/**
+ * Ties a concurrency slot / active-request entry to the lifetime of the
+ * response body. Previously slots were released as soon as upstream headers
+ * arrived, so long streams could exceed their limits and vanished from the
+ * live request list while still running.
+ */
+function finalizeResponseBody(response: Response, release: () => void): Response {
+  let released = false
+  const run = () => {
+    if (released) return
+    released = true
+    release()
+  }
+  if (!response.body) {
+    run()
+    return response
+  }
+  const monitored = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk)
+      },
+      flush() {
+        run()
+      },
+      cancel() {
+        run()
+      },
+    }),
+  )
+  return new Response(monitored, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  })
+}
+
+type ConcurrencyWaiter = {
+  resolve: (release: (() => void) | null) => void
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+type ConcurrencyBucket = {
+  active: number
+  waiters: ConcurrencyWaiter[]
+}
+
+const concurrencyBuckets = new Map<string, ConcurrencyBucket>()
+
+function bucketFor(key: string): ConcurrencyBucket {
+  let bucket = concurrencyBuckets.get(key)
+  if (!bucket) {
+    bucket = { active: 0, waiters: [] }
+    concurrencyBuckets.set(key, bucket)
+  }
+  return bucket
+}
+
+function makeConcurrencyRelease(key: string): () => void {
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const bucket = bucketFor(key)
+    bucket.active = Math.max(0, bucket.active - 1)
+    while (bucket.waiters.length > 0) {
+      const waiter = bucket.waiters.shift() as ConcurrencyWaiter
+      if (waiter.timer) clearTimeout(waiter.timer)
+      bucket.active += 1
+      waiter.resolve(makeConcurrencyRelease(key))
+      break
+    }
+    if (bucket.active === 0 && bucket.waiters.length === 0) concurrencyBuckets.delete(key)
+  }
+}
+
+function acquireConcurrencySlot(
+  key: string,
+  limit: number,
+  timeoutMs = 0,
+): Promise<(() => void) | null> {
+  if (!(limit > 0)) return Promise.resolve(() => {})
+  const bucket = bucketFor(key)
+  if (bucket.active < limit) {
+    bucket.active += 1
+    return Promise.resolve(makeConcurrencyRelease(key))
+  }
+  return new Promise((resolve) => {
+    const waiter: ConcurrencyWaiter = { resolve, timer: null }
+    if (timeoutMs > 0) {
+      waiter.timer = setTimeout(() => {
+        const index = bucket.waiters.indexOf(waiter)
+        if (index !== -1) bucket.waiters.splice(index, 1)
+        resolve(null)
+        if (bucket.active === 0 && bucket.waiters.length === 0) concurrencyBuckets.delete(key)
+      }, timeoutMs)
+    } else {
+      resolve(null)
+      return
+    }
+    bucket.waiters.push(waiter)
+  })
 }
 
 function recordSemanticCacheHit(key: string, savedTokens: number): void {
@@ -448,7 +635,7 @@ function resolveJailbreakPreset(modelId: string): {
     db.query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder').all('jailbreak-presets') as Array<{
       data: string
     }>
-  ).map((row) => JSON.parse(row.data) as Record<string, unknown>)
+  ).map((row) => parseResourceData(row.data) as Record<string, unknown>)
   const bindings = (all.jailbreakModels as Record<string, Record<string, unknown>>) || {}
   const binding = bindings[modelId]
   if (binding && binding.enabled !== false && binding.presetId) {
@@ -703,7 +890,7 @@ function listKnownModelIds(): string[] {
   const readCollection = (collection: string): Array<Record<string, unknown>> =>
     (
       db.query('SELECT data FROM resources WHERE collection = ?').all(collection) as Array<{ data: string }>
-    ).map((row) => JSON.parse(row.data) as Record<string, unknown>)
+    ).map((row) => parseResourceData(row.data) as Record<string, unknown>)
   for (const node of readCollection('provider-nodes')) {
     const pid = String(node.prefix || node.id || '').trim()
     if (pid) out.add(pid)
@@ -1091,6 +1278,28 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   }
 }
 
+function applyClaudeCacheTtl<T>(value: T, ttl: string): T {
+  if (Array.isArray(value)) {
+    return value.map((entry) => applyClaudeCacheTtl(entry, ttl)) as T
+  }
+  if (!value || typeof value !== 'object') return value
+  const source = value as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(source)) {
+    if (key === 'cache_control' && entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const cacheControl = { ...(entry as Record<string, unknown>) }
+      if (String(cacheControl.type || '').toLowerCase() === 'ephemeral') {
+        if (ttl === '1h') cacheControl.ttl = '1h'
+        else delete cacheControl.ttl
+      }
+      out[key] = cacheControl
+      continue
+    }
+    out[key] = applyClaudeCacheTtl(entry, ttl)
+  }
+  return out as T
+}
+
 function listUsersWithStats() {
   const rows = db.query('SELECT * FROM users ORDER BY createdAt DESC').all() as Array<Record<string, unknown>>
   const keyCounts = db
@@ -1117,7 +1326,7 @@ function listUsersWithStats() {
     if (!uid) continue
     const entry = customProvCountMap.get(uid) ?? { active: 0, inactive: 0 }
     try {
-      const parsed = JSON.parse(row.data) as { isActive?: number | boolean }
+      const parsed = parseResourceData(row.data) as { isActive?: number | boolean }
       if (parsed.isActive === 0 || parsed.isActive === false) {
         entry.inactive += 1
       } else {
@@ -1242,6 +1451,148 @@ function decryptApiKey(value: unknown): string {
   return decryptApiKeyWithSecret(value, getApiKeySecret())
 }
 
+const SENSITIVE_FIELD_RE =
+  /(api.?key|access.?key|secret|token|password|authorization|cookie|credential|private.?key|client.?secret|proxy.?url|webhook)/i
+
+function sealSecretFields(value: unknown, keyHint = ''): unknown {
+  if (typeof value === 'string') {
+    if (!value || isEncryptedApiKey(value) || !SENSITIVE_FIELD_RE.test(keyHint)) return value
+    return encryptApiKey(value)
+  }
+  if (Array.isArray(value)) return value.map((entry) => sealSecretFields(entry, keyHint))
+  if (!value || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = sealSecretFields(entry, key)
+  }
+  return out
+}
+
+function unsealSecretFields(value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (!isEncryptedApiKey(value)) return value
+    const plain = decryptApiKey(value)
+    return plain || value
+  }
+  if (Array.isArray(value)) return value.map((entry) => unsealSecretFields(entry))
+  if (!value || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = unsealSecretFields(entry)
+  }
+  return out
+}
+
+/**
+ * Re-encrypts every sealed string from the old vault secret to the new one.
+ * Returns the value unchanged when it contains no ciphertext; pushes a label
+ * into `failures` when a ciphertext cannot be decrypted.
+ */
+function rewrapSecretFields(
+  value: unknown,
+  oldSecret: Buffer,
+  newSecret: Buffer,
+  failures: string[],
+  label: string,
+): unknown {
+  if (typeof value === 'string') {
+    if (!isEncryptedApiKey(value)) return value
+    const plain = decryptApiKeyWithSecret(value, oldSecret)
+    if (!plain) {
+      failures.push(label)
+      return value
+    }
+    return encryptApiKeyWithSecret(plain, newSecret)
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry, index) => rewrapSecretFields(entry, oldSecret, newSecret, failures, `${label}[${index}]`))
+  }
+  if (!value || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = rewrapSecretFields(entry, oldSecret, newSecret, failures, `${label}.${key}`)
+  }
+  return out
+}
+
+function parseResourceData(raw: string): Record<string, unknown> {
+  const parsed = JSON.parse(raw) as unknown
+  const unsealed = unsealSecretFields(parsed)
+  // Resources are normally objects, but a few collections store arrays; keep
+  // whatever shape was persisted instead of silently replacing it with {}.
+  return unsealed && typeof unsealed === 'object' ? (unsealed as Record<string, unknown>) : {}
+}
+
+/**
+ * Consumes a token total from a user's grant list in order, instead of adding
+ * the full total to every active grant (which over-counted usage and burned
+ * bonus quota far too fast).
+ */
+function consumeGrantTokens(
+  grantUid: string,
+  grants: Array<Record<string, unknown>>,
+  totalTokens: number,
+  nowIso: string,
+): void {
+  let remaining = Math.max(0, totalTokens)
+  if (!grantUid || remaining <= 0) return
+  for (const grant of grants) {
+    if (remaining <= 0) break
+    const bonus = Math.max(0, Number(grant.bonusTokens || 0))
+    if (bonus <= 0) continue
+    const used = Math.max(0, Number(grant.usedTokens || 0))
+    const available = Math.max(0, bonus - used)
+    if (available <= 0) continue
+    const take = Math.min(available, remaining)
+    remaining -= take
+    grant.usedTokens = used + take
+    db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+      JSON.stringify({ ...grant, usedTokens: used + take, updatedAt: nowIso }),
+      nowIso,
+      `user-grants:${grantUid}`,
+      String(grant.id),
+    )
+  }
+}
+
+function sealStoredSecrets(): void {
+  try {
+    const resourceRows = db.query('SELECT rowid, data FROM resources').all() as Array<{
+      rowid: number
+      data: string
+    }>
+    const updateResource = db.prepare('UPDATE resources SET data = ? WHERE rowid = ?')
+    db.transaction(() => {
+      for (const row of resourceRows) {
+        try {
+          const sealed = JSON.stringify(sealSecretFields(JSON.parse(row.data)))
+          if (sealed !== row.data) updateResource.run(sealed, row.rowid)
+        } catch {
+          // Leave malformed rows untouched.
+        }
+      }
+    })()
+    const settingRows = db.query('SELECT key, value FROM settings').all() as Array<{
+      key: string
+      value: string
+    }>
+    const updateSetting = db.prepare('UPDATE settings SET value = ? WHERE key = ?')
+    db.transaction(() => {
+      for (const row of settingRows) {
+        try {
+          const sealed = JSON.stringify(sealSecretFields(JSON.parse(row.value), row.key))
+          if (sealed !== row.value) updateSetting.run(sealed, row.key)
+        } catch {
+          // Leave malformed settings untouched.
+        }
+      }
+    })()
+  } catch {
+    // Encryption is best effort; the server must still boot if the vault is
+    // unavailable. Unreadable ciphertext is never replaced with plaintext.
+  }
+}
+
 function newApiKeyId(): string {
   return `ak_${randomUUID()}`
 }
@@ -1259,7 +1610,7 @@ function findApiKeyRow(rawKey: string): Record<string, unknown> | null {
 /** Decrypts a key row for the authenticated dashboard UI. */
 function hydrateApiKeyRow(row: Record<string, unknown>): Record<string, unknown> {
   const key = decryptApiKey(row.key)
-  const { keyHash: _keyHash, rateLimitTpm: _rateLimitTpm, ...rest } = row
+  const { keyHash: _keyHash, ...rest } = row
   return {
     ...rest,
     key,
@@ -1306,7 +1657,7 @@ function migrateApiKeyStorage(): void {
       | { value: string }
       | null
     if (row?.value) {
-      const parsed = JSON.parse(row.value) as Record<string, unknown>
+      const parsed = unsealSecretFields(JSON.parse(row.value)) as Record<string, unknown>
       let changed = false
       for (const [oldId, nextId] of idMap) {
         if (Object.prototype.hasOwnProperty.call(parsed, oldId)) {
@@ -1316,7 +1667,10 @@ function migrateApiKeyStorage(): void {
         }
       }
       if (changed) {
-        db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(JSON.stringify(parsed), 'apiKeyExpiries')
+        db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+          JSON.stringify(sealSecretFields(parsed, 'apiKeyExpiries')),
+          'apiKeyExpiries',
+        )
       }
     }
   } catch {
@@ -1352,13 +1706,19 @@ function publicApiKeyRows(rows: unknown[]): Record<string, unknown>[] {
 }
 
 migrateApiKeyStorage()
+// Seal provider credentials and settings secrets that were stored as
+// plaintext by earlier builds. Reads unseal transparently.
+sealStoredSecrets()
+// Specialized routes write resources directly, so re-run the (idempotent)
+// seal sweep periodically as a backstop.
+setInterval(sealStoredSecrets, 15 * 60_000).unref?.()
 
 function getAllSettings(): Record<string, unknown> {
   const rows = db.query('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>
   const out: Record<string, unknown> = {}
   for (const r of rows) {
     try {
-      out[r.key] = JSON.parse(r.value)
+      out[r.key] = unsealSecretFields(JSON.parse(r.value))
     } catch {
       out[r.key] = r.value
     }
@@ -1394,7 +1754,7 @@ function resolveDefaultProviderBaseUrl(providerId: unknown): string {
 function putSetting(key: string, value: unknown): void {
   db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-  ).run(key, JSON.stringify(value))
+  ).run(key, JSON.stringify(sealSecretFields(value, key)))
 }
 
 function managedPid(key: string): number {
@@ -1496,6 +1856,88 @@ function commandAvailable(command: string): boolean {
   } catch {
     return false
   }
+}
+
+async function applyHeadroomRuntimeSettings(): Promise<void> {
+  const all = getAllSettings()
+  const enabled = all.headroomEnabled === true
+  if (!enabled) {
+    if (managedPid('headroomPid')) await stopManagedProcess('headroomPid')
+    return
+  }
+  if (all.headroomAutostart !== true) return
+  const existing = managedPid('headroomPid')
+  if (existing && pidAlive(existing)) return
+  const command = String(all.headroomCommand || process.env.HEADROOM_COMMAND || '').trim()
+  if (!command) return
+  const result = startManagedProcess(
+    'headroomPid',
+    command,
+    settingArgs(all.headroomArgs),
+    String(all.headroomCwd || ''),
+  )
+  if (result.error && result.error !== 'already_running') {
+    putSetting('headroomLastError', result.error)
+  } else {
+    putSetting('headroomLastError', '')
+  }
+}
+
+let runtimeWatchdogTimer: ReturnType<typeof setInterval> | null = null
+
+function applyRuntimeWatchdogs(): void {
+  if (runtimeWatchdogTimer) clearInterval(runtimeWatchdogTimer)
+  runtimeWatchdogTimer = null
+  const all = getAllSettings()
+  if (all.tunnelWatchdogEnabled !== true && all.tailscaleWatchdogEnabled !== true) return
+  runtimeWatchdogTimer = setInterval(() => {
+    const current = getAllSettings()
+    if (current.tunnelWatchdogEnabled === true && current.tunnelEnabled === true) {
+      const pid = managedPid('tunnelPid')
+      if (!pid || !pidAlive(pid)) {
+        const command = String(current.tunnelCommand || process.env.TUNNEL_COMMAND || '').trim()
+        if (command) {
+          startManagedProcess('tunnelPid', command, settingArgs(current.tunnelArgs), String(current.tunnelCwd || ''))
+        }
+      }
+    }
+    if (current.tailscaleWatchdogEnabled === true && commandAvailable('tailscale')) {
+      let running = false
+      try {
+        const raw = execFileSync('tailscale', ['status', '--json'], {
+          encoding: 'utf8',
+          timeout: 3000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+        const parsed = JSON.parse(raw) as { BackendState?: string; Self?: { DNSName?: string } }
+        running = parsed.BackendState === 'Running'
+        putSetting('tailscaleLoggedIn', running)
+        if (parsed.Self?.DNSName) {
+          putSetting('tailscaleTunnelUrl', `https://${String(parsed.Self.DNSName).replace(/\.$/, '')}`)
+        }
+      } catch {
+        putSetting('tailscaleLoggedIn', false)
+      }
+      // Actually recover the tailnet instead of only refreshing status. A
+      // headless `tailscale up` would block on interactive login, so only
+      // reconnect automatically when an auth key is configured.
+      if (!running) {
+        const authKey = String(current.tailscaleAuthKey || process.env.TAILSCALE_AUTHKEY || '').trim()
+        if (authKey) {
+          try {
+            execFileSync('tailscale', ['up', `--authkey=${authKey}`], {
+              timeout: 20_000,
+              stdio: ['ignore', 'ignore', 'ignore'],
+            })
+            putSetting('tailscaleLastRecoveryAt', new Date().toISOString())
+          } catch {
+            // The next tick retries; failures are visible via tailscale status.
+          }
+        }
+      }
+    }
+  }, 60_000)
+  runtimeWatchdogTimer.unref?.()
 }
 
 function settingArgs(value: unknown): string[] {
@@ -2450,11 +2892,105 @@ function isHttpsRequest(req: Request): boolean {
   return (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https'
 }
 
+// ── SSO (OIDC) helpers ─────────────────────────────────────────────────
+// Pending authorization requests are single-use and short lived.
+const oidcPendingStates = new Map<
+  string,
+  { verifier: string; nonce: string; issuer: string; createdAt: number }
+>()
+const OIDC_PENDING_TTL_MS = 10 * 60 * 1000
+
+function requestOrigin(req: Request): string {
+  const parsed = new URL(req.url)
+  const proto =
+    (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim() ||
+    parsed.protocol.replace(/:$/, '')
+  const host =
+    (req.headers.get('x-forwarded-host') || req.headers.get('host') || parsed.host)
+      .split(',')[0]
+      .trim()
+  return `${proto}://${host}`
+}
+
+/** Creates a dashboard session and returns the Set-Cookie value. */
+function issueAdminSessionCookie(req: Request): string {
+  const token = `sess-${crypto.randomUUID()}`
+  const expiresAt = Date.now() + SESSION_TTL_MS
+  writeAdminSessions(addSession(readAdminSessions(), { token, expiresAt, createdAt: Date.now() }, MAX_ADMIN_SESSIONS))
+  db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run('authSession', 'authSessionToken')
+  const secure = isHttpsRequest(req) ? '; Secure' : ''
+  return `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax${secure}`
+}
+
+async function fetchOidcDiscovery(issuer: string): Promise<Record<string, unknown>> {
+  const clean = issuer.replace(/\/+$/, '')
+  const res = await fetch(`${clean}/.well-known/openid-configuration`, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  })
+  if (!res.ok) throw new Error(`OIDC discovery failed (HTTP ${res.status})`)
+  return (await res.json()) as Record<string, unknown>
+}
+
+async function verifyIdToken(
+  idToken: string,
+  issuer: string,
+  clientId: string,
+  expectedNonce: string,
+  jwksUri: string,
+): Promise<{ ok: boolean; error?: string; claims?: Record<string, unknown> }> {
+  const parts = idToken.split('.')
+  if (parts.length !== 3) return { ok: false, error: 'Malformed id_token' }
+  const [headerPart, payloadPart, signaturePart] = parts
+  let header: Record<string, unknown>
+  let claims: Record<string, unknown>
+  try {
+    header = JSON.parse(Buffer.from(headerPart, 'base64url').toString('utf8'))
+    claims = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8'))
+  } catch {
+    return { ok: false, error: 'Malformed id_token' }
+  }
+  const norm = (v: unknown) => String(v || '').replace(/\/+$/, '').toLowerCase()
+  if (norm(claims.iss) !== norm(issuer)) return { ok: false, error: 'id_token issuer mismatch' }
+  const aud = Array.isArray(claims.aud) ? claims.aud.map(String) : [String(claims.aud || '')]
+  if (!aud.includes(clientId)) return { ok: false, error: 'id_token audience mismatch' }
+  if (Number(claims.exp || 0) * 1000 < Date.now()) return { ok: false, error: 'id_token expired' }
+  if (expectedNonce && String(claims.nonce || '') !== expectedNonce) {
+    return { ok: false, error: 'id_token nonce mismatch' }
+  }
+  if (String(header.alg || '') !== 'RS256') return { ok: false, error: 'Unsupported id_token algorithm' }
+  try {
+    const jwksRes = await fetch(jwksUri, { signal: AbortSignal.timeout(10_000) })
+    if (!jwksRes.ok) return { ok: false, error: 'Unable to load JWKS' }
+    const jwks = (await jwksRes.json()) as { keys?: Array<Record<string, unknown>> }
+    const jwk =
+      (jwks.keys || []).find((k) => String(k.kid || '') === String(header.kid || '')) || jwks.keys?.[0]
+    if (!jwk) return { ok: false, error: 'No matching signing key' }
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      jwk as JsonWebKey,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    )
+    const valid = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      Buffer.from(signaturePart, 'base64url'),
+      new TextEncoder().encode(`${headerPart}.${payloadPart}`),
+    )
+    if (!valid) return { ok: false, error: 'id_token signature invalid' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'id_token verification failed' }
+  }
+  return { ok: true, claims }
+}
+
 async function ensureSeeded(collection: string, _upstreamPath?: string, _extractKey?: string): Promise<Array<Record<string, unknown>>> {
   const existing = db
     .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
     .all(collection) as Array<{ data: string }>
-  return existing.map((r) => JSON.parse(r.data) as Record<string, unknown>)
+  return existing.map((r) => parseResourceData(r.data))
 }
 
 async function handleCollection(
@@ -2495,7 +3031,7 @@ async function handleCollection(
       db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         collection,
         id,
-        JSON.stringify(item),
+        JSON.stringify(sealSecretFields(item)),
         0,
         now,
       )
@@ -2515,12 +3051,12 @@ async function handleCollection(
         sortOrder: number
       } | null
       if (!row) return json({ error: `${collection} item not found` }, 404)
-      const existing = JSON.parse(row.data) as Record<string, unknown>
+      const existing = parseResourceData(row.data)
       const body = await readBody(req)
       const now = new Date().toISOString()
       const updated = { ...existing, ...body, id, updatedAt: now }
       db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
-        JSON.stringify(updated),
+        JSON.stringify(sealSecretFields(updated)),
         now,
         collection,
         id,
@@ -2561,7 +3097,10 @@ Bun.serve({
     const isPublicAuthApi =
       pathname === '/api/auth/login' ||
       pathname === '/api/auth/status' ||
-      pathname === '/api/auth/logout'
+      pathname === '/api/auth/logout' ||
+      pathname === '/api/auth/oidc/start' ||
+      pathname === '/api/auth/oidc/callback' ||
+      pathname === '/api/auth/saml/start'
     // Ollama-native clients authenticate with the gateway API key, not a
     // dashboard session, so these two routes do their own key check below.
     const isProxyAuthApi = pathname === '/api/tags' || pathname === '/api/chat'
@@ -2910,6 +3449,28 @@ Bun.serve({
           resolvedModelId = first.slice(first.indexOf('/') + 1)
         }
       }
+      if (
+        gatewaySettings.strictModelAssignment === true &&
+        requestedModel &&
+        !curationMatch &&
+        !matchedCombo &&
+        !providerHint &&
+        !originalRequestedModel.includes('/')
+      ) {
+        return json(
+          {
+            error: {
+              message: `Model "${requestedModel}" is not explicitly assigned to an upstream provider`,
+              type: 'permission_error',
+            },
+          },
+          403,
+          {
+            'X-Status': 'model_not_assigned',
+            'X-Model': requestedModel,
+          },
+        )
+      }
 
       const unresolvedPlan =
         !matchedPlan &&
@@ -3109,7 +3670,7 @@ Bun.serve({
       const activeGrants = grantRows
         .map((r) => {
           try {
-            return JSON.parse(r.data) as Record<string, unknown>
+            return parseResourceData(r.data) as Record<string, unknown>
           } catch {
             return null
           }
@@ -3547,6 +4108,12 @@ Bun.serve({
       else if (translateResponsesToAnthropic) {
         payloadForUpstream = openAIToAnthropicRequest(responsesToChatRequest(rawUpstreamPayload))
       }
+      if (upstreamFormat === 'anthropic') {
+        payloadForUpstream = applyClaudeCacheTtl(
+          payloadForUpstream,
+          String(gatewaySettings.claudeCacheTtl || '5m'),
+        )
+      }
       // Only the OpenAI→Anthropic stream has a translator today; other mixed
       // stream formats are served as one JSON answer rather than broken SSE.
       const canStreamTransform = responseTransform === 'none' || responseTransform === 'openai-to-anthropic'
@@ -3614,6 +4181,7 @@ Bun.serve({
       // Exact-match response cache for non-streaming chat calls. Only the
       // final client payload is stored, so protocol translation stays stable.
       const semanticCacheEnabled = allSettings.semanticCacheEnabled !== false
+      const semanticCacheMaxEntries = semanticCacheLimit(allSettings)
       const cacheableLane = isChatLane && !isMultipart && !clientWantsStream
       const semanticKey =
         semanticCacheEnabled && cacheableLane
@@ -3627,7 +4195,7 @@ Bun.serve({
           : ''
       const estimatedPromptTokens = Math.ceil(JSON.stringify(upstreamPayload).length / 4)
       if (semanticKey) {
-        const hit = lookupSemanticCache(semanticKey)
+        const hit = lookupSemanticCache(semanticKey, semanticCacheMaxEntries)
         if (hit) {
           recordSemanticCacheHit(semanticKey, estimatedPromptTokens)
           publicHeaders['X-Cache'] = 'HIT'
@@ -3636,24 +4204,82 @@ Bun.serve({
         }
       }
 
+      const concurrencyReleases: Array<() => void> = []
+      const nodeLimits =
+        node?.limits && typeof node.limits === 'object'
+          ? (node.limits as Record<string, unknown>)
+          : {}
+      const queueTimeoutMs = Math.max(0, Number(nodeLimits.queueTimeoutMs || 0))
+      const keyConcurrency = keyRow ? Math.max(0, Number(keyRow.rateLimitConcurrency || 0)) : 0
+      if (keyConcurrency > 0) {
+        const slot = await acquireConcurrencySlot(
+          `key-concurrency:${String(keyRow?.id || '')}`,
+          keyConcurrency,
+          queueTimeoutMs,
+        )
+        if (!slot) {
+          return json(
+            { error: { message: `Concurrency limit exceeded (${keyConcurrency})`, type: 'rate_limit_error' } },
+            429,
+            { 'X-Status': 'concurrency_limited', 'X-Key-Id': String(keyRow?.id || '') },
+          )
+        }
+        concurrencyReleases.push(slot)
+      }
+      const nodeConcurrency = Math.max(0, Number(nodeLimits.concurrency || 0))
+      if (nodeConcurrency > 0 && node) {
+        const slot = await acquireConcurrencySlot(
+          `node-concurrency:${String(node.id || node.prefix || '')}`,
+          nodeConcurrency,
+          queueTimeoutMs,
+        )
+        if (!slot) {
+          concurrencyReleases.reverse().forEach((release) => release())
+          return json(
+            { error: { message: `Provider concurrency limit exceeded (${nodeConcurrency})`, type: 'rate_limit_error' } },
+            429,
+            { 'X-Status': 'provider_concurrency_limited', 'X-Provider': resolvedProviderId || 'direct' },
+          )
+        }
+        concurrencyReleases.push(slot)
+      }
+
       try {
         // Long-lived streams must not be killed by the short request timeout.
         const timeoutMs = body.stream === true ? 600_000 : 60_000
-        const upstreamRes = await fetchUpstreamWithConnections(
-          resolvedProviderId,
-          buildEndpoint,
-          {
-            method: 'POST',
-            body: bodyForAttempt,
-            signal: AbortSignal.timeout(timeoutMs),
-            // Auth/custom headers are rebuilt for each connection inside the
-            // retry loop, so one account's header cannot leak into another.
-            headers: {},
-          },
-          connCandidates,
-          node ?? null,
-          isMultipart,
-        )
+        const activeId = beginActiveRequest({
+          provider: resolvedProviderId || 'direct',
+          model: resolvedModelId || requestedModel,
+          account: String(conn?.name || conn?.id || node?.name || 'default'),
+          requestedModel,
+          comboName: String(matchedCombo?.name || ''),
+        })
+        let upstreamRes: Response
+        try {
+          upstreamRes = await fetchUpstreamWithConnections(
+            resolvedProviderId,
+            buildEndpoint,
+            {
+              method: 'POST',
+              body: bodyForAttempt,
+              signal: AbortSignal.timeout(timeoutMs),
+              // Auth/custom headers are rebuilt for each connection inside the
+              // retry loop, so one account's header cannot leak into another.
+              headers: {},
+            },
+            connCandidates,
+            node ?? null,
+            isMultipart,
+          )
+        } catch (err) {
+          endActiveRequest(activeId)
+          concurrencyReleases.reverse().forEach((release) => release())
+          throw err
+        }
+        upstreamRes = finalizeResponseBody(upstreamRes, () => {
+          endActiveRequest(activeId)
+          concurrencyReleases.reverse().forEach((release) => release())
+        })
         const latencyMs = Date.now() - started
         const respContentType = (upstreamRes.headers.get('content-type') || '').toLowerCase()
         const isBinaryAudio =
@@ -3743,6 +4369,7 @@ Bun.serve({
             grantUid,
             grants: activeGrants,
             latencyMs,
+            promptEstimate: estimatedPromptTokens,
           })
           const streamHeaders = {
             'Content-Type': 'text/event-stream',
@@ -3810,16 +4437,8 @@ Bun.serve({
               String(keyRow.id),
             )
           }
-          if (upstreamRes.ok && totalTokensUsed > 0 && grantUid) {
-            for (const grant of activeGrants) {
-              const used = Number(grant.usedTokens || 0) + totalTokensUsed
-              db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
-                JSON.stringify({ ...grant, usedTokens: used, updatedAt: nowIso }),
-                nowIso,
-                `user-grants:${grantUid}`,
-                String(grant.id),
-              )
-            }
+          if (upstreamRes.ok && totalTokensUsed > 0) {
+            consumeGrantTokens(grantUid, activeGrants, totalTokensUsed, nowIso)
           }
         } catch {
           // non-fatal usage logging error
@@ -3902,6 +4521,7 @@ Bun.serve({
             resolvedModelId || requestedModel,
             clientPayload,
             semanticCacheTtlMs(allSettings),
+            semanticCacheMaxEntries,
           )
         }
         return json(clientPayload, upstreamRes.status, isPlaygroundDebug ? verifyHeaders : publicHeaders)
@@ -4107,7 +4727,7 @@ Bun.serve({
       const resources: Record<string, unknown[]> = {}
       for (const r of resourceRows) {
         if (!resources[r.collection]) resources[r.collection] = []
-        resources[r.collection].push(JSON.parse(r.data))
+        resources[r.collection].push(parseResourceData(r.data))
       }
       return json({
         version: 2,
@@ -4448,7 +5068,7 @@ Bun.serve({
           const rows = db
             .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC')
             .all(collection) as Array<{ data: string }>
-          const keys = rows.map((r) => JSON.parse(r.data) as Record<string, unknown>)
+          const keys = rows.map((r) => parseResourceData(r.data) as Record<string, unknown>)
           return json({ keys, count: keys.length })
         }
         if (!connId && method === 'POST') {
@@ -4497,7 +5117,7 @@ Bun.serve({
         const collection = `user-grants:${userId}`
         if (!grantId && method === 'GET') {
           const rows = db.query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC').all(collection) as Array<{ data: string }>
-          return json({ grants: rows.map((r) => JSON.parse(r.data)) })
+          return json({ grants: rows.map((r) => parseResourceData(r.data)) })
         }
         if (!grantId && method === 'POST') {
           const body = await readBody(req)
@@ -4887,7 +5507,7 @@ Bun.serve({
         plans.find((p) => String(p.name || '').toLowerCase() === String(user.planTier || '').toLowerCase()) ||
         null
       const grantRows = db.query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC').all(`user-grants:${userId}`) as Array<{ data: string }>
-      const grants = grantRows.map((r) => JSON.parse(r.data))
+      const grants = grantRows.map((r) => parseResourceData(r.data))
       const allLimits = await ensureSeeded('limits')
       const limits = allLimits.filter((l) => String(l.userId || '') === userId)
       return json({ ok: true, websiteId: scope.websiteId, user, plan: assignedPlan, grants, limits, apiKeys: publicApiKeyRows(apiKeys) })
@@ -5021,7 +5641,7 @@ Bun.serve({
       if (action === 'models') {
         if (method === 'GET') {
           const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-models', keyId) as { data: string } | null
-          const models = row ? (JSON.parse(row.data) as { models?: string[] }).models || [] : []
+          const models = row ? (parseResourceData(row.data) as { models?: string[] }).models || [] : []
           return json({ id: keyId, models })
         }
         if (method === 'PUT' || method === 'POST') {
@@ -5041,7 +5661,7 @@ Bun.serve({
       if (action === 'policy') {
         if (method === 'GET') {
           const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-policy', keyId) as { data: string } | null
-          return json(row ? JSON.parse(row.data) : {})
+          return json(row ? parseResourceData(row.data) : {})
         }
         if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
           const body = await readBody(req)
@@ -5060,7 +5680,7 @@ Bun.serve({
         if (method === 'GET') {
           const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<string, unknown> | null
           const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-budget', keyId) as { data: string } | null
-          const saved = row ? (JSON.parse(row.data) as Record<string, unknown>) : {}
+          const saved = row ? (parseResourceData(row.data) as Record<string, unknown>) : {}
           const limitTokens = Number(saved.limitTokens ?? keyRow?.tokenQuota ?? 0)
           const spentTokens = Number(saved.spentTokens ?? keyRow?.usedTokens ?? 0)
           return json({
@@ -5122,6 +5742,119 @@ Bun.serve({
       }
     }
 
+    // ── Media provider catalogs ─────────────────────────────────────────
+    // The dashboard's TTS example card browses voices through this route.
+    if (pathname === '/api/media-providers/tts/voices' && method === 'GET') {
+      const provider = String(url.searchParams.get('provider') || 'edge-tts')
+      const edgeVoices = [
+        'en-US-AriaNeural',
+        'en-US-GuyNeural',
+        'en-GB-SoniaNeural',
+        'vi-VN-HoaiMyNeural',
+        'vi-VN-NamMinhNeural',
+        'zh-CN-XiaoxiaoNeural',
+        'zh-CN-YunxiNeural',
+        'fr-FR-DeniseNeural',
+        'de-DE-KatjaNeural',
+        'ja-JP-NanamiNeural',
+        'ko-KR-SunHiNeural',
+      ]
+      const byLang: Record<string, { code: string; name: string; voices: Array<{ id: string; name: string }> }> = {}
+      if (provider === 'edge-tts' || provider === 'local-device') {
+        const display = (() => {
+          try {
+            return new Intl.DisplayNames(['en'], { type: 'language' })
+          } catch {
+            return null
+          }
+        })()
+        for (const id of edgeVoices) {
+          const code = id.split('-').slice(0, 2).join('-')
+          const lang = code.split('-')[0]
+          const label = display?.of(lang) || lang
+          const voiceName = id.replace(/Neural$/, '').split('-').slice(2).join(' ') || id
+          if (!byLang[code]) byLang[code] = { code, name: `${label} (${code})`, voices: [] }
+          byLang[code].voices.push({ id, name: `${voiceName} (${code})` })
+        }
+      }
+      return json({
+        provider,
+        languages: Object.values(byLang).sort((a, b) => a.name.localeCompare(b.name)),
+        byLang,
+      })
+    }
+
+    // Public model catalog probe used by the provider detail view. Fetches a
+    // registry URL server-side (so browser CORS does not matter) and
+    // normalizes the common response shapes.
+    if (pathname === '/api/providers/suggested-models' && method === 'GET') {
+      const target = String(url.searchParams.get('url') || '').trim()
+      const fetcherType = String(url.searchParams.get('type') || 'openai').toLowerCase()
+      if (!target) return json({ data: [] })
+      const gate = await checkUpstreamUrl(target)
+      if (!gate.ok) return json({ data: [], error: `Blocked url (${gate.reason || 'not allowed'})` }, 400)
+      try {
+        const upstream = await fetch(target, {
+          headers: { Accept: 'application/json', 'User-Agent': 'finalrouter/1.0' },
+          signal: AbortSignal.timeout(15_000),
+        })
+        if (!upstream.ok) return json({ data: [], error: `HTTP ${upstream.status}` })
+        const payload = (await upstream.json()) as unknown
+        const entries: unknown[] = []
+        const collect = (value: unknown): void => {
+          if (Array.isArray(value)) entries.push(...value)
+          else if (value && typeof value === 'object') {
+            const obj = value as Record<string, unknown>
+            if (Array.isArray(obj.data)) entries.push(...obj.data)
+            else if (Array.isArray(obj.models)) entries.push(...obj.models)
+            else {
+              for (const nested of Object.values(obj)) {
+                if (nested && typeof nested === 'object') {
+                  const n = nested as Record<string, unknown>
+                  if (n.models && typeof n.models === 'object') {
+                    for (const [id, info] of Object.entries(n.models as Record<string, unknown>)) {
+                      entries.push({ id, ...(info && typeof info === 'object' ? (info as Record<string, unknown>) : {}) })
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        collect(payload)
+        const wantsFree = fetcherType.includes('free')
+        const seen = new Set<string>()
+        const data: Array<{ id: string; name: string; contextLength?: number }> = []
+        for (const raw of entries) {
+          const entry = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : { id: String(raw) }
+          const id = String(entry.id || entry.model || entry.name || '').trim()
+          if (!id || seen.has(id)) continue
+          const pricing = entry.pricing as Record<string, unknown> | undefined
+          if (wantsFree && pricing) {
+            const promptPrice = Number(pricing.prompt ?? pricing.input ?? 0)
+            const completionPrice = Number(pricing.completion ?? pricing.output ?? 0)
+            if (promptPrice > 0 || completionPrice > 0) continue
+          }
+          seen.add(id)
+          const contextLength = Number(
+            entry.context_length ??
+              entry.contextLength ??
+              entry.context_window ??
+              (entry.limit as Record<string, unknown> | undefined)?.context ??
+              0,
+          )
+          data.push({
+            id,
+            name: String(entry.name || entry.display_name || id),
+            ...(Number.isFinite(contextLength) && contextLength > 0 ? { contextLength } : {}),
+          })
+        }
+        return json({ data })
+      } catch (err) {
+        return json({ data: [], error: err instanceof Error ? err.message : 'fetch failed' })
+      }
+    }
+
     // Settings (SQLite only)
     if (pathname === '/api/settings') {
       if (method === 'GET') {
@@ -5170,7 +5903,26 @@ Bun.serve({
           ) {
             continue
           }
-          upsert.run(k, JSON.stringify(v))
+          upsert.run(k, JSON.stringify(sealSecretFields(v, k)))
+        }
+        if (
+          Object.keys(body).some(
+            (key) =>
+              key === 'headroomEnabled' ||
+              key === 'headroomAutostart' ||
+              key === 'headroomCommand' ||
+              key === 'headroomArgs' ||
+              key === 'headroomCwd',
+          )
+        ) {
+          await applyHeadroomRuntimeSettings()
+        }
+        if (
+          Object.keys(body).some(
+            (key) => key === 'tunnelWatchdogEnabled' || key === 'tailscaleWatchdogEnabled',
+          )
+        ) {
+          applyRuntimeWatchdogs()
         }
         const refreshed = { ...getAllSettings() }
         const { settings, externalApiSecretSet, hasPassword } = redactSettings(refreshed)
@@ -5452,7 +6204,7 @@ Bun.serve({
         const existing = db
           .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
           .all('curation-models') as Array<{ data: string }>
-        return existing.map((r) => ensureCustomFields(JSON.parse(r.data) as Record<string, unknown>))
+        return existing.map((r) => ensureCustomFields(parseResourceData(r.data) as Record<string, unknown>))
       }
       const getProviders = (models: Array<Record<string, unknown>>) => {
         const seen = new Set<string>()
@@ -5575,7 +6327,7 @@ Bun.serve({
               .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
               .all('plans') as Array<{ id: string; data: string; sortOrder: number }>
             for (const row of planRows) {
-              const plan = JSON.parse(row.data) as Record<string, unknown>
+              const plan = parseResourceData(row.data) as Record<string, unknown>
               let changed = false
               if (Array.isArray(plan.allowedModels) && newAlias) {
                 const updatedAllowed: string[] = []
@@ -5614,7 +6366,7 @@ Bun.serve({
               .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
               .all('limits') as Array<{ id: string; data: string; sortOrder: number }>
             for (const row of limitRows) {
-              const lim = JSON.parse(row.data) as Record<string, unknown>
+              const lim = parseResourceData(row.data) as Record<string, unknown>
               const tid = String(lim.targetId || '').trim().toLowerCase()
               if (matchKeys.has(tid) && newName && String(lim.targetName || '') !== newName) {
                 lim.targetName = newName
@@ -5857,7 +6609,7 @@ Bun.serve({
         sortOrder: number
       } | null
       if (!row) return json({ error: 'provider node not found' }, 404)
-      const existing = JSON.parse(row.data) as Record<string, unknown>
+      const existing = parseResourceData(row.data) as Record<string, unknown>
       const body = await readBody(req)
       const now = new Date().toISOString()
       const nextLimits = { ...((existing.limits as Record<string, unknown>) || {}), ...body }
@@ -5875,7 +6627,7 @@ Bun.serve({
       const id = decodeURIComponent(pathname.slice('/api/provider-nodes/'.length, -'/quota/reset'.length))
       const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('provider-nodes', id) as { data: string } | null
       if (!row) return json({ error: 'provider node not found' }, 404)
-      const existing = JSON.parse(row.data) as Record<string, unknown>
+      const existing = parseResourceData(row.data) as Record<string, unknown>
       const now = new Date().toISOString()
       const nextResetId = (Number(existing.quotaResetId) || 0) + 1
       const limits = { ...((existing.limits as Record<string, unknown>) || {}), usedTokens: 0, usedRequests: 0 }
@@ -5973,7 +6725,7 @@ Bun.serve({
       const id = decodeURIComponent(pathname.slice('/api/guardrails/policies/'.length))
       if (method === 'PUT' || method === 'PATCH') {
         const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('guardrail-policies', id) as { data: string } | null
-        const existing = row ? (JSON.parse(row.data) as Record<string, unknown>) : { id }
+        const existing = row ? (parseResourceData(row.data) as Record<string, unknown>) : { id }
         const body = await readBody(req)
         const now = new Date().toISOString()
         const updated = { ...existing, ...body, id, updatedAt: now }
@@ -6040,7 +6792,7 @@ Bun.serve({
       const id = decodeURIComponent(pathname.slice('/api/jailbreak/presets/'.length, -'/duplicate'.length))
       const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('jailbreak-presets', id) as { data: string } | null
       if (!row) return json({ error: 'preset not found' }, 404)
-      const orig = JSON.parse(row.data) as Record<string, unknown>
+      const orig = parseResourceData(row.data) as Record<string, unknown>
       const body = await readBody(req)
       const newId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `${id}-copy-${Date.now()}`
       const now = new Date().toISOString()
@@ -6185,16 +6937,21 @@ Bun.serve({
     // Persist CLI tool settings & require-login & logo in SQLite settings
     if (pathname.startsWith('/api/cli-tools/') && pathname.endsWith('-settings')) {
       const tool = decodeURIComponent(pathname.slice('/api/cli-tools/'.length, -'-settings'.length))
-      const profile = url.searchParams.get('profile') || 'default'
-      const settingKey = tool === 'hermes' ? `cliToolSettings:hermes:${profile}` : `cliToolSettings:${tool}`
       const all = getAllSettings()
       if (method === 'GET') {
+        const profile = url.searchParams.get('profile') || 'default'
+        const settingKey = tool === 'hermes' ? `cliToolSettings:hermes:${profile}` : `cliToolSettings:${tool}`
         return json(all[settingKey] || { configured: false, baseUrl: '', model: '', apiKey: '' })
       }
+      // The dashboard sends the Hermes profile in the POST/DELETE body, not
+      // the query string, so read it from the payload first.
+      const body = method === 'DELETE' || method === 'POST' || method === 'PUT' ? await readBody(req) : {}
+      const profile = String(body.profile || url.searchParams.get('profile') || 'default')
+      const settingKey = tool === 'hermes' ? `cliToolSettings:hermes:${profile}` : `cliToolSettings:${tool}`
       if (method === 'POST' || method === 'PUT') {
-        const body = await readBody(req)
         const prev = (all[settingKey] as Record<string, unknown>) || {}
         const merged = { ...prev, ...body, configured: true, updatedAt: new Date().toISOString() }
+        delete merged.profile
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
           settingKey,
           JSON.stringify(merged),
@@ -6636,13 +7393,140 @@ Bun.serve({
       const all = getAllSettings()
       const hasPassword = Boolean(all.adminPasswordHash || all.adminPassword || process.env.ADMIN_PASSWORD)
       const session = requestSession(req)
+      const oidcConfigured = Boolean(String(all.oidcIssuerUrl || '').trim() && String(all.oidcClientId || '').trim())
+      const samlConfigured = Boolean(
+        String(all.samlEntryPoint || '').trim() &&
+          String(all.samlIssuer || '').trim() &&
+          String(all.samlCert || '').trim(),
+      )
+      const storedAuthMode = String(all.authMode || 'password')
       return json({
         authenticated: session.valid,
         requireLogin: Boolean(all.requireLogin),
         hasPassword,
         defaultPasswordActive: all.adminPasswordHash === DEFAULT_ADMIN_PASSWORD_HASH,
-        authMode: 'password',
+        authMode: ['oidc', 'saml', 'both', 'sso'].includes(storedAuthMode) ? storedAuthMode : 'password',
+        ssoType: String(all.ssoType || 'oidc'),
+        oidcConfigured,
+        samlConfigured,
+        oidcLoginLabel: String(all.oidcLoginLabel || 'Sign in with OIDC'),
+        samlLoginLabel: String(all.samlLoginLabel || 'Sign in with SAML SSO'),
         sessionExpiresAt: session.expiresAt,
+      })
+    }
+
+    // OIDC authorization-code flow with PKCE. The dashboard is a public
+    // client, so no client secret is required; one is used if configured.
+    if (pathname === '/api/auth/oidc/start' && method === 'GET') {
+      const all = getAllSettings()
+      const issuer = String(all.oidcIssuerUrl || '').trim()
+      const clientId = String(all.oidcClientId || '').trim()
+      if (!issuer || !clientId) {
+        return new Response(null, { status: 302, headers: { Location: '/login?error=OIDC%20is%20not%20configured' } })
+      }
+      try {
+        const discovery = await fetchOidcDiscovery(issuer)
+        const authorizeEndpoint = String(discovery.authorization_endpoint || '')
+        if (!authorizeEndpoint) throw new Error('OIDC provider has no authorization_endpoint')
+        const state = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url')
+        const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url')
+        const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+        const challenge = Buffer.from(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
+        ).toString('base64url')
+        for (const [key, pending] of oidcPendingStates) {
+          if (Date.now() - pending.createdAt > OIDC_PENDING_TTL_MS) oidcPendingStates.delete(key)
+        }
+        oidcPendingStates.set(state, { verifier, nonce, issuer, createdAt: Date.now() })
+        const authorize = new URL(authorizeEndpoint)
+        authorize.searchParams.set('client_id', clientId)
+        authorize.searchParams.set('response_type', 'code')
+        authorize.searchParams.set('redirect_uri', `${requestOrigin(req)}/api/auth/oidc/callback`)
+        authorize.searchParams.set('scope', String(all.oidcScopes || 'openid profile email'))
+        authorize.searchParams.set('state', state)
+        authorize.searchParams.set('nonce', nonce)
+        authorize.searchParams.set('code_challenge', challenge)
+        authorize.searchParams.set('code_challenge_method', 'S256')
+        return new Response(null, { status: 302, headers: { Location: authorize.toString() } })
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'OIDC start failed'
+        return new Response(null, {
+          status: 302,
+          headers: { Location: `/login?error=${encodeURIComponent(message)}` },
+        })
+      }
+    }
+
+    if (pathname === '/api/auth/oidc/callback' && method === 'GET') {
+      const state = String(url.searchParams.get('state') || '')
+      const code = String(url.searchParams.get('code') || '')
+      const providerError = String(url.searchParams.get('error') || '')
+      const pending = oidcPendingStates.get(state)
+      if (pending) oidcPendingStates.delete(state)
+      const fail = (message: string) =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: `/login?error=${encodeURIComponent(message)}` },
+        })
+      if (providerError) return fail(providerError)
+      if (!pending || Date.now() - pending.createdAt > OIDC_PENDING_TTL_MS) {
+        return fail('OIDC session expired or state mismatch')
+      }
+      if (!code) return fail('Missing authorization code')
+      const all = getAllSettings()
+      const clientId = String(all.oidcClientId || '').trim()
+      try {
+        const discovery = await fetchOidcDiscovery(pending.issuer)
+        const tokenEndpoint = String(discovery.token_endpoint || '')
+        const jwksUri = String(discovery.jwks_uri || '')
+        if (!tokenEndpoint || !jwksUri) throw new Error('OIDC provider is missing token or JWKS endpoint')
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: `${requestOrigin(req)}/api/auth/oidc/callback`,
+          client_id: clientId,
+          code_verifier: pending.verifier,
+        })
+        const clientSecret = String(all.oidcClientSecret || '').trim()
+        if (clientSecret) form.set('client_secret', clientSecret)
+        const tokenRes = await fetch(tokenEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: form.toString(),
+          signal: AbortSignal.timeout(15_000),
+        })
+        const tokenPayload = (await tokenRes.json().catch(() => ({}))) as Record<string, unknown>
+        if (!tokenRes.ok) {
+          throw new Error(String((tokenPayload.error_description as string) || tokenPayload.error || `Token exchange failed (${tokenRes.status})`))
+        }
+        const idToken = String(tokenPayload.id_token || '')
+        if (!idToken) throw new Error('OIDC provider did not return an id_token')
+        const verified = await verifyIdToken(idToken, pending.issuer, clientId, pending.nonce, jwksUri)
+        if (!verified.ok) throw new Error(verified.error || 'id_token verification failed')
+        const claims = verified.claims || {}
+        const email = String(claims.email || claims.preferred_username || claims.sub || '').toLowerCase()
+        const allowed = Array.isArray(all.oidcAllowedEmails)
+          ? all.oidcAllowedEmails.map((entry) => String(entry).trim().toLowerCase()).filter(Boolean)
+          : []
+        if (allowed.length > 0 && !allowed.includes(email)) {
+          return fail('Your account is not allowed to sign in')
+        }
+        const cookie = issueAdminSessionCookie(req)
+        return new Response(null, { status: 302, headers: { Location: '/dashboard', 'Set-Cookie': cookie } })
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : 'OIDC login failed')
+      }
+    }
+
+    // SAML requires XML signature validation; rather than accepting unverified
+    // assertions we report clearly that this build cannot complete SAML login.
+    if (pathname === '/api/auth/saml/start' && method === 'GET') {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location:
+            '/login?error=SAML%20SSO%20is%20not%20supported%20by%20this%20build%3B%20use%20OIDC%20or%20password',
+        },
       })
     }
 
@@ -6673,7 +7557,7 @@ Bun.serve({
           .get(collection, id) as { data: string } | null
         if (!row) return null
         try {
-          return JSON.parse(row.data) as Record<string, unknown>
+          return parseResourceData(row.data) as Record<string, unknown>
         } catch {
           return null
         }
@@ -7422,7 +8306,7 @@ Bun.serve({
       const rows = db
         .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT ?')
         .all('guardrail-logs', limit) as Array<{ data: string }>
-      return json(rows.map((r) => JSON.parse(r.data)))
+      return json(rows.map((r) => parseResourceData(r.data)))
     }
     if (pathname === '/api/jailbreak/models/catalog') {
       const models = await ensureSeeded('jailbreak-models')
@@ -7456,7 +8340,7 @@ Bun.serve({
         db
           .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT 200')
           .all('model-health-audit') as Array<{ data: string }>
-      ).map((row) => JSON.parse(row.data))
+      ).map((row) => parseResourceData(row.data))
       return json({ config, audit, failures })
     }
     if (pathname === '/api/models/meta') {
@@ -7601,7 +8485,7 @@ Bun.serve({
       if (!cookie) return json({ renewed: false, error: 'Sign-in timed out' }, 408)
       let parsed: Record<string, unknown> = {}
       try {
-        parsed = JSON.parse(row.data) as Record<string, unknown>
+        parsed = parseResourceData(row.data) as Record<string, unknown>
       } catch {
         parsed = {}
       }
@@ -7802,8 +8686,58 @@ Bun.serve({
       })
     }
     if (pathname === '/api/combos/reconcile' && method === 'POST') {
+      const idFilter = String(url.searchParams.get('id') || '').trim()
       const combos = await ensureSeeded('combos')
-      return json({ ok: true, combos })
+      const candidates = listKnownModelIds()
+      const now = new Date().toISOString()
+      const upsert = db.prepare(
+        'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+      )
+      let reconciled = 0
+      const addedAll = new Set<string>()
+      const removedAll = new Set<string>()
+      for (const combo of combos) {
+        if (idFilter && String(combo.id || '') !== idFilter) continue
+        let rules: Array<Record<string, unknown>> = []
+        try {
+          const parsed = JSON.parse(String(combo.matchRules || '[]'))
+          rules = Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : []
+        } catch {
+          rules = []
+        }
+        if (rules.length === 0) continue
+        let existing: string[] = []
+        try {
+          const parsed = JSON.parse(String(combo.models || '[]'))
+          existing = Array.isArray(parsed) ? parsed.map(String) : []
+        } catch {
+          existing = []
+        }
+        const result = applySmartRules(existing, rules, candidates)
+        if (result.added.length === 0 && result.removed.length === 0) continue
+        upsert.run(
+          'combos',
+          String(combo.id),
+          JSON.stringify({
+            ...combo,
+            models: JSON.stringify(result.models),
+            autoMembers: result.models,
+            updatedAt: now,
+          }),
+          Number(combo.sortOrder) || 0,
+          now,
+        )
+        reconciled += 1
+        result.added.forEach((m) => addedAll.add(m))
+        result.removed.forEach((m) => removedAll.add(m))
+      }
+      return json({
+        status: 'ok',
+        ok: true,
+        reconciled,
+        added: Array.from(addedAll),
+        removed: Array.from(removedAll),
+      })
     }
     if (pathname.startsWith('/api/combos/') && pathname.endsWith('/test-models') && method === 'POST') {
       const id = decodeURIComponent(pathname.slice('/api/combos/'.length, -'/test-models'.length))
@@ -8384,14 +9318,47 @@ Bun.serve({
     if (pathname === '/api/headroom/extras') {
       const all = getAllSettings()
       const current = Array.isArray(all.headroomExtras) ? (all.headroomExtras as string[]) : []
+      const extrasState = {
+        code: current.includes('code') || all.headroomCodeAware === true,
+        ml: current.includes('ml') || all.headroomKompress === true,
+      }
       if (method === 'GET') {
-        return json({ installed: current, available: ['llmlingua', 'tiktoken', 'redis'], log: '' })
+        return json({
+          version: all.headroomVersion ?? null,
+          extras: extrasState,
+          // `ml` (Kompress) needs the headroom ML runtime, which this build
+          // cannot provide; only the locally enforced code-aware extra is
+          // offered instead of pretending both are installed.
+          available: ['code'],
+          log: String(all.headroomExtrasLog || ''),
+        })
       }
       const body = await readBody(req).catch(() => ({}))
-      const reqExtras = Array.isArray(body.extras) ? body.extras.map(String) : []
+      const requested = Array.isArray(body.extras) ? body.extras.map(String) : []
+      const unsupported = requested.filter((extra) => extra !== 'code')
+      const reqExtras = requested.filter((extra) => extra === 'code')
       const next = method === 'DELETE' ? current.filter((e) => !reqExtras.includes(e)) : Array.from(new Set([...current, ...reqExtras]))
       db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomExtras', JSON.stringify(next))
-      return json({ ok: true, installed: next, available: ['llmlingua', 'tiktoken', 'redis'], log: '' })
+      if (reqExtras.includes('code')) {
+        putSetting('headroomCodeAware', method !== 'DELETE')
+      }
+      const log =
+        (method === 'DELETE'
+          ? `Removed: ${reqExtras.join(', ') || 'none'}`
+          : `Enabled: ${reqExtras.join(', ') || 'none'}.`) +
+        (unsupported.length > 0
+          ? ` Not available in this build: ${unsupported.join(', ')} (needs the headroom ML runtime).`
+          : '')
+      putSetting('headroomExtrasLog', log)
+      return json({
+        version: all.headroomVersion ?? null,
+        extras: {
+          code: next.includes('code') || (method !== 'DELETE' && reqExtras.includes('code')),
+          ml: false,
+        },
+        available: ['code'],
+        log,
+      })
     }
     if (pathname === '/api/headroom/proxy/dashboard' && method === 'GET') {
       const all = getAllSettings()
@@ -8489,8 +9456,9 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           // Tailscale may be installed but stopped; report what we know.
         }
       }
-      const publicUrl = String(all.tunnelPublicUrl || all.publicUrl || tailscaleUrl || '')
-      const tunnelUrl = String(all.tunnelUrl || publicUrl || '')
+      const hideUnused = all.hideUnusedTunnel === true && !Boolean(all.tunnelEnabled)
+      const publicUrl = hideUnused ? '' : String(all.tunnelPublicUrl || all.publicUrl || tailscaleUrl || '')
+      const tunnelUrl = hideUnused ? '' : String(all.tunnelUrl || publicUrl || '')
       return json({
         tunnel: {
           enabled: Boolean(all.tunnelEnabled) && tunnelRunning,
@@ -8544,6 +9512,38 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         }
         rewrapped.push({ id: row.id, key: encryptApiKeyWithSecret(raw, newSecret) })
       }
+      // Provider credentials and settings secrets share the same vault key,
+      // so they must be rewrapped in the same atomic step.
+      const resourceRows = db.query('SELECT rowid, data FROM resources').all() as Array<{
+        rowid: number
+        data: string
+      }>
+      const rewrappedResources: Array<{ rowid: number; data: string }> = []
+      for (const row of resourceRows) {
+        try {
+          const parsed = JSON.parse(row.data) as unknown
+          const next = rewrapSecretFields(parsed, oldSecret, newSecret, failures, `resource:${row.rowid}`)
+          const data = JSON.stringify(next)
+          if (data !== row.data) rewrappedResources.push({ rowid: row.rowid, data })
+        } catch {
+          // Malformed rows cannot hold a value we sealed; leave them untouched.
+        }
+      }
+      const settingRows = db.query('SELECT key, value FROM settings').all() as Array<{
+        key: string
+        value: string
+      }>
+      const rewrappedSettings: Array<{ key: string; value: string }> = []
+      for (const row of settingRows) {
+        try {
+          const parsed = JSON.parse(row.value) as unknown
+          const next = rewrapSecretFields(parsed, oldSecret, newSecret, failures, `setting:${row.key}`)
+          const value = JSON.stringify(next)
+          if (value !== row.value) rewrappedSettings.push({ key: row.key, value })
+        } catch {
+          // Leave malformed settings untouched.
+        }
+      }
       // Never write the new secret while any row is still unreadable: those
       // rows could no longer be decrypted with the old or the new key.
       if (failures.length > 0) {
@@ -8553,8 +9553,8 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             rewrapped: 0,
             failures,
             error:
-              'Rotation aborted: some API keys could not be decrypted with the current secret. ' +
-              'Repair or delete those keys first; nothing was changed.',
+              'Rotation aborted: some stored secrets could not be decrypted with the current secret. ' +
+              'Repair or delete them first; nothing was changed.',
           },
           409,
         )
@@ -8562,6 +9562,10 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       db.transaction(() => {
         const update = db.prepare('UPDATE api_keys SET key = ? WHERE id = ?')
         for (const row of rewrapped) update.run(row.key, row.id)
+        const updateResource = db.prepare('UPDATE resources SET data = ? WHERE rowid = ?')
+        for (const row of rewrappedResources) updateResource.run(row.data, row.rowid)
+        const updateSetting = db.prepare('UPDATE settings SET value = ? WHERE key = ?')
+        for (const row of rewrappedSettings) updateSetting.run(row.value, row.key)
       })()
       mkdirSync(path.dirname(API_KEY_SECRET_FILE), { recursive: true })
       writeFileSync(API_KEY_SECRET_FILE, masterKey, { mode: 0o600 })
@@ -8571,7 +9575,13 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         // Best effort on filesystems without POSIX modes.
       }
       cachedApiKeySecret = newSecret
-      return json({ status: 'ok', rewrapped: rewrapped.length, failures })
+      return json({
+        status: 'ok',
+        rewrapped: rewrapped.length,
+        resources: rewrappedResources.length,
+        settings: rewrappedSettings.length,
+        failures,
+      })
     }
     if (pathname === '/api/tunnel/enable' && method === 'POST') {
       const body = await readBody(req).catch(() => ({}))
@@ -8882,7 +9892,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         byModel,
         byApiKey,
         recentRequests,
-        activeRequests: [],
+        activeRequests: snapshotActiveRequests(),
         errorProvider: errorRow ? String(errorRow.provider || '') : '',
       })
     }
@@ -9473,7 +10483,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             promptTokens: Number(row.promptTokens || 0),
             completionTokens: Number(row.completionTokens || 0),
           })),
-          activeRequests: [],
+          activeRequests: snapshotActiveRequests(),
           errorProvider: latestError ? String(latestError.provider || '') : '',
         }
       }
@@ -9553,7 +10563,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           const rows = db
             .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt ASC')
             .all(`connection-reset-credits:${connectionId}`) as Array<{ data: string }>
-          const credits = rows.map((row) => JSON.parse(row.data))
+          const credits = rows.map((row) => parseResourceData(row.data))
           return json({ credits, availableCount: credits.length })
         }
         if (
@@ -9584,7 +10594,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             return json({ outcome: 'error', error: 'Reset credit not found', code: 'no_credit' })
           }
           const now = new Date().toISOString()
-          const credit = JSON.parse(row.data) as Record<string, unknown>
+          const credit = parseResourceData(row.data) as Record<string, unknown>
           db.transaction(() => {
             db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(
               `connection-reset-credits:${connectionId}`,
@@ -9618,12 +10628,133 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       }
     }
     if (pathname === '/api/analytics/compression') {
-      const agg = db
-        .query(
-          'SELECT COUNT(*) as totalRequests, COALESCE(SUM(promptTokens),0) as originalTokens, COALESCE(SUM(savedTokens),0) as savedTokens FROM usage_logs',
-        )
-        .get() as Record<string, number>
-      return json({ ok: true, ...agg, data: [] })
+      const period = url.searchParams.get('period') || '24h'
+      const targetUserId = url.searchParams.get('userId')
+      const { rows } = queryScopedUsageRows(period, targetUserId)
+      const byMode: Record<string, { count: number; tokensSaved: number; avgSavingsPct: number; skipped: number }> = {}
+      const byProvider: Record<string, { count: number; tokensSaved: number }> = {}
+      const byModel: Record<string, { count: number; tokensSaved: number; avgSavingsPct: number }> = {}
+      const trendMap = new Map<string, { hour: string; count: number; tokensSaved: number }>()
+      let totalTokensSaved = 0
+      let totalOriginalTokens = 0
+      let totalDuration = 0
+      let promptTokens = 0
+      let completionTokens = 0
+      let cacheReadTokens = 0
+      let costMicros = 0
+      let requestsWithReceipts = 0
+      const savers: Array<{
+        requestId: string
+        timestamp: string
+        provider: string
+        model: string
+        mode: string
+        originalTokens: number
+        compressedTokens: number
+        tokensSaved: number
+        savingsPct: number
+        durationMs: number
+        estimatedUsd: number
+      }> = []
+      for (const row of rows) {
+        const saved = Math.max(0, Number(row.savedTokens || 0))
+        const prompt = Math.max(0, Number(row.promptTokens || 0))
+        const completion = Math.max(0, Number(row.completionTokens || 0))
+        const cached = Math.max(0, Number(row.cachedTokens || 0))
+        const latency = Math.max(0, Number(row.latencyMs || 0))
+        const provider = String(row.provider || 'direct')
+        const model = String(row.model || 'unknown')
+        const timestamp = String(row.createdAt || new Date().toISOString())
+        const mode = saved > 0 ? 'compression' : 'passthrough'
+        const original = prompt + saved
+        const savingsPct = original > 0 ? (saved / original) * 100 : 0
+        totalTokensSaved += saved
+        totalOriginalTokens += original
+        totalDuration += latency
+        promptTokens += prompt
+        completionTokens += completion
+        cacheReadTokens += cached
+        costMicros += Math.max(0, Number(row.costMicros || 0))
+        if (saved > 0 || cached > 0) requestsWithReceipts += 1
+        const modeStats = byMode[mode] || { count: 0, tokensSaved: 0, avgSavingsPct: 0, skipped: 0 }
+        modeStats.count += 1
+        modeStats.tokensSaved += saved
+        modeStats.avgSavingsPct += savingsPct
+        byMode[mode] = modeStats
+        const providerStats = byProvider[provider] || { count: 0, tokensSaved: 0 }
+        providerStats.count += 1
+        providerStats.tokensSaved += saved
+        byProvider[provider] = providerStats
+        const modelStats = byModel[model] || { count: 0, tokensSaved: 0, avgSavingsPct: 0 }
+        modelStats.count += 1
+        modelStats.tokensSaved += saved
+        modelStats.avgSavingsPct += savingsPct
+        byModel[model] = modelStats
+        const parsed = Date.parse(timestamp)
+        if (Number.isFinite(parsed)) {
+          const hour = `${new Date(parsed).toISOString().slice(0, 13)}:00:00.000Z`
+          const bucket = trendMap.get(hour) || { hour, count: 0, tokensSaved: 0 }
+          bucket.count += 1
+          bucket.tokensSaved += saved
+          trendMap.set(hour, bucket)
+        }
+        if (saved > 0) {
+          savers.push({
+            requestId: String(row.id || ''),
+            timestamp,
+            provider,
+            model,
+            mode,
+            originalTokens: original,
+            compressedTokens: prompt,
+            tokensSaved: saved,
+            savingsPct,
+            durationMs: latency,
+            estimatedUsd: 0,
+          })
+        }
+      }
+      for (const stats of Object.values(byMode)) {
+        stats.avgSavingsPct = stats.count > 0 ? stats.avgSavingsPct / stats.count : 0
+      }
+      for (const stats of Object.values(byModel)) {
+        stats.avgSavingsPct = stats.count > 0 ? stats.avgSavingsPct / stats.count : 0
+      }
+      const paidTokens = promptTokens + completionTokens
+      const costPerToken = paidTokens > 0 ? costMicros / paidTokens : 0
+      const topSavers = savers
+        .sort((a, b) => b.tokensSaved - a.tokensSaved)
+        .slice(0, 10)
+        .map((entry) => ({ ...entry, estimatedUsd: (entry.tokensSaved * costPerToken) / 1_000_000 }))
+      return json({
+        ok: true,
+        totalRequests: rows.length,
+        totalTokensSaved,
+        avgSavingsPct: totalOriginalTokens > 0 ? (totalTokensSaved / totalOriginalTokens) * 100 : 0,
+        avgDurationMs: rows.length > 0 ? Math.round(totalDuration / rows.length) : 0,
+        byMode,
+        byProvider,
+        byModel,
+        period,
+        trend: Array.from(trendMap.values()).sort((a, b) => a.hour.localeCompare(b.hour)),
+        truncatedProviders: 0,
+        truncatedModels: 0,
+        totalSkipped: 0,
+        bySkipReason: {},
+        validationFallbacks: 0,
+        realUsage: {
+          requestsWithReceipts,
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens + completionTokens,
+          cacheReadTokens,
+          cacheWriteTokens: 0,
+          estimatedUsdSaved: (totalTokensSaved * costPerToken) / 1_000_000,
+          bySource: { usage_logs: rows.length },
+        },
+        roiTokensPerMs: totalDuration > 0 ? totalTokensSaved / totalDuration : 0,
+        topSavers,
+      })
     }
     if (pathname.startsWith('/api/usage/') || pathname.startsWith('/api/analytics/') || pathname.startsWith('/api/cache')) {
       const agg = db
@@ -9708,6 +10839,10 @@ async function probeModelChatLive(
     }
   }
 }
+
+// Runtime policy application after the server and database are ready.
+void applyHeadroomRuntimeSettings()
+applyRuntimeWatchdogs()
 
 console.log(`SQLite+WAL backend listening on http://localhost:${PORT} (db: ${DB_PATH}, mode: ${journalMode})`)
 
@@ -9848,7 +10983,7 @@ function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
     const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('proxy-pools', poolId) as { data: string } | null
     if (row?.data) {
       try {
-        const pool = JSON.parse(row.data) as { proxyUrl?: string }
+        const pool = parseResourceData(row.data) as { proxyUrl?: string }
         if (pool.proxyUrl) {
           const u = String(pool.proxyUrl).trim()
           if (u && !proxyCandidates.includes(u)) proxyCandidates.push(u)
@@ -10611,7 +11746,7 @@ function saveProviderConnection(provider: string, fields: Record<string, unknown
   let existing: { id: string; data: Record<string, unknown> } | null = null
   for (const row of rows) {
     try {
-      const parsed = JSON.parse(row.data) as Record<string, unknown>
+      const parsed = parseResourceData(row.data) as Record<string, unknown>
       const sameProvider = String(parsed.provider || '').toLowerCase() === provider.toLowerCase()
       const sameName = !fields.name || String(parsed.name || '') === String(fields.name)
       if (sameProvider && sameName) {
@@ -11080,9 +12215,12 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       'X-Status': 'plan_not_found',
     })
   }
-  const effectiveRpm = Number(matchedPlan?.rpmLimit ?? keyRow?.rateLimitRpm ?? 0)
+  const rpmCandidates = [keyRow?.rateLimitRpm, matchedPlan?.rpmLimit, userRow?.rpmLimit]
+    .map((value) => Number(value || 0))
+    .filter((value) => value > 0)
+  const effectiveRpm = rpmCandidates.length > 0 ? Math.min(...rpmCandidates) : 0
   if (effectiveRpm > 0 && (keyRow || userRow)) {
-    const bucketKey = `${String(keyRow?.id || userRow?.id || 'guest')}::${String(matchedPlan?.id || 'default')}`
+    const bucketKey = `key-rpm:${String(keyRow?.id || userRow?.id || 'guest')}`
     if (!consumeRpmLimit(bucketKey, effectiveRpm)) {
       return json(
         {
@@ -11135,6 +12273,213 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
     if (text) body = text
   }
 
+  let passthroughPayload: Record<string, unknown> | null = null
+  if (typeof body === 'string' && body.trim()) {
+    try {
+      const parsed = JSON.parse(body) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        passthroughPayload = parsed as Record<string, unknown>
+      }
+    } catch {
+      // Not JSON: still forward it, but model/guardrail checks use headers.
+    }
+  }
+  const explicitModel = String(
+    req.headers.get('x-model') || passthroughPayload?.model || '',
+  ).trim()
+  const providerKeys = new Set<string>(
+    [providerId, node?.id, node?.prefix, node?.name, ...conns.map((c) => c.provider), ...conns.map((c) => c.name)]
+      .map((value) => normalizeModelKey(value))
+      .filter(Boolean),
+  )
+  const targetKeys = modelTargetKeys(
+    providerKeys,
+    [explicitModel, providerId ? `${providerId}/${explicitModel}` : ''],
+  )
+  const passthroughProjectId = String(
+    matchedPlan?.websiteId || userRow?.subdomain || userRow?.id || '',
+  ).trim()
+  const projectProvidersRaw = passthroughProjectId
+    ? getAllSettings()[`projectProviders_${passthroughProjectId}`]
+    : undefined
+  if (providerId && Array.isArray(projectProvidersRaw) && projectProvidersRaw.length > 0) {
+    const allowed = new Set(projectProvidersRaw.map((entry) => normalizeModelKey(entry)).filter(Boolean))
+    if (!Array.from(providerKeys).some((key) => allowed.has(key))) {
+      return json(
+        { error: { message: `Provider "${providerId}" is not enabled for this project`, type: 'permission_error' } },
+        403,
+        { 'X-Status': 'provider_not_in_project', 'X-Project-Id': passthroughProjectId },
+      )
+    }
+  }
+  if (explicitModel) {
+    const settings = getAllSettings()
+    const disabledTarget = disabledModelFor(settings, providerKeys, targetKeys)
+    if (disabledTarget) {
+      return json(
+        { error: { message: `Model "${explicitModel}" is disabled`, type: 'permission_error' } },
+        403,
+        { 'X-Status': 'model_disabled', 'X-Model': explicitModel, 'X-Provider': providerId || 'direct' },
+      )
+    }
+    const unhealthyTarget = unhealthyModelFor(settings, providerKeys, targetKeys)
+    if (unhealthyTarget) {
+      return json(
+        { error: { message: `Model "${explicitModel}" is currently unavailable`, type: 'permission_error' } },
+        503,
+        { 'X-Status': 'model_unhealthy', 'X-Model': explicitModel, 'X-Provider': providerId || 'direct' },
+      )
+    }
+    if (matchedPlan) {
+      const policy = planModelPolicy(matchedPlan)
+      if (!policy.allowAll) {
+        const fullTarget = providerId
+          ? `${providerId}/${explicitModel}`.toLowerCase()
+          : explicitModel.toLowerCase()
+        const isAllowed =
+          policy.allowed.size > 0 &&
+          (Array.from(targetKeys).some((key) => policy.allowed.has(key)) ||
+            policy.allowed.has(fullTarget))
+        if (!isAllowed) {
+          return json(
+            {
+              error: {
+                message: `Model "${explicitModel}" is not allowed on plan "${matchedPlan.name}"`,
+                type: 'permission_error',
+              },
+            },
+            403,
+            { 'X-Status': 'model_not_in_plan', 'X-Plan': String(matchedPlan.name || '') },
+          )
+        }
+      }
+    }
+    const userAllowed = parseStringSet(userRow?.allowedModels)
+    if (userAllowed.present && !userAllowed.allowAll) {
+      const isAllowed =
+        userAllowed.values.size > 0 &&
+        Array.from(targetKeys).some((key) => userAllowed.values.has(key))
+      if (!isAllowed) {
+        return json(
+          { error: { message: `Model "${explicitModel}" is not allowed for this user`, type: 'permission_error' } },
+          403,
+          { 'X-Status': 'model_not_in_user_allowlist', 'X-User-Id': String(userRow?.id || '') },
+        )
+      }
+    }
+    const userModelLimits = parseUserModelLimits(userRow?.modelLimits)
+    const userModelLimit = matchingUserModelLimit(userModelLimits, targetKeys)
+    if (userModelLimit) {
+      const uid = String(userRow?.id || '')
+      if (uid && Number(userModelLimit.rpmLimit || 0) > 0) {
+        if (
+          !consumeRpmLimit(
+            `user-model:${uid}:${normalizeModelKey(userModelLimit.targetId)}`,
+            Number(userModelLimit.rpmLimit),
+          )
+        ) {
+          return json(
+            { error: { message: `Per-model RPM limit exceeded for "${explicitModel}"`, type: 'rate_limit_error' } },
+            429,
+            { 'X-Status': 'model_rate_limited', 'X-User-Id': uid },
+          )
+        }
+      }
+      const tokenLimit = Number(userModelLimit.tokenLimit || 0)
+      if (uid && userModelLimit.limitMode === 'limited' && tokenLimit > 0) {
+        const activatedAt = String(userRow?.planActivatedAt || '').trim()
+        const since = activatedAt && Number.isFinite(Date.parse(activatedAt)) ? activatedAt : ''
+        const usedRow = (
+          since
+            ? db
+                .query(
+                  'SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ? AND createdAt >= ?',
+                )
+                .get(uid, since)
+            : db
+                .query('SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ?')
+                .get(uid)
+        ) as { used?: number } | null
+        if (Number(usedRow?.used || 0) >= tokenLimit) {
+          return json(
+            { error: { message: `Per-model token limit exhausted for "${explicitModel}"`, type: 'quota_exceeded' } },
+            403,
+            { 'X-Status': 'model_quota_exhausted', 'X-User-Id': uid },
+          )
+        }
+      }
+    }
+  }
+  if (passthroughPayload && !isMultipart) {
+    const guardrailPolicies = await ensureSeeded('guardrail-policies')
+    if (guardrailPolicies.length > 0) {
+      const guardResult = applyGuardrailPolicies(passthroughPayload, guardrailPolicies, {
+        projectId: passthroughProjectId,
+        userId: String(userRow?.id || ''),
+        keyId: String(keyRow?.id || ''),
+        providerKeys,
+        modelKeys: targetKeys,
+      })
+      passthroughPayload = guardResult.payload
+      body = JSON.stringify(guardResult.payload)
+      if (guardResult.blocked) {
+        return json(
+          {
+            error: {
+              message: `Request blocked by guardrail "${guardResult.blocked.policy}": ${guardResult.blocked.reason}`,
+              type: 'guardrail_blocked',
+            },
+          },
+          403,
+          {
+            'X-Status': 'guardrail_blocked',
+            'X-Guardrail': guardResult.blocked.policy,
+            'X-Guardrail-Detector': guardResult.blocked.detector,
+          },
+        )
+      }
+    }
+  }
+  const concurrencyReleases: Array<() => void> = []
+  const nodeLimits =
+    node?.limits && typeof node.limits === 'object'
+      ? (node.limits as Record<string, unknown>)
+      : {}
+  const queueTimeoutMs = Math.max(0, Number(nodeLimits.queueTimeoutMs || 0))
+  const keyConcurrency = keyRow ? Math.max(0, Number(keyRow.rateLimitConcurrency || 0)) : 0
+  if (keyConcurrency > 0) {
+    const slot = await acquireConcurrencySlot(
+      `key-concurrency:${String(keyRow?.id || '')}`,
+      keyConcurrency,
+      queueTimeoutMs,
+    )
+    if (!slot) {
+      return json(
+        { error: { message: `Concurrency limit exceeded (${keyConcurrency})`, type: 'rate_limit_error' } },
+        429,
+        { 'X-Status': 'concurrency_limited', 'X-Key-Id': String(keyRow?.id || '') },
+      )
+    }
+    concurrencyReleases.push(slot)
+  }
+  const nodeConcurrency = Math.max(0, Number(nodeLimits.concurrency || 0))
+  if (nodeConcurrency > 0 && node) {
+    const slot = await acquireConcurrencySlot(
+      `node-concurrency:${String(node.id || node.prefix || '')}`,
+      nodeConcurrency,
+      queueTimeoutMs,
+    )
+    if (!slot) {
+      concurrencyReleases.reverse().forEach((release) => release())
+      return json(
+        { error: { message: `Provider concurrency limit exceeded (${nodeConcurrency})`, type: 'rate_limit_error' } },
+        429,
+        { 'X-Status': 'provider_concurrency_limited', 'X-Provider': providerId || 'direct' },
+      )
+    }
+    concurrencyReleases.push(slot)
+  }
+
   const forwardedQuery = new URLSearchParams(url.searchParams)
   forwardedQuery.delete('provider')
   const query = forwardedQuery.toString()
@@ -11152,14 +12497,32 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
   if (range) headers.Range = range
 
   try {
-    const upstreamRes = await fetchUpstreamWithConnections(
-      providerId,
-      buildEndpoint,
-      { method, body, signal: AbortSignal.timeout(120_000), headers },
-      conns.length > 0 ? conns : [null],
-      node,
-      isMultipart,
-    )
+    const activeId = beginActiveRequest({
+      provider: providerId || 'direct',
+      model: explicitModel || subpath.replace(/^\//, '') || 'media',
+      account: String(conns[0]?.name || conns[0]?.id || node?.name || 'default'),
+      requestedModel: explicitModel,
+      comboName: '',
+    })
+    let upstreamRes: Response
+    try {
+      upstreamRes = await fetchUpstreamWithConnections(
+        providerId,
+        buildEndpoint,
+        { method, body, signal: AbortSignal.timeout(120_000), headers },
+        conns.length > 0 ? conns : [null],
+        node,
+        isMultipart,
+      )
+    } catch (err) {
+      endActiveRequest(activeId)
+      concurrencyReleases.reverse().forEach((release) => release())
+      throw err
+    }
+    upstreamRes = finalizeResponseBody(upstreamRes, () => {
+      endActiveRequest(activeId)
+      concurrencyReleases.reverse().forEach((release) => release())
+    })
     const latencyMs = Date.now() - started
     const providerName = providerId || 'direct'
     const modelName = req.headers.get('x-model') || subpath.replace(/^\//, '') || 'media'
@@ -11288,6 +12651,9 @@ async function recordStreamUsage(
     grantUid: string
     grants: Array<Record<string, unknown>>
     latencyMs: number
+    /** Rough prompt size so usage is not recorded as 0 when the provider
+     * omits a usage event from its stream. */
+    promptEstimate?: number
   },
 ): Promise<void> {
   const reader = stream.getReader()
@@ -11295,6 +12661,7 @@ async function recordStreamUsage(
   let buffer = ''
   let promptTokens = 0
   let completionTokens = 0
+  let completionChars = 0
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -11313,9 +12680,30 @@ async function recordStreamUsage(
           if (usage) {
             promptTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? promptTokens)
             completionTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? completionTokens)
+            const reportedTotal = Number(usage.total_tokens ?? 0)
+            if (!completionTokens && reportedTotal > promptTokens) {
+              completionTokens = reportedTotal - promptTokens
+            }
           } else if (obj.type === 'message_delta') {
             const u = obj.usage as Record<string, unknown> | undefined
             if (u) completionTokens = Number(u.output_tokens ?? completionTokens)
+          }
+          // Fallback text estimate for providers that never send usage.
+          if (Array.isArray(obj.choices)) {
+            for (const choice of obj.choices as Array<Record<string, unknown>>) {
+              const delta = choice?.delta as Record<string, unknown> | undefined
+              if (!delta) continue
+              if (typeof delta.content === 'string') completionChars += delta.content.length
+              if (typeof delta.reasoning === 'string') completionChars += delta.reasoning.length
+              if (typeof delta.reasoning_content === 'string') completionChars += delta.reasoning_content.length
+            }
+          }
+          if (obj.type === 'content_block_delta') {
+            const delta = obj.delta as Record<string, unknown> | undefined
+            if (delta && typeof delta.text === 'string') completionChars += delta.text.length
+          }
+          if (obj.type === 'response.output_text.delta' && typeof obj.delta === 'string') {
+            completionChars += obj.delta.length
           }
         } catch {
           // ignore malformed chunk
@@ -11332,6 +12720,12 @@ async function recordStreamUsage(
     }
   }
 
+  if (!promptTokens && ctx.promptEstimate && ctx.promptEstimate > 0) {
+    promptTokens = Math.ceil(ctx.promptEstimate)
+  }
+  if (!completionTokens && completionChars > 0) {
+    completionTokens = Math.max(1, Math.ceil(completionChars / 4))
+  }
   const total = promptTokens + completionTokens
   const nowIso = new Date().toISOString()
   try {
@@ -11361,17 +12755,7 @@ async function recordStreamUsage(
         'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
       ).run(total, String(ctx.apiKeyId))
     }
-    if (ctx.grantUid) {
-      for (const grant of ctx.grants) {
-        const used = Number(grant.usedTokens || 0) + total
-        db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
-          JSON.stringify({ ...grant, usedTokens: used, updatedAt: nowIso }),
-          nowIso,
-          `user-grants:${ctx.grantUid}`,
-          String(grant.id),
-        )
-      }
-    }
+    consumeGrantTokens(ctx.grantUid, ctx.grants, total, nowIso)
   } catch {
     // non-fatal usage logging error
   }

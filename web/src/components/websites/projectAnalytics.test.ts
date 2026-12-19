@@ -151,7 +151,6 @@ describe('computeProjectAnalytics', () => {
           totalTokenPool: 100000,
           consumedTokens: 1000,
           rpmLimit: 60,
-          tpmLimit: 10000,
           resetWindow: 'monthly',
           onExhaustion: 'fallback',
           isActive: true,

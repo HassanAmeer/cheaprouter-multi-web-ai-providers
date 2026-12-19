@@ -70,7 +70,6 @@
     totalTokenPoolM: number | ''
     consumedTokens: number
     rpmLimit: number | ''
-    tpmLimit: number
     resetWindow: 'lifetime' | 'monthly' | 'weekly' | 'daily'
     onExhaustion: 'error' | 'fallback'
     fallbackTarget: string
@@ -697,7 +696,6 @@
               : '',
           consumedTokens: matchedLim?.consumedTokens || 0,
           rpmLimit: matchedLim?.rpmLimit && matchedLim.rpmLimit > 0 ? matchedLim.rpmLimit : '',
-          tpmLimit: matchedLim?.tpmLimit || 0,
           resetWindow: matchedLim?.resetWindow || 'lifetime',
           onExhaustion: matchedLim?.onExhaustion || 'error',
           fallbackTarget: matchedLim?.fallbackTarget || '',
@@ -884,7 +882,6 @@
         providerId: item.providerId,
         totalTokenPool: Math.floor((Number(draft?.totalTokenPoolM) || 0) * 1_000_000),
         rpmLimit: Number(draft?.rpmLimit) || 0,
-        tpmLimit: Number(draft?.tpmLimit) || 0,
         resetWindow: draft?.resetWindow || 'lifetime',
         onExhaustion: draft?.onExhaustion || 'error',
         fallbackTarget: draft?.fallbackTarget || '',

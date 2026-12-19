@@ -132,6 +132,30 @@ export function compressRtkText(
   const techniquesUsed: string[] = []
   if (cleaned !== inputText) techniquesUsed.push('ansi_strip')
 
+  // Code-aware mode: never drop, dedupe or truncate source code. Code output
+  // is kept verbatim (after ANSI stripping) so line-based filters cannot break
+  // it.
+  if (config?.headroomCodeAware === true) {
+    const looksLikeCode =
+      /```/.test(cleaned) ||
+      /^\s*(?:import|export|const|let|var|function|class|def|async|await|public|private|protected|interface|type|struct|fn)\b/m.test(
+        cleaned,
+      ) ||
+      (cleaned.match(/[{};()=<>[\]]/g)?.length || 0) > cleaned.split(/\r?\n/).length * 2
+    if (looksLikeCode) {
+      const compressedTokens = estimateTokens(cleaned)
+      return {
+        originalTokens,
+        compressedTokens,
+        savedTokens: Math.max(0, originalTokens - compressedTokens),
+        savedPct: originalTokens > 0 ? Math.round(((originalTokens - compressedTokens) / originalTokens) * 100) : 0,
+        text: cleaned,
+        detectedCategory: 'code',
+        techniquesUsed: [...techniquesUsed, 'code_aware_preserve'],
+      }
+    }
+  }
+
   const filters = loadRtkFilters()
   const enabledCategories = (config?.categories as Record<string, boolean> | undefined) || undefined
 

@@ -54,7 +54,6 @@ export interface ModelLimitPolicy {
   totalTokenPool: number
   consumedTokens: number
   rpmLimit: number
-  tpmLimit: number
   resetWindow: 'lifetime' | 'monthly' | 'weekly' | 'daily'
   onExhaustion: 'error' | 'fallback'
   fallbackTarget?: string
@@ -386,7 +385,6 @@ export interface Plan {
   oldLimitMicros?: number
   limitTokens: number
   rpmLimit: number
-  tpmLimit: number
   concurrencyLimit: number
   period: PlanPeriod
   alertPct: number
@@ -502,7 +500,6 @@ export interface Settings {
   // Prompt-cache window cheaprouter pins on Claude head anchors: "5m" (default) or "1h".
   claudeCacheTtl?: '5m' | '1h'
   semanticCacheMaxEntries?: number
-  autoUpdate?: boolean
   /** Dashboard security & SSO (profile page, Next parity). */
   requireLogin?: boolean
   hasPassword?: boolean
