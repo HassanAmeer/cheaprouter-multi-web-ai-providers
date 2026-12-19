@@ -7,6 +7,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { lookup } from 'node:dns/promises'
+import { PROVIDER_BASE_URLS } from './providerBaseUrls'
 import {
   addSession,
   corsHeaders,
@@ -188,6 +189,7 @@ db.exec(`
     usedCount INTEGER NOT NULL DEFAULT 0,
     planId TEXT,
     expiresAt TEXT,
+    allowedModels TEXT,
     createdAt TEXT NOT NULL
   );
 
@@ -274,6 +276,7 @@ for (const [column, definition] of [
   ['planId', 'TEXT'],
   ['expiresAt', 'TEXT'],
   ['keyHash', 'TEXT'],
+  ['allowedModels', 'TEXT'],
 ] as const) {
   const columns = db.query('PRAGMA table_info(api_keys)').all() as Array<{ name?: string }>
   if (!columns.some((c) => c.name === column)) {
@@ -756,6 +759,31 @@ function getAllSettings(): Record<string, unknown> {
     }
   }
   return out
+}
+
+/**
+ * Catalog base URLs: built-in defaults overlaid by operator overrides stored
+ * in `settings.providerBaseUrls`. Connections and provider nodes created
+ * without an explicit baseUrl inherit the value for their provider id.
+ */
+function providerBaseUrlMap(): Record<string, string> {
+  const all = getAllSettings()
+  const overrides =
+    all.providerBaseUrls && typeof all.providerBaseUrls === 'object' && !Array.isArray(all.providerBaseUrls)
+      ? (all.providerBaseUrls as Record<string, unknown>)
+      : {}
+  const out: Record<string, string> = {}
+  for (const [id, value] of Object.entries({ ...PROVIDER_BASE_URLS, ...overrides })) {
+    const base = typeof value === 'string' ? value.trim() : ''
+    if (base) out[id.toLowerCase()] = base.replace(/\/+$/, '')
+  }
+  return out
+}
+
+function resolveDefaultProviderBaseUrl(providerId: unknown): string {
+  const id = String(providerId || '').trim().toLowerCase()
+  if (!id) return ''
+  return providerBaseUrlMap()[id] || ''
 }
 
 function putSetting(key: string, value: unknown): void {
@@ -1828,6 +1856,16 @@ async function handleCollection(
       const now = new Date().toISOString()
       const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `${collection}-${Date.now()}`
       const item = { ...body, id, createdAt: body.createdAt || now, updatedAt: now }
+      const itemAuthType = String(item.authType || '').toLowerCase()
+      if (
+        (collection === 'connections' || collection === 'provider-nodes') &&
+        itemAuthType !== 'cookie' &&
+        !String(item.baseUrl || '').trim()
+      ) {
+        const providerId = collection === 'connections' ? item.provider : item.id || item.prefix
+        const baseUrl = resolveDefaultProviderBaseUrl(providerId)
+        if (baseUrl) item.baseUrl = baseUrl
+      }
       db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         collection,
         id,
@@ -6074,7 +6112,7 @@ Bun.serve({
       if (!baseUrl) {
         return json({ valid: false, id, error: 'No baseUrl configured for this provider' }, 400)
       }
-      const probe = await probeUpstreamModelsLive(
+      const probe = await probeProviderConnection(
         baseUrl,
         apiKey,
         (node?.customHeaders as Record<string, string>) || undefined,
@@ -6082,11 +6120,11 @@ Bun.serve({
         { node: node ?? null, conn: conn ?? null },
       )
       return json({
-        valid: !probe.error,
+        valid: probe.valid,
         id,
         latencyMs: probe.latencyMs,
         statusCode: probe.statusCode,
-        modelCount: probe.models.length,
+        modelCount: probe.modelCount,
         ...(probe.error ? { error: probe.error } : {}),
       })
     }
@@ -6105,7 +6143,32 @@ Bun.serve({
       return json({ version: APP_VERSION, backend: 'bun-sqlite' })
     }
     if (pathname === '/api/changelog') {
-      return json({ changelog: '# FinalRouter\n\n- SQLite + WAL persistence enabled for all routes.\n' })
+      let changelog = ''
+      for (const candidate of ['CHANGELOG.md', 'changelog.md', path.join('web', 'CHANGELOG.md')]) {
+        try {
+          const text = readFileSync(path.resolve(process.cwd(), candidate), 'utf8').trim()
+          if (text) {
+            changelog = text
+            break
+          }
+        } catch {
+          // Try the next location.
+        }
+      }
+      if (!changelog) {
+        try {
+          changelog = execFileSync('git', ['log', '--pretty=format:- %h %s', '-25'], {
+            cwd: process.cwd(),
+            encoding: 'utf8',
+            timeout: 3000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          }).trim()
+        } catch {
+          changelog = ''
+        }
+      }
+      if (!changelog) changelog = '- SQLite + WAL persistence enabled for all routes.'
+      return json({ changelog: `# FinalRouter ${APP_VERSION}\n\n${changelog}\n` })
     }
     if (pathname === '/api/settings/database/stats') {
       let databaseSizeBytes = 0
@@ -6191,7 +6254,24 @@ Bun.serve({
         const catalogPath = path.resolve(import.meta.dir, '../web/src/api/providerCatalogData.json')
         cachedProviderCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
       }
-      return json(cachedProviderCatalog)
+      const raw = cachedProviderCatalog as {
+        sections?: Array<{ providers?: Array<Record<string, unknown>> } & Record<string, unknown>>
+        noAuth?: Array<Record<string, unknown>>
+        [key: string]: unknown
+      }
+      const baseUrls = providerBaseUrlMap()
+      const withBaseUrl = (provider: Record<string, unknown>) => {
+        const baseUrl = baseUrls[String(provider.id || '').toLowerCase()]
+        return baseUrl ? { ...provider, baseUrl } : provider
+      }
+      return json({
+        ...raw,
+        sections: (raw.sections || []).map((section) => ({
+          ...section,
+          providers: (section.providers || []).map(withBaseUrl),
+        })),
+        noAuth: (raw.noAuth || []).map(withBaseUrl),
+      })
     }
     if (pathname === '/api/providers' && method === 'GET') {
       const conns = await ensureSeeded('connections')
@@ -6201,7 +6281,32 @@ Bun.serve({
     if (pathname === '/api/providers/validate' && method === 'POST') {
       const body = await readBody(req)
       const apiKey = String(body.apiKey || '').trim()
-      return json({ supported: true, valid: apiKey !== 'invalid' && apiKey.length > 0, provider: body.provider || '' })
+      const provider = String(body.provider || '').trim()
+      const conns = await ensureSeeded('connections')
+      const nodes = await ensureSeeded('provider-nodes')
+      const conn = conns.find(
+        (c) => String(c.id || '') === provider || String(c.provider || '').toLowerCase() === provider.toLowerCase(),
+      )
+      const node = nodes.find(
+        (n) => String(n.id || '') === provider || String(n.prefix || '').toLowerCase() === provider.toLowerCase(),
+      )
+      const baseUrl = String(body.baseUrl || conn?.baseUrl || node?.baseUrl || '').trim()
+      if (!baseUrl) {
+        return json({
+          supported: true,
+          valid: apiKey.length > 0,
+          provider,
+          error: apiKey.length > 0 ? 'no_base_url' : 'missing_api_key',
+        })
+      }
+      const probe = await probeProviderConnection(
+        baseUrl,
+        apiKey || String(conn?.apiKey || node?.apiKey || ''),
+        (node?.customHeaders as Record<string, string>) || undefined,
+        String(conn?.provider || node?.id || provider),
+        { node: node ?? null, conn: conn ?? null },
+      )
+      return json({ supported: true, provider, ...probe })
     }
     if (pathname.startsWith('/api/providers/') && pathname.endsWith('/models') && method === 'GET') {
       const id = decodeURIComponent(pathname.slice('/api/providers/'.length, -'/models'.length))
@@ -6294,23 +6399,63 @@ Bun.serve({
       return json({ ok: true, caps: curation })
     }
     if (pathname === '/api/models/sync' && method === 'POST') {
+      const providerFilter = String(url.searchParams.get('provider') || 'all')
       const nodes = await ensureSeeded('provider-nodes')
+      const all = getAllSettings()
+      const disabled = { ...((all.disabledModels as Record<string, string[]>) || {}) }
+      const meta = { ...((all.modelsMeta as Record<string, unknown>) || {}) }
+      const updateNode = db.prepare(
+        'UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?',
+      )
       let synced = 0
       let failed = 0
+      let revived = 0
       for (const n of nodes) {
+        const nodeId = String(n.id || '')
+        const nodePrefix = String(n.prefix || '')
+        if (
+          providerFilter !== 'all' &&
+          nodeId !== providerFilter &&
+          nodePrefix.toLowerCase() !== providerFilter.toLowerCase()
+        ) {
+          continue
+        }
         const baseUrl = String(n.baseUrl || '').trim()
         if (!baseUrl) continue
         const probe = await probeUpstreamModelsLive(
           baseUrl,
           String(n.apiKey || ''),
           (n.customHeaders as Record<string, string>) || undefined,
-          String(n.id || ''),
+          nodeId,
           { node: n, conn: null },
         )
-        if (probe.error) failed++
-        else synced++
+        if (probe.error) {
+          failed++
+          continue
+        }
+        synced++
+        const nextIds = probe.models.map(String)
+        const nextSet = new Set(nextIds)
+        const disabledForNode = Array.isArray(disabled[nodeId]) ? disabled[nodeId].map(String) : []
+        const revivedIds = disabledForNode.filter((model) => nextSet.has(model))
+        if (revivedIds.length > 0) {
+          revived += revivedIds.length
+          const remaining = disabledForNode.filter((model) => !nextSet.has(model))
+          if (remaining.length > 0) disabled[nodeId] = remaining
+          else delete disabled[nodeId]
+        }
+        for (const detail of probe.modelDetails) meta[`${nodeId}/${detail.id}`] = detail
+        const updatedAt = new Date().toISOString()
+        updateNode.run(
+          JSON.stringify({ ...n, modelIds: nextIds, updatedAt }),
+          updatedAt,
+          'provider-nodes',
+          nodeId,
+        )
       }
-      return json({ success: true, provider: url.searchParams.get('provider') || 'all', synced, failed, revived: 0 })
+      putSetting('disabledModels', disabled)
+      putSetting('modelsMeta', meta)
+      return json({ success: true, provider: providerFilter, synced, failed, revived })
     }
     if (pathname === '/api/tags') {
       const auth = req.headers.get('authorization') || ''
@@ -6480,7 +6625,46 @@ Bun.serve({
     }
     if (pathname === '/api/settings/currency/refresh' && method === 'POST') {
       const body = await readBody(req)
-      return json({ displayCurrency: body, source: 'sqlite', ratesStored: 0, ratesMissing: [] })
+      const code = String(body.code || 'USD').toUpperCase()
+      const codes = Array.isArray(body.codes) ? body.codes.map((c) => String(c).toUpperCase()) : [code]
+      const source = 'https://open.er-api.com/v6/latest/USD'
+      try {
+        const res = await fetch(source, { signal: AbortSignal.timeout(10000) })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const payload = (await res.json()) as { rates?: Record<string, number> }
+        const live = payload.rates || {}
+        const all = getAllSettings()
+        const stored = all.displayCurrency
+        const previousRates =
+          stored && typeof stored === 'object' && !Array.isArray(stored)
+            ? ((stored as Record<string, unknown>).rates as Record<string, number>) || {}
+            : {}
+        const rates: Record<string, number> = { ...previousRates, USD: 1 }
+        let ratesStored = 0
+        const ratesMissing: string[] = []
+        for (const c of codes) {
+          const rate = Number(live[c])
+          if (Number.isFinite(rate) && rate > 0) {
+            rates[c] = rate
+            ratesStored++
+          } else {
+            ratesMissing.push(c)
+          }
+        }
+        const displayCurrency = {
+          code,
+          rates,
+          showBoth: Boolean(body.showBoth),
+          updatedAt: new Date().toISOString(),
+        }
+        putSetting('displayCurrency', displayCurrency)
+        return json({ displayCurrency, source, ratesStored, ratesMissing })
+      } catch (err) {
+        return json(
+          { error: `Currency rates could not be refreshed: ${err instanceof Error ? err.message : String(err)}` },
+          502,
+        )
+      }
     }
     if (pathname === '/api/metrics') {
       const agg = db.query('SELECT COUNT(*) as requests FROM usage_logs').get() as { requests: number }
@@ -8958,24 +9142,79 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       isMultipart,
     )
     const latencyMs = Date.now() - started
+    const providerName = providerId || 'direct'
+    const modelName = req.headers.get('x-model') || subpath.replace(/^\//, '') || 'media'
+    const promptBytes =
+      typeof body === 'string'
+        ? Buffer.byteLength(body)
+        : body instanceof Uint8Array
+          ? body.byteLength
+          : 0
+    const promptEstimate = promptBytes > 0 ? Math.max(1, Math.ceil(promptBytes / 4)) : 0
+    const estimateTokens = (bytes: number) => (bytes > 0 ? Math.max(1, Math.ceil(bytes / 4)) : 0)
+    const contentTypeLower = (upstreamRes.headers.get('content-type') || '').toLowerCase()
     let promptTokens = 0
     let completionTokens = 0
-    if ((upstreamRes.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+    let responseBody = upstreamRes.body
+    if (contentTypeLower.includes('application/json')) {
       const payload = (await upstreamRes.clone().json().catch(() => null)) as Record<string, unknown> | null
       const usage = (payload?.usage || {}) as Record<string, unknown>
       promptTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0)
       completionTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0)
+      if (promptTokens + completionTokens === 0) {
+        // Media/metadata JSON often has no usage object. Fall back to a byte
+        // estimate so the key and user budgets still move.
+        promptTokens = promptEstimate
+        completionTokens = estimateTokens(Number(upstreamRes.headers.get('content-length') || 0))
+      }
+      recordUsageEvent({
+        userId: userRow?.id,
+        apiKeyId: keyRow?.id,
+        provider: providerName,
+        model: modelName,
+        promptTokens,
+        completionTokens,
+        latencyMs,
+        status: upstreamRes.status,
+      })
+    } else {
+      const declaredBytes = Number(upstreamRes.headers.get('content-length') || 0)
+      if (declaredBytes > 0 || method === 'HEAD' || !responseBody) {
+        recordUsageEvent({
+          userId: userRow?.id,
+          apiKeyId: keyRow?.id,
+          provider: providerName,
+          model: modelName,
+          promptTokens: promptEstimate,
+          completionTokens: estimateTokens(declaredBytes),
+          latencyMs,
+          status: upstreamRes.status,
+        })
+      } else {
+        // Binary and SSE passthrough have no usage object, so count the bytes
+        // as they stream and record once the response is complete.
+        let streamedBytes = 0
+        const counter = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            streamedBytes += chunk.byteLength
+            controller.enqueue(chunk)
+          },
+          flush() {
+            recordUsageEvent({
+              userId: userRow?.id,
+              apiKeyId: keyRow?.id,
+              provider: providerName,
+              model: modelName,
+              promptTokens: promptEstimate,
+              completionTokens: estimateTokens(streamedBytes),
+              latencyMs: Date.now() - started,
+              status: upstreamRes.status,
+            })
+          },
+        })
+        responseBody = responseBody.pipeThrough(counter)
+      }
     }
-    recordUsageEvent({
-      userId: userRow?.id,
-      apiKeyId: keyRow?.id,
-      provider: providerId || 'direct',
-      model: req.headers.get('x-model') || subpath.replace(/^\//, '') || 'media',
-      promptTokens,
-      completionTokens,
-      latencyMs,
-      status: upstreamRes.status,
-    })
     const outHeaders = new Headers(corsHeaders(corsOriginStore.getStore() ?? null))
     for (const name of [
       'content-type',
@@ -8989,7 +9228,7 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       if (value) outHeaders.set(name, value)
     }
     outHeaders.set('X-Upstream-Provider', providerId || 'direct')
-    return new Response(method === 'HEAD' ? null : upstreamRes.body, {
+    return new Response(method === 'HEAD' ? null : responseBody, {
       status: upstreamRes.status,
       statusText: upstreamRes.statusText,
       headers: outHeaders,
@@ -9260,6 +9499,77 @@ async function probeUpstreamModelsLive(
       modelDetails: [],
       latencyMs: Date.now() - start,
       statusCode: 0,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+/**
+ * Connection probe for the dashboard. Chat providers answer /models, but media
+ * providers often do not expose it at all, so a failed /models probe falls back
+ * to an authenticated request against the base URL: 401/403 still means the
+ * credential is wrong, while 404/405/2xx only proves the host and auth layer
+ * answered. That keeps image/video/audio providers from being reported broken.
+ */
+async function probeProviderConnection(
+  baseUrl: string,
+  apiKey: string,
+  customHeaders?: Record<string, string>,
+  providerId?: string,
+  authSource?: {
+    node: Record<string, unknown> | null
+    conn: Record<string, unknown> | null
+  },
+): Promise<{ valid: boolean; latencyMs: number; statusCode: number; modelCount: number; error?: string }> {
+  const probe = await probeUpstreamModelsLive(baseUrl, apiKey, customHeaders, providerId, authSource)
+  if (!probe.error) {
+    return {
+      valid: true,
+      latencyMs: probe.latencyMs,
+      statusCode: probe.statusCode,
+      modelCount: probe.models.length,
+    }
+  }
+  if (![400, 404, 405, 501].includes(probe.statusCode)) {
+    return {
+      valid: false,
+      latencyMs: probe.latencyMs,
+      statusCode: probe.statusCode,
+      modelCount: 0,
+      error: probe.error,
+    }
+  }
+  const endpoint = baseUrl.replace(/\/+$/, '') || baseUrl
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(customHeaders || {}),
+    ...(authSource ? resolveUpstreamAuthHeaders(authSource.node, authSource.conn, apiKey) : {}),
+  }
+  if (!authSource && apiKey) headers.Authorization = `Bearer ${apiKey}`
+  if (authSource) signAwsRequest(headers, 'GET', endpoint, undefined, authSource.node, authSource.conn)
+  const started = Date.now()
+  try {
+    const res = await fetchWithProviderProxy(
+      providerId,
+      endpoint,
+      { method: 'GET', headers, signal: AbortSignal.timeout(10000) },
+      !apiKey,
+    )
+    const latencyMs = Date.now() - started
+    const valid = res.status !== 401 && res.status !== 403 && res.status < 500
+    return {
+      valid,
+      latencyMs,
+      statusCode: res.status,
+      modelCount: 0,
+      ...(valid ? {} : { error: `HTTP ${res.status}` }),
+    }
+  } catch (err) {
+    return {
+      valid: false,
+      latencyMs: Date.now() - started,
+      statusCode: 0,
+      modelCount: 0,
       error: err instanceof Error ? err.message : String(err),
     }
   }

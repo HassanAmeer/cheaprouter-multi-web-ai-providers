@@ -44,6 +44,8 @@ export interface ProviderCatalogItem {
   modelsFetcher?: { url: string; type: string }
   /** Upstream registry systemoneConfig */
   systemoneConfig?: { baseUrl?: string; format?: string; headers?: Record<string, string> }
+  /** Default upstream endpoint (models.dev + documented APIs); a connection's own baseUrl wins. */
+  baseUrl?: string
   /** Upstream registry passthroughModels: unknown ids are accepted unvalidated. */
   passthroughModels?: boolean
   /** Upstream registry credentialForm: which credential form the dashboard renders. */
