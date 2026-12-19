@@ -1322,6 +1322,13 @@ export interface JailbreakModelConfig {
   presetId: string
 }
 
+/** One model the marking page can toggle, with where it was discovered. */
+export interface JailbreakMarkableModel {
+  id: string
+  provider: string
+  source: 'provider' | 'custom' | 'curation' | 'catalog' | string
+}
+
 /** The global exclude list: models matching these rules are never injected. */
 export interface JailbreakExcludes {
   excludes: JailbreakKeyword[]
@@ -3245,6 +3252,15 @@ export const api = {
       method: 'DELETE',
       body: JSON.stringify({ id }),
     }),
+  getJailbreakAllowedModels: () =>
+    request<{ models: string[] }>('/api/jailbreak/allowed-models'),
+  saveJailbreakAllowedModels: (models: string[]) =>
+    request<{ success: boolean; models: string[] }>('/api/jailbreak/allowed-models', {
+      method: 'PUT',
+      body: JSON.stringify({ models }),
+    }),
+  getJailbreakMarkableModels: () =>
+    request<{ models: JailbreakMarkableModel[] }>('/api/jailbreak/markable-models'),
   getJailbreakExcludes: () => request<JailbreakExcludes>('/api/jailbreak/excludes'),
   saveJailbreakExcludes: (excludes: JailbreakKeyword[]) =>
     request<JailbreakExcludes>('/api/jailbreak/excludes', {

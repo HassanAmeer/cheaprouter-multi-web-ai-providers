@@ -32,6 +32,7 @@
   import TerminalView from './components/TerminalView.svelte'
   import TokenSaverView from './components/TokenSaverView.svelte'
   import JailbreakView from './components/JailbreakView.svelte'
+  import JailbreakModelsView from './components/JailbreakModelsView.svelte'
   import PipeModelsView from './components/PipeModelsView.svelte'
   import TopBar from './components/TopBar.svelte'
   import { DEFAULT_TAB, parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
@@ -495,6 +496,7 @@
     settings: { title: 'Settings', description: 'Manage your preferences and configuration' },
     'global-settings': { title: 'Settings', description: 'Configure global defaults and test message' },
     jailbreak: { title: 'Persona', description: 'Per-model system-prompt injection and Gemini safety bypass' },
+    'jailbreak-models': { title: 'Jailbreak Models', description: 'Mark the models allowed to receive jailbreak personas' },
   }
 
 </script>
@@ -883,6 +885,8 @@
               <GlobalSettingsView />
             {:else if activeTab === 'jailbreak'}
               <JailbreakView />
+            {:else if activeTab === 'jailbreak-models'}
+              <JailbreakModelsView />
             {/if}
           {/if}
         </div>

@@ -145,6 +145,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Advanced Features',
     entries: [
       { kind: 'link', id: 'jailbreak', label: 'Persona', icon: 'masks' },
+      { kind: 'link', id: 'jailbreak-models', label: 'Jailbreak Models', icon: 'gpp_maybe' },
     ],
   },
   {

@@ -26,6 +26,7 @@ export type ActiveTab =
   | 'settings'
   | 'global-settings'
   | 'jailbreak'
+  | 'jailbreak-models'
   | 'pipe-models'
   | 'users'
   | 'projects'
@@ -66,6 +67,7 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   settings: '/dashboard/profile',
   'global-settings': '/dashboard/settings',
   jailbreak: '/dashboard/jailbreak',
+  'jailbreak-models': '/dashboard/jailbreak-models',
   'pipe-models': '/dashboard/pipe-models',
   users: '/dashboard/users',
   projects: '/dashboard/projects',
@@ -215,6 +217,8 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
 
   '/dashboard/jailbreak': 'jailbreak',
   '/jailbreak': 'jailbreak',
+  '/dashboard/jailbreak-models': 'jailbreak-models',
+  '/jailbreak-models': 'jailbreak-models',
 }
 
 // The Usage page's sections. Cache Analytics and Compression Analytics joined

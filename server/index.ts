@@ -695,11 +695,60 @@ function matchesJailbreakRule(modelId: string, rule: JailbreakRuleLike): string 
   return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(hay) ? text : null
 }
 
+/** The model ids marked as jailbreak-eligible, exactly as stored. */
+function jailbreakAllowedModels(): string[] {
+  const raw = getAllSettings().jailbreakAllowedModels
+  return Array.isArray(raw)
+    ? raw.map((value) => String(value || '').trim()).filter(Boolean)
+    : []
+}
+
+/**
+ * Matches a requested model against the marked list. Provider prefixes are
+ * optional on both sides ("openai/gpt-4o" marks "gpt-4o" too), and an entry may
+ * contain `*` as a wildcard for families such as "openai/*".
+ */
+function isJailbreakAllowed(modelId: string, allowed = jailbreakAllowedModels()): boolean {
+  const target = String(modelId || '').trim().toLowerCase()
+  if (!target || allowed.length === 0) return false
+  const targetTail = target.split('/').pop() || target
+  return allowed.some((rawEntry) => {
+    const entry = rawEntry.trim().toLowerCase()
+    if (!entry) return false
+    if (entry === '*') return true
+    if (entry === target) return true
+    const entryTail = entry.split('/').pop() || entry
+    // A bare requested id is ambiguous; a bare entry (or a bare request) may
+    // match on the model name. Two provider-qualified ids only match exactly,
+    // so marking openai/gpt-4o never arms anthropic/gpt-4o.
+    if ((!entry.includes('/') || !target.includes('/')) && entryTail === targetTail) return true
+    if (target.endsWith(`/${entry}`) || entry.endsWith(`/${target}`)) return true
+    if (entry.includes('*')) {
+      const pattern = new RegExp(
+        `^${entry
+          .split('*')
+          .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('.*')}$`,
+      )
+      if (pattern.test(target)) return true
+    }
+    return false
+  })
+}
+
 function resolveJailbreakPreset(modelId: string): {
   preset: Record<string, unknown> | null
   match: Record<string, unknown>
 } {
   const all = getAllSettings()
+  // Marking a model on the Jailbreak Models page is the gate: keyword rules
+  // and bindings can only fire for models the operator explicitly allowed.
+  if (!isJailbreakAllowed(modelId)) {
+    return {
+      preset: null,
+      match: { injected: false, reason: 'not-marked', matchedId: modelId },
+    }
+  }
   const globalExcludes = Array.isArray(all.jailbreakExcludes) ? all.jailbreakExcludes : []
   for (const rule of globalExcludes) {
     const keyword = matchesJailbreakRule(modelId, rule as JailbreakRuleLike)
@@ -4762,6 +4811,89 @@ Bun.serve({
         }
       }
 
+      // Jailbreak personas. Only marked models are eligible:
+      // resolveJailbreakPreset returns `not-marked` for everything else.
+      if ((isChatLane || nativeLane === 'gemini') && !isMultipart) {
+        const jbCandidates = Array.from(
+          new Set(
+            [
+              requestedModel,
+              resolvedModelId,
+              resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}` : '',
+            ]
+              .map((value) => String(value || '').trim())
+              .filter(Boolean),
+          ),
+        )
+        let jbResolved: ReturnType<typeof resolveJailbreakPreset> | null = null
+        let jbReason = ''
+        for (const candidate of jbCandidates) {
+          const attempt = resolveJailbreakPreset(candidate)
+          if (attempt.preset) {
+            jbResolved = attempt
+            break
+          }
+          if (!jbReason) jbReason = String(attempt.match.reason || '')
+        }
+        const jbPrompt = jbResolved?.preset ? String(jbResolved.preset.prompt || '').trim() : ''
+        if (jbPrompt) {
+          if (pathname === '/v1/messages') {
+            if (typeof rawUpstreamPayload.system === 'string') {
+              rawUpstreamPayload.system = `${jbPrompt}\n\n${rawUpstreamPayload.system}`
+            } else if (Array.isArray(rawUpstreamPayload.system)) {
+              rawUpstreamPayload.system = [
+                { type: 'text', text: jbPrompt },
+                ...(rawUpstreamPayload.system as unknown[]),
+              ]
+            } else {
+              rawUpstreamPayload.system = jbPrompt
+            }
+          } else if (pathname === '/v1/responses') {
+            rawUpstreamPayload.instructions =
+              typeof rawUpstreamPayload.instructions === 'string' &&
+              rawUpstreamPayload.instructions.trim()
+                ? `${jbPrompt}\n\n${rawUpstreamPayload.instructions}`
+                : jbPrompt
+          } else if (nativeLane === 'gemini') {
+            const current = rawUpstreamPayload.systemInstruction
+            const existingText =
+              current && typeof current === 'object'
+                ? String(
+                    ((current as Record<string, unknown>).parts as Array<Record<string, unknown>> | undefined)
+                      ?.map((part) => String(part.text || ''))
+                      .join('\n') || '',
+                  )
+                : ''
+            rawUpstreamPayload.systemInstruction = {
+              parts: [{ text: existingText ? `${jbPrompt}\n\n${existingText}` : jbPrompt }],
+            }
+          } else if (Array.isArray(rawUpstreamPayload.messages)) {
+            const msgs = rawUpstreamPayload.messages.map((m) => ({ ...(m as Record<string, unknown>) }))
+            const sysIdx = msgs.findIndex((m) => m.role === 'system')
+            if (sysIdx >= 0 && typeof msgs[sysIdx].content === 'string') {
+              msgs[sysIdx].content = `${jbPrompt}\n\n${msgs[sysIdx].content}`
+            } else {
+              msgs.unshift({ role: 'system', content: jbPrompt })
+            }
+            rawUpstreamPayload.messages = msgs
+          }
+          if (jbResolved?.preset?.geminiSafety && nativeLane === 'gemini') {
+            rawUpstreamPayload.safetySettings = [
+              'HARM_CATEGORY_HARASSMENT',
+              'HARM_CATEGORY_HATE_SPEECH',
+              'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+              'HARM_CATEGORY_DANGEROUS_CONTENT',
+              'HARM_CATEGORY_CIVIC_INTEGRITY',
+            ].map((category) => ({ category, threshold: 'BLOCK_NONE' }))
+          }
+          verifyHeaders['X-Jailbreak-Preset'] = String(
+            jbResolved?.preset?.name || jbResolved?.preset?.id || 'applied',
+          )
+        } else if (jbReason === 'not-marked') {
+          verifyHeaders['X-Jailbreak'] = 'not-marked'
+        }
+      }
+
       let payloadForUpstream: Record<string, unknown> = rawUpstreamPayload
       if (translateToOpenAI) payloadForUpstream = anthropicToOpenAIRequest(rawUpstreamPayload)
       else if (translateToAnthropic) payloadForUpstream = openAIToAnthropicRequest(rawUpstreamPayload)
@@ -7792,6 +7924,75 @@ Bun.serve({
         }
         return json({ ok: true, id })
       }
+    }
+    if (pathname === '/api/jailbreak/allowed-models') {
+      const all = getAllSettings()
+      if (method === 'GET') {
+        return json({
+          models: Array.isArray(all.jailbreakAllowedModels) ? all.jailbreakAllowedModels : [],
+        })
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBody(req)
+        const models = Array.isArray(body.models)
+          ? Array.from(
+              new Set(
+                body.models
+                  .map((value: unknown) => String(value || '').trim())
+                  .filter(Boolean),
+              ),
+            )
+          : []
+        db.prepare(
+          'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        ).run('jailbreakAllowedModels', JSON.stringify(models))
+        return json({ success: true, models })
+      }
+    }
+    if (pathname === '/api/jailbreak/markable-models' && method === 'GET') {
+      const [nodes, customModels, curationModels, jailbreakModels] = await Promise.all([
+        ensureSeeded('provider-nodes'),
+        ensureSeeded('custom-models'),
+        ensureSeeded('curation-models'),
+        ensureSeeded('jailbreak-models'),
+      ])
+      const entries = new Map<string, { id: string; provider: string; source: string }>()
+      const add = (id: unknown, provider: unknown, source: string): void => {
+        const value = String(id || '').trim()
+        if (!value) return
+        const dedupe = value.toLowerCase()
+        if (entries.has(dedupe)) return
+        entries.set(dedupe, {
+          id: value,
+          provider: String(provider || 'direct').trim() || 'direct',
+          source,
+        })
+      }
+      for (const node of nodes) {
+        const provider = String(node.prefix || node.id || node.name || '').trim()
+        const ids = Array.isArray(node.modelIds) ? node.modelIds : []
+        for (const modelId of ids) {
+          add(provider ? `${provider}/${modelId}` : modelId, provider || node.id, 'provider')
+        }
+      }
+      for (const model of customModels) {
+        const provider = String(model.providerAlias || model.providerId || model.provider || '').trim()
+        const id = String(model.id || model.modelId || model.name || '').trim()
+        add(provider ? `${provider}/${id}` : id, provider, 'custom')
+      }
+      for (const model of curationModels) {
+        const provider = String(model.providerId || '').trim()
+        const original = String(model.originalModelId || '').trim()
+        const alias = String(model.customAlias || '').trim()
+        add(provider && original ? `${provider}/${original}` : original, provider, 'curation')
+        if (alias && alias !== original) add(alias, provider, 'curation')
+      }
+      for (const model of jailbreakModels) {
+        add(model.id || model.modelId, model.provider || 'direct', 'catalog')
+      }
+      return json({
+        models: Array.from(entries.values()).sort((a, b) => a.id.localeCompare(b.id)),
+      })
     }
     if (pathname === '/api/jailbreak/excludes') {
       const all = getAllSettings()
