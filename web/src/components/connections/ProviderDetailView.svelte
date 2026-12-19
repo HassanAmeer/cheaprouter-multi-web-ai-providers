@@ -1,97 +1,37 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import {
-    api,
-    normalizeLastError,
-    type ConnectionUsageResponse,
-    type CreateConnectionPayload,
-    type FreebuffSessionStatusResponse,
-    type ProviderConnection,
-    type ProviderNode,
-    type ModelCaps,
-    type ProxyPool,
-    type Settings
-  } from '../../api/client'
+  import { api, normalizeLastError, type ConnectionUsageResponse, type CreateConnectionPayload, type FreebuffSessionStatusResponse, type ProviderConnection, type ProviderNode, type ModelCaps, type ProxyPool, type Settings } from '../../api/client'
   import { PROVIDER_CATALOG, PROVIDER_CATALOG_MAP, type ProviderCatalogItem } from '../../lib/providers'
   import { LOCAL_ORIGIN } from '../../lib/localOrigin'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import ClaudeCacheTtl from '../quota/ClaudeCacheTtl.svelte'
-  import {
-    clearCallback,
-    CODEX_REDIRECT_URI,
-    clearPending,
-    dashboardCallbackURL,
-    loadPendings,
-    matchPending,
-    OAUTH_CALLBACK_KEY,
-    OAUTH_CHANNEL,
-    readCallback,
-    savePending,
-    oauthLoopbackCallbackURL,
-    writeCallback,
-  } from '../../lib/oauth-handoff'
+  import { clearCallback, CODEX_REDIRECT_URI, clearPending, dashboardCallbackURL, loadPendings, matchPending, OAUTH_CALLBACK_KEY, OAUTH_CHANNEL, readCallback, savePending, oauthLoopbackCallbackURL, writeCallback } from '../../lib/oauth-handoff'
   import { getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from '../../lib/models'
   import { getWebsiteScope } from '../../lib/websiteScope.svelte'
   import { copyToClipboard } from '../../lib/clipboard'
   import { inferModelKind, customModelKeyFor } from '../../lib/modelKindInference'
   import { getDefaultTestButtonMessage } from '../../lib/testMessage'
-  import {
-    importCustomModelsBestEffort,
-    notifyCustomModelsChanged,
-    type CustomModelImportOutcome,
-    type CustomModelWrite,
-  } from '../../lib/customModels'
+  import { importCustomModelsBestEffort, notifyCustomModelsChanged, type CustomModelImportOutcome, type CustomModelWrite } from '../../lib/customModels'
   import { emailPrivacy, formatEmailLabel } from '../../lib/privacy'
   import { loadDeprecations, refreshDeprecations, subscribeDeprecations, deprecationFor } from '../../lib/modelDeprecations.svelte'
   import DeprecatedBadge from '../../lib/ui/DeprecatedBadge.svelte'
   import Menu from '../../lib/ui/Menu.svelte'
   import MenuItem from '../../lib/ui/MenuItem.svelte'
-  import {
-    buildAvailableModels,
-    fetchProviderModelsData,
-    fetchSuggestedModels,
-    getIconPath,
-    isChatModel,
-    isConnectionError,
-    type CustomModelData,
-    type ModelItem,
-    type SuggestedModel
-  } from './types'
+  import { buildAvailableModels, fetchProviderModelsData, fetchSuggestedModels, isChatModel, isConnectionError, type CustomModelData, type ModelItem, type SuggestedModel } from './types'
   import { isBannedConnection, appealUrl } from '../../lib/ban'
   import { proxyBadgeInfo } from './proxyBadge'
-  import {
-    formatCheckAllSummary,
-    getBlockedModelIds,
-    parseModelTestVerdict,
-    type CheckAllSummary,
-    type ModelTestStatus,
-  } from './modelCheckAll'
-  import {
-    applyModelListFilter,
-    EMPTY_MODEL_LIST_FILTER,
-    selectedVisibleIds,
-    selectionState,
-    toggleSelectAll as toggleSelectAllModels,
-    type ModelListFilter,
-    type ModelRowView,
-  } from './modelListFilter'
+  import { formatCheckAllSummary, getBlockedModelIds, parseModelTestVerdict, type CheckAllSummary, type ModelTestStatus } from './modelCheckAll'
+  import { applyModelListFilter, EMPTY_MODEL_LIST_FILTER, selectedVisibleIds, selectionState, toggleSelectAll as toggleSelectAllModels, type ModelListFilter, type ModelRowView } from './modelListFilter'
   import ModelSearchBar from './ModelSearchBar.svelte'
   import ModelFilterChips from './ModelFilterChips.svelte'
   import ModelBatchBar from './ModelBatchBar.svelte'
-  import {
-    badgeFor,
-    canProbeRow,
-    probeOutcomeFrom,
-    probeOutcomeFromError,
-    testingStatus,
-    type ProbeStatus
-  } from './connectionProbe'
+  import { badgeFor, canProbeRow, probeOutcomeFrom, probeOutcomeFromError, testingStatus, type ProbeStatus } from './connectionProbe'
   import EditConnectionModal, { type ConnectionUpdate } from './EditConnectionModal.svelte'
   import AddConnectionModal from './AddConnectionModal.svelte'
   import AddCustomModelModal from './AddCustomModelModal.svelte'
   import { nodeLimitsDraftOf, nodeLimitsSummary, nodeLimitsUsageSummary } from '../../lib/node-limits'
   import Badge from '../../lib/ui/Badge.svelte'
-  import Toggle from '../../lib/ui/Toggle.svelte'
+
   import { PauseCircle } from 'lucide-svelte'
   import ProviderHeaderOverridesModal from './ProviderHeaderOverridesModal.svelte'
   import FreePiConnectModal from './FreePiConnectModal.svelte'
@@ -187,7 +127,6 @@
   let isProviderAllDisabled = $derived(
     providerConnections.length > 0 && providerConnections.every((c) => c.isActive === 0)
   )
-  let isProviderActive = $derived(providerConnections.some((c) => c.isActive === 1))
 
   // Connection tab partition: every connection appears in exactly one tab.
   let connTab = $state<'active' | 'error' | 'banned'>('active')
@@ -262,16 +201,6 @@
     window.open(url, '_blank', 'noopener,noreferrer')
   }
 
-  async function handleToggleProvider(targetActive: boolean) {
-    try {
-      await Promise.allSettled(
-        providerConnections.map((c) => api.updateConnection(c.id, { isActive: targetActive ? 1 : 0 }))
-      )
-      onRefresh()
-    } catch (err) {
-      alert(`Toggle provider failed: ${err instanceof Error ? err.message : String(err)}`)
-    }
-  }
   // Upstream parity: compatible-node detection drives the details card,
   // bottom Add button, models section, and edit-node modal.
   let isOpenAICompatibleNode = $derived(!!selectedNode && selectedNode.type === 'openai-compatible')
@@ -544,7 +473,6 @@
   // Compatible nodes (upstream CompatibleModelsSection): rows = custom models
   // + legacy aliases, both keyed by the node row id; display = node prefix.
   let modelAliases = $state<Record<string, string>>({})
-  let isImportingCompatibleModels = $state(false)
   let isImportingLiveCatalogModels = $state(false)
   let compatibleTesting = $state<Record<string, boolean>>({})
   let compatibleTestResults = $state<Record<string, ModelTestStatus>>({})
@@ -552,7 +480,6 @@
   let compatibleTestLatency = $state<Record<string, number>>({})
   let compatibleTestAllRunning = $state(false)
   let isRemovingCompatibleModels = $state(false)
-  let canImportCompatible = $derived(providerConnections.some((c) => c.isActive !== 0))
 
   // Settings & Strategies
   let settings = $state<Settings | null>(null)
@@ -849,7 +776,7 @@
     const q = proxyPoolSearch.trim().toLowerCase()
     if (!q) return proxyPools
     return proxyPools.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.proxyUrl.toLowerCase().includes(q)
+      (p) => p.name.toLowerCase().includes(q) || (p.proxyUrl || '').toLowerCase().includes(q)
     )
   })
 
@@ -913,7 +840,6 @@
     }
     return providerConnections.find((c) => c.isActive === 1) ?? providerConnections[0]
   })
-  let freebuffConnection = $derived(targetFreebuffConn)
   let freebuffSession = $state<FreebuffSessionStatusResponse | null>(null)
   let isLoadingSession = $state(false)
   let isAuthorizingFreebuff = $state(false)
@@ -921,7 +847,7 @@
   let currentFreebuffInit = $state<{
     fingerprintId: string
     fingerprintHash: string
-    expiresAt: number
+    expiresAt: string
     loginUrl: string
   } | null>(null)
 
@@ -1097,7 +1023,7 @@
       }
 
       // Extract Round Robin strategy
-      const strategy = settingsData?.providerStrategies?.[providerId]
+      const strategy = (settingsData as Settings | null)?.providerStrategies?.[providerId]
       isRoundRobin = strategy?.fallbackStrategy === 'round-robin'
       stickyLimit = String(strategy?.stickyRoundRobinLimit ?? 1)
 
@@ -2624,7 +2550,20 @@
 
   async function submitAddCustomModel(
     modelId: string,
-    caps?: Record<string, boolean>,
+    caps?: {
+      text?: boolean
+      code?: boolean
+      vision?: boolean
+      image?: boolean
+      audio?: boolean
+      video?: boolean
+      tts?: boolean
+      stt?: boolean
+      reasoning?: boolean
+      search?: boolean
+      embedding?: boolean
+      jailbreak?: boolean
+    },
     limits?: { contextWindow?: number; maxOutput?: number },
     modelName?: string,
     endpointPath?: string,
@@ -2782,10 +2721,7 @@
     nodeModelsError = ''
     nodeModelsStatus = ''
     try {
-      const effectiveApiKey =
-        selectedNode.apiKey ||
-        providerConnections.find((c) => c.isActive !== 0 && c.apiKey)?.apiKey ||
-        ''
+      const effectiveApiKey = selectedNode.apiKey || ''
       const res = await api.discoverProviderNodeModels({
         baseUrl: selectedNode.baseUrl || '',
         apiKey: effectiveApiKey,
@@ -2956,10 +2892,6 @@
 
 
   // Mirrors providers.IsFreeTierModel (internal/providers/registry_models.go).
-  function isFreeTierModelId(id: string): boolean {
-    return id.endsWith(':free') || id.endsWith('/free') || id.endsWith('-free')
-  }
-
   // The server names the occupant in the refusal body, so the summary can say
   // what has to be renamed instead of only that the id was skipped.
   function reportImportRefusals(outcome: CustomModelImportOutcome) {
@@ -2970,41 +2902,6 @@
         `${outcome.refused.length} ${noun} could not be registered:\n\n` +
         outcome.refused.map((r) => `${r.id} — ${r.reason}`).join('\n'),
     )
-  }
-
-  async function handleImportCompatibleModels(freeOnly = false) {
-    if (isImportingCompatibleModels) return
-    const active = providerConnections.find((c) => c.isActive !== 0)
-    if (!active) return
-    isImportingCompatibleModels = true
-    try {
-      const res = await api.getConnectionModels(active.id)
-      const models = res.models || []
-      if (models.length === 0) {
-        alert('No models returned from /models.')
-        return
-      }
-      const pending: CustomModelWrite[] = []
-      for (const m of models) {
-        const modelId = typeof m === 'string' ? m : (m.id || m.name || m.model || '')
-        if (!modelId || compatibleRows.some((r) => r.id === modelId)) continue
-        if (freeOnly && !isFreeTierModelId(modelId)) continue
-        pending.push({
-          id: modelId,
-          key: customModelKeyFor(storageAlias, modelId),
-          value: { id: modelId, providerAlias: storageAlias, type: inferModelKind(modelId) },
-        })
-      }
-      const outcome = await importCustomModelsBestEffort(pending, api.saveCustomModel)
-      await refreshCompatibleModels()
-      if (outcome.imported > 0) notifyCustomModelsChanged()
-      else if (outcome.refused.length === 0 && freeOnly) alert('No free models found in /models.')
-      reportImportRefusals(outcome)
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to import models')
-    } finally {
-      isImportingCompatibleModels = false
-    }
   }
 
   // Port of upstream ConnectionRow's secondaryDisplayName: the email when the
@@ -3254,20 +3151,6 @@
     } finally {
       if (pid === providerId) isCheckingAll = false
     }
-  }
-
-  async function handleCheckAllModels() {
-    if (isCheckingAll) return
-    // Reset previous verdicts so the run is not confused with stale ones.
-    // Only the full sweep clears them — a retry must keep the passed and
-    // failed verdicts it is not re-testing.
-    modelTestStatuses = {}
-    modelTestErrors = {}
-    checkAllSummary = null
-    // visibleModels, not allAvailableModels: the table below renders exactly
-    // this list, so probing a disabled model produced a verdict no row could
-    // show and spent an upstream request on a model the operator switched off.
-    await runModelSweep(visibleModels.map((m) => m.id))
   }
 
   // A blocked model was never asked anything, so re-testing only those is

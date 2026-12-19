@@ -1083,7 +1083,7 @@ export interface FreebuffSessionSwitchResponse {
 }
 
 export interface FreebuffSessionStatusResponse {
-  status: 'active' | 'none' | 'unauthorized' | 'banned' | 'country_blocked'
+  status: 'active' | 'none' | 'unauthorized' | 'banned' | 'country_blocked' | 'queued'
   /** Account this report describes — set so the UI can name it. */
   connectionId?: string
   connectionName?: string
@@ -1451,7 +1451,7 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   }
 }
 
-let unauthorizedTimer: number | null = null
+let unauthorizedTimer: ReturnType<typeof setTimeout> | null = null
 
 export function handleUnauthorized(path?: string) {
   // Do not redirect for public auth endpoints, for the storage stats probe, or

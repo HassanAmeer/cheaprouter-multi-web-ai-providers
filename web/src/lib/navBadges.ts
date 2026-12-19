@@ -54,29 +54,23 @@ function cap(value: number): string {
 export function navBadgeFor(id: string, input: NavBadgeInput): NavBadge | null {
   switch (id) {
     case 'connections': {
-      if (input.totalConnections === 0) return null
       if (input.failingConnections > 0) {
         return {
-          text: `${cap(input.activeConnections)}/${cap(input.totalConnections)}`,
+          text: cap(input.failingConnections),
           tone: 'warn',
-          title: `${input.failingConnections} connection${input.failingConnections === 1 ? '' : 's'} failing their last check (${input.activeConnections}/${input.totalConnections} active)`,
+          title: `${input.failingConnections} connection${input.failingConnections === 1 ? '' : 's'} failing their last check`,
         }
       }
-      if (input.activeConnections === input.totalConnections) {
-        return {
-          text: cap(input.totalConnections),
-          tone: 'muted',
-          title: `${input.totalConnections} connection${input.totalConnections === 1 ? '' : 's'} active`,
-        }
-      }
+      if (input.totalConnections === 0) return null
+      if (input.activeConnections === input.totalConnections) return null
       return {
-        text: `${cap(input.activeConnections)}/${cap(input.totalConnections)}`,
+        text: `${cap(input.activeConnections)} / ${cap(input.totalConnections)}`,
         tone: 'muted',
         title: `${input.activeConnections} of ${input.totalConnections} connections active`,
       }
     }
     case 'combos':
-      if (input.comboCount === 0) return null
+      if (input.comboCount === 0 || input.comboCount > 20) return null
       return {
         text: cap(input.comboCount),
         tone: 'muted',
@@ -84,7 +78,7 @@ export function navBadgeFor(id: string, input: NavBadgeInput): NavBadge | null {
       }
     case 'users':
     case 'api-keys':
-      if (input.apiKeyCount === 0) return null
+      if (input.apiKeyCount === 0 || input.apiKeyCount > 20) return null
       return {
         text: cap(input.apiKeyCount),
         tone: 'muted',

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   // The single Edit Connection modal, shared by the Providers tab and the
   // Quota Tracker (issue #158). Both used to keep their own copy of the same
   // nine `edit*` variables and the same markup, so any rule added here had to
@@ -77,16 +78,16 @@
   // field actually opened with — save compares against that rather than
   // re-deriving the mask from live store state, which would go stale the
   // moment masking is toggled elsewhere while this modal is open.
-  let originalName = $state(connection.name || '')
-  let seededName = $state(formatEmailLabel(connection.name || '', $emailPrivacy))
+  let originalName = $state(untrack(() => connection.name || ''))
+  let seededName = $state(untrack(() => formatEmailLabel(connection.name || '', $emailPrivacy)))
   let name = $state(seededName)
-  let priority = $state<number>(connection.priority ?? 1)
+  let priority = $state<number>(untrack(() => connection.priority ?? 1))
   // The value the priority field was seeded with. Saving sends priority only
   // when the field actually changed: a NULL-priority row has no number of its
   // own, so seeding the input with 1 and always sending it turned a plain
   // rename into an assignment of rank 1, colliding with whichever row already
   // held it.
-  let seededPriority = $state<number>(connection.priority ?? 1)
+  let seededPriority = $state<number>(untrack(() => connection.priority ?? 1))
   let testStatus = $state<TestStatus>(null)
   let testError = $state<string | null>(null)
   let isTesting = $state(false)

@@ -31,8 +31,9 @@ describe('encodeQR', () => {
   it('produces a square matrix for a short token', () => {
     const m = encodeQR('cheaprouter://abc')
     expect(m.length).toBe(m[0].length)
-    // Version 1 holds 16 bytes at level M; "cheaprouter://abc" is 13.
-    expect(m.length).toBe(21)
+    // "cheaprouter://abc" is 17 bytes; version 1-M holds only 14 in byte mode,
+    // so the encoder must pick version 2 (25 modules).
+    expect(m.length).toBe(25)
   })
 
   it('draws all three finder patterns', () => {

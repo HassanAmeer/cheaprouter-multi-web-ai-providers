@@ -85,10 +85,11 @@
 >
   <div class="space-y-4">
     <div>
-      <label class="block text-xs font-semibold font-mono text-zinc-400 mb-1">
+      <label for="website-title" class="block text-xs font-semibold font-mono text-zinc-400 mb-1">
         <span>Website Title</span>
       </label>
       <input
+        id="website-title"
         type="text"
         bind:value={websiteTitle}
         placeholder="My Brand Store"

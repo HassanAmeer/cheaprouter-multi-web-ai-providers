@@ -280,7 +280,7 @@ function normalizeLink(raw: Record<string, unknown>): ProviderShareLink {
     url: isHTTPURL(rawUrl) ? rawUrl : '',
     api,
     keys,
-    models: typeof raw.models === 'string' ? parseModels(raw.models) : ((raw.models as ModelSelection) ?? 'auto'),
+    models: typeof raw.models === 'string' ? parseModels(raw.models) : ((raw.models as ModelSelection) ?? 'none'),
     prefix,
     name,
     note: String(raw.note ?? '').slice(0, MAX_NOTE_CHARS),

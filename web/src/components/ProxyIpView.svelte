@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, type Connection, type ProxyPool } from '../api/client'
+  import { api, type ProviderConnection } from '../api/client'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import ProviderIcon from './connections/ProviderIcon.svelte'
   import { Check, Copy, Download, Globe, Loader2, Plus, RefreshCw, Save, Search, Shield, Terminal, Trash2, Wifi } from 'lucide-svelte'
 
   interface Props {
-    connections?: Connection[]
+    connections?: ProviderConnection[]
   }
 
   let { connections = [] }: Props = $props()
@@ -19,7 +19,6 @@
   let statusMsg = $state<{ kind: 'ok' | 'err'; text: string } | null>(null)
   let providerSearch = $state('')
 
-  let proxyPools = $state<ProxyPool[]>([])
   let proxyEnabled = $state(false)
   let proxyPoolId = $state('')
   let proxyUrl = $state('')
@@ -104,19 +103,19 @@
     for (const c of connections) {
       const id = String(c.provider || '').trim()
       if (!id) continue
-      const keyless = c.authType === 'none' || !c.apiKey
+      const keyless = c.authType === 'none' || !c.apiKeyMasked
       const existing = map.get(id)
       if (!existing) {
         map.set(id, {
           id,
           name: c.name && id.startsWith('openai-compatible-chat-') ? c.name.replace(/\s+Primary$/i, '') : id,
           totalConnections: 1,
-          activeConnections: c.isActive !== false ? 1 : 0,
+          activeConnections: c.isActive !== 0 ? 1 : 0,
           hasKeyless: keyless,
         })
       } else {
         existing.totalConnections += 1
-        if (c.isActive !== false) existing.activeConnections += 1
+        if (c.isActive !== 0) existing.activeConnections += 1
         if (keyless) existing.hasKeyless = true
       }
     }
@@ -145,12 +144,10 @@
     } catch {}
     loading = true
     try {
-      const [cfg, poolsRes, warpRes] = await Promise.all([
+      const [cfg, warpRes] = await Promise.all([
         api.getProxyIpConfig().catch(() => null),
-        api.getProxyPools().catch(() => ({ proxyPools: [] })),
         api.getWarpCliStatus(true).catch(() => null),
       ])
-      proxyPools = poolsRes?.proxyPools ?? []
       if (warpRes) {
         warpStatus = warpRes
         warpExitIp = warpRes.exitIp ?? null

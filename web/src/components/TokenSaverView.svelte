@@ -7,10 +7,6 @@
   import Skeleton from '../lib/ui/Skeleton.svelte'
   import { copyToClipboard } from '../lib/clipboard'
   import { api, type Settings } from '../api/client'
-  import { getWebsiteScope } from '../lib/websiteScope.svelte'
-
-  const scope = getWebsiteScope()
-
   interface Props {
     settings?: Settings
     onRefresh?: () => void

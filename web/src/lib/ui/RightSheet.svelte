@@ -45,7 +45,7 @@
       role="presentation"
     ></div>
 
-    <aside
+    <div
       class="absolute right-0 top-0 flex h-full w-[90vw] sm:w-full flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)] sheet-in {width}"
       role="dialog"
       aria-modal="true"
@@ -77,7 +77,7 @@
           {@render footer()}
         </div>
       {/if}
-    </aside>
+    </div>
   </div>
 {/if}
 

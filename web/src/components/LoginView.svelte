@@ -20,7 +20,6 @@
   // Whether "pppp" is the password the server will actually accept. Only true
   // when no password has been stored and INITIAL_PASSWORD is unset; the hint
   // below must not advertise a password the backend will reject.
-  let defaultPasswordActive = $state(false)
   let authMode = $state('password')
   let ssoType = $state('oidc')
   let oidcConfigured = $state(false)
@@ -85,7 +84,6 @@
           return
         }
         hasPassword = !!data.hasPassword
-        defaultPasswordActive = data.defaultPasswordActive === true
         authMode = data.authMode || 'password'
         ssoType = data.ssoType || 'oidc'
         oidcConfigured = data.oidcConfigured === true

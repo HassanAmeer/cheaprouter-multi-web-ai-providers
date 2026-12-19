@@ -1,42 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { currentOrigin } from '../lib/localOrigin'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
-  import {
-    Search,
-    Plus,
-    RotateCw,
-    AlertCircle,
-    Check,
-    ChevronDown,
-    Coins,
-    UserCheck,
-    UserX,
-    Key,
-    Trash2,
-    Eye,
-    EyeOff,
-    ChevronLeft,
-    ChevronRight,
-    ChevronsLeft,
-    ChevronsRight,
-    Zap,
-    Copy,
-    Users,
-    Server,
-    Play,
-    Pause,
-    X,
-  } from 'lucide-svelte'
-  import {
-    api,
-    type APIKey,
-    type Plan,
-    type ResellerUser,
-    type UsersSummaryStats,
-    type UserCustomProviderKey,
-    type ProviderNode,
-  } from '../api/client'
+  import { Search, Plus, RotateCw, AlertCircle, Check, ChevronDown, UserCheck, UserX, Key, Trash2, Eye, EyeOff, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Zap, Copy, Users, Server, Play, Pause, X } from 'lucide-svelte'
+  import { api, type APIKey, type Plan, type ResellerUser, type UsersSummaryStats, type UserCustomProviderKey, type ProviderNode } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import Modal from '../lib/ui/Modal.svelte'
@@ -84,7 +50,6 @@
   let showEditModal = $state(false)
   let editingUser = $state<ResellerUser | null>(null)
   let saving = $state(false)
-  let savedId = $state<string | null>(null)
 
   let formDraftId = $state('')
   let formName = $state('')
@@ -137,10 +102,10 @@
     try {
       const [keysRes, nodesRes] = await Promise.all([
         api.getUserCustomProviders(u.id),
-        api.getProviderNodes().catch(() => ({ nodes: [] as ProviderNode[] })),
+        api.getProviderNodes().catch(() => [] as ProviderNode[]),
       ])
       sheetKeys = keysRes.keys || []
-      providerNodes = nodesRes.nodes || []
+      providerNodes = nodesRes
       if (!attachProviderId && providerNodes.length > 0) {
         attachProviderId = providerNodes[0].id
       }
@@ -301,14 +266,6 @@
     if (p.includes('vip')) return 'text-pink-400'
     if (p.includes('pro')) return 'text-amber-400'
     return 'text-emerald-400'
-  }
-
-  function planBadgeClass(plan: string): string {
-    const p = (plan || '').toLowerCase()
-    if (p.includes('enterprise')) return 'border-purple-500/40 bg-purple-500/15 text-purple-300'
-    if (p.includes('vip')) return 'border-pink-500/40 bg-pink-500/15 text-pink-300'
-    if (p.includes('pro')) return 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-    return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
   }
 
   async function loadUsers() {
@@ -483,13 +440,6 @@
     currentPage = 1
   })
 
-  function toDateInput(iso?: string): string {
-    if (!iso) return ''
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return ''
-    return d.toISOString().slice(0, 10)
-  }
-
   function formatShortDate(iso?: string): string {
     if (!iso) return '—'
     const d = new Date(iso)
@@ -558,7 +508,6 @@
           allowedModels: formAllowedModels.trim(),
         }
         await api.updateResellerUser(payload)
-        savedId = editingUser.id
         notifications.success('User updated')
       } else {
         const chosenPlan =
@@ -600,7 +549,6 @@
         await api.createResellerUser(payload)
         notifications.success('User created')
       }
-      setTimeout(() => (savedId = null), 2000)
       closeEditModal()
       await loadUsers()
       await scope.loadWebsites()
@@ -622,22 +570,6 @@
       await scope.loadWebsites()
     } catch (err) {
       notifications.error(err instanceof Error ? err.message : 'Failed to update user')
-    }
-  }
-
-  async function saveInline(u: ResellerUser) {
-    saving = true
-    savedId = u.id
-    try {
-      await api.updateResellerUser({ id: u.id, rpmLimit: u.rpmLimit })
-      notifications.success('Quota saved')
-      await loadUsers()
-      await scope.loadWebsites()
-    } catch (err) {
-      notifications.error(err instanceof Error ? err.message : 'Failed to save quota')
-    } finally {
-      saving = false
-      setTimeout(() => (savedId = null), 2000)
     }
   }
 
@@ -809,15 +741,6 @@
     } catch {
       notifications.error('Could not copy to clipboard')
     }
-  }
-
-  function envSnippet(u: ResellerUser, keyVal?: string): string {
-    const resolvedKey = keyVal || u.apiKey || '<no-key-issued>'
-    return [
-      `OPENAI_BASE_URL=${currentOrigin()}/v1`,
-      `OPENAI_API_KEY=${resolvedKey}`,
-      `OPENAI_MODEL=${u.allowedModels || '*'}`,
-    ].join('\n')
   }
 
 </script>
@@ -1339,7 +1262,7 @@
       aria-label="Close API keys sheet"
       onclick={closeKeySheet}
     ></button>
-    <aside
+    <div
       class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
       role="dialog"
       aria-modal="true"
@@ -1543,7 +1466,7 @@
           </button>
         </div>
       </form>
-    </aside>
+    </div>
   </div>
 {/if}
 
@@ -1555,7 +1478,7 @@
       aria-label="Close custom provider sheet"
       onclick={closeCustomProviderSheet}
     ></button>
-    <aside
+    <div
       class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
       role="dialog"
       aria-modal="true"
@@ -1791,6 +1714,6 @@
           {/if}
         </div>
       </div>
-    </aside>
+    </div>
   </div>
 {/if}

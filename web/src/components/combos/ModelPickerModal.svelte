@@ -1,6 +1,6 @@
 <script module lang="ts">
-  import type { ResolvedPickerExtras } from './pickerExtras'
-  let cachedPickerExtras: ResolvedPickerExtras | null = null
+  import type { ResolvedPickerExtras as PickerExtrasShape } from './pickerExtras'
+  let cachedPickerExtras: PickerExtrasShape | null = null
 </script>
 
 <script lang="ts">

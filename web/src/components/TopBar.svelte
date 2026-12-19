@@ -338,6 +338,9 @@
     <div
       class="absolute inset-0 bg-black/55 backdrop-blur-sm"
       onclick={() => (isLogoutNoticeOpen = false)}
+      onkeydown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') isLogoutNoticeOpen = false
+      }}
       role="button"
       tabindex="-1"
       aria-label="Close background"

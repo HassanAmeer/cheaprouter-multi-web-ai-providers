@@ -1,18 +1,5 @@
 <script lang="ts">
-  import {
-    Check,
-    Copy,
-    Database,
-    Download,
-    Key,
-    Loader2,
-    Lock,
-    RefreshCw,
-    Save,
-    Shield,
-    Upload,
-    Zap
-  } from 'lucide-svelte'
+  import { Check, Database, Download, Loader2, RefreshCw, Save, Shield, Upload, Zap } from 'lucide-svelte'
   import { api, type Settings } from '../api/client'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import ModelHealthPanel from './settings/ModelHealthPanel.svelte'

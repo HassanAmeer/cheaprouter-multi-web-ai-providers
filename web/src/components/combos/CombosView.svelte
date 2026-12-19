@@ -9,8 +9,6 @@
     INHERIT_STRATEGY,
     parseCapacityAdapterSettings,
     updateComboStrategy,
-    updateComboBudgetCalls,
-    updateComboBudgetWindow,
     updateFirstTokenGrace,
     updateFirstTokenTimeout,
     updateJudgeModel,
@@ -435,35 +433,6 @@
   }
   // The budget ceiling sits beside the strategy for the same reason the
   // stored-order flag does: it decides how long the combo keeps serving.
-  async function handleSetBudgetCalls(combo: Combo, budgetCalls: number) {
-    const previous = comboStrategies
-    const updated = updateComboBudgetCalls(comboStrategies, combo.name, budgetCalls)
-    if (updated === previous) return
-    comboStrategies = updated
-    try {
-      await api.patchSettings({ comboStrategies: updated })
-      refreshCombos()
-    } catch (e) {
-      if (comboStrategies === updated) comboStrategies = previous
-      console.error('Failed to update combo budget:', e)
-    }
-  }
-  // The window rides along with the ceiling: setting a ceiling without a
-  // window leaves the backend default, so the two are edited in one place.
-  async function handleSetBudgetWindow(combo: Combo, windowMs: number) {
-    const previous = comboStrategies
-    const updated = updateComboBudgetWindow(comboStrategies, combo.name, windowMs)
-    if (updated === previous) return
-    comboStrategies = updated
-    try {
-      await api.patchSettings({ comboStrategies: updated })
-      refreshCombos()
-    } catch (e) {
-      if (comboStrategies === updated) comboStrategies = previous
-      console.error('Failed to update combo budget window:', e)
-    }
-  }
-
   async function handleSetJudge(comboName: string, judgeModel: string) {
     const updated = updateJudgeModel(comboStrategies, comboName, judgeModel)
     comboStrategies = updated
@@ -961,8 +930,6 @@
             onSetStrategy={handleSetStrategy}
             onSetResponseTimeout={handleSetResponseTimeout}
             onToggleStoredOrder={handleToggleStoredOrder}
-            onSetBudgetCalls={handleSetBudgetCalls}
-            onSetBudgetWindow={handleSetBudgetWindow}
             onOpenJudgePicker={(c) => { editingCombo = c; openModelPicker('judge') }}
             onClearJudge={clearJudge}
             onOpenRouterPicker={(c) => { editingCombo = c; openModelPicker('router') }}
@@ -1001,9 +968,6 @@
     saveError={comboSaveError}
     responseTimeoutMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenTimeoutMs ?? 0 : 0}
     responseGraceMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenGraceMs : undefined}
-    contextWindow={editingCombo ? comboStrategies[editingCombo.name]?.contextWindow ?? 0 : 0}
-    maxInputTokens={editingCombo ? comboStrategies[editingCombo.name]?.maxInputTokens ?? 0 : 0}
-    maxOutputTokens={editingCombo ? comboStrategies[editingCombo.name]?.maxOutputTokens ?? 0 : 0}
     strategy={editingComboStrategy}
     onClose={closeModal}
     onSave={handleSaveCombo}

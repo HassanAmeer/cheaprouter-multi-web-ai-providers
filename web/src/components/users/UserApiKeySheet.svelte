@@ -194,7 +194,7 @@
       aria-label="Close API keys sheet"
       onclick={onClose}
     ></button>
-    <aside
+    <div
       class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
       role="dialog"
       aria-modal="true"
@@ -397,6 +397,6 @@
           </button>
         </div>
       </form>
-    </aside>
+    </div>
   </div>
 {/if}

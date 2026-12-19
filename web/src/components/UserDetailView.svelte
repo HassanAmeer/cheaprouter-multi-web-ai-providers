@@ -1,37 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
-  import {
-    ArrowLeft,
-    Save,
-    RotateCw,
-    AlertCircle,
-    Check,
-    Info,
-    Infinity as InfinityIcon,
-    ShieldAlert,
-    Key,
-    Server,
-    Search,
-    ChevronDown,
-    ChevronRight,
-  } from 'lucide-svelte'
-  import {
-    api,
-    type ResellerUser,
-    type ModelLimitPolicy,
-    type LimitsTargetOption,
-    type CurationModelItem,
-    type Combo,
-    type UserModelLimit,
-    type APIKey,
-    type Plan,
-    type UserCustomProviderKey,
-  } from '../api/client'
+  import { ArrowLeft, Save, RotateCw, AlertCircle, Check, Info, Infinity as InfinityIcon, ShieldAlert, Key, Server, Search, ChevronDown, ChevronRight } from 'lucide-svelte'
+  import { api, type ResellerUser, type ModelLimitPolicy, type LimitsTargetOption, type CurationModelItem, type Combo, type UserModelLimit, type APIKey, type Plan, type UserCustomProviderKey } from '../api/client'
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import { getModelsByProviderId } from '../lib/models'
-  import type { ActiveTab } from '../lib/router'
   import UserApiKeySheet from './users/UserApiKeySheet.svelte'
   import UserCustomProviderSheet from './users/UserCustomProviderSheet.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
@@ -39,10 +13,9 @@
   interface Props {
     userId: string
     onBack: () => void
-    onNavigate?: (tab: ActiveTab) => void
   }
 
-  let { userId, onBack, onNavigate }: Props = $props()
+  let { userId, onBack }: Props = $props()
 
   const scope = getWebsiteScope()
 
@@ -72,8 +45,6 @@
   let resettingLimit = $state(false)
   let userApiKeys = $state<APIKey[]>([])
   let userCustomProviders = $state<UserCustomProviderKey[]>([])
-  let togglingKeyId = $state<string | null>(null)
-  let togglingCustomProviderId = $state<string | null>(null)
   let bankSearch = $state('')
   let showBankTooltip = $state(false)
   let profileExpanded = $state(false)
@@ -87,9 +58,6 @@
   let formPlanExpiresAt = $state('')
   let formRpmLimit = $state('60')
   let formIsBanned = $state(false)
-
-  // Plan mode: 'unlimited' (default) vs 'limited'
-  let formPlanMode = $state<'unlimited' | 'limited'>('unlimited')
 
   // Selected models from Limited Bank keyed by targetId
   let selectedModelMap = $state<Record<string, UserModelLimit>>({})
@@ -127,14 +95,6 @@
     selectedPlanId = matchedPlan ? matchedPlan.id : ''
 
     const hasModelLimits = Array.isArray(u.modelLimits) && u.modelLimits.length > 0
-    const inferredMode: 'unlimited' | 'limited' =
-      u.planMode === 'limited' || u.planMode === 'unlimited'
-        ? u.planMode
-        : (u.tokenBudget > 0 || hasModelLimits)
-          ? 'limited'
-          : 'unlimited'
-    formPlanMode = inferredMode
-
     const nextMap: Record<string, UserModelLimit> = {}
     if (hasModelLimits) {
       for (const ml of u.modelLimits!) {
@@ -313,10 +273,12 @@
             if (seenKeys.has(k)) continue
             seenKeys.add(k)
             activePipeModels.push({
-              id: `${canonicalP}:${cm.id}`,
               providerId: canonicalP,
+              providerName: canonicalP,
               originalModelId: cm.id,
+              displayName: cm.name || cm.id,
               customName: cm.name || cm.id,
+              customAlias: cm.id,
               isActive: true,
               isFree: true,
               contextWindow: 0,
@@ -343,10 +305,12 @@
               if (seenKeys.has(k)) continue
               seenKeys.add(k)
               activePipeModels.push({
-                id: `${canonicalP}:${mIdStr}`,
                 providerId: canonicalP,
+                providerName: canonicalP,
                 originalModelId: mIdStr,
+                displayName: mIdStr,
                 customName: mIdStr,
+                customAlias: mIdStr,
                 isActive: true,
                 isFree: true,
                 contextWindow: 0,
@@ -406,7 +370,7 @@
             id: `target-${t.type}-${t.id}`,
             targetType: t.type,
             targetId: t.id,
-            targetName: t.label || t.name || t.id,
+            targetName: t.name || t.id,
             providerId: t.providerId || (t.id.includes('/') ? t.id.split('/')[0] : undefined),
           })
         }
@@ -564,8 +528,6 @@
     )
   })
 
-  let selectedModelsList = $derived(Object.values(selectedModelMap))
-
   let limitedModelsCount = $derived(
     planScopedBankLimits.filter((p) => {
       const m = selectedModelMap[p.targetId]
@@ -635,9 +597,6 @@
       }
     }
     selectedModelMap = nextMap
-    formPlanMode = Object.values(nextMap).some((m) => m.limitMode === 'limited' && m.tokenLimit > 0)
-      ? 'limited'
-      : 'unlimited'
   }
 
   async function resetUserLimits() {
@@ -688,7 +647,6 @@
         notifications.success(`Usage & limits reset to ${targetPlan.name} plan defaults`)
       } else {
         selectedModelMap = {}
-        formPlanMode = 'unlimited'
         await api.updateResellerUser({
           id: user.id,
           planMode: 'unlimited',
@@ -758,44 +716,6 @@
   function getModelMillions(item?: UserModelLimit): number {
     if (!item || item.limitMode !== 'limited' || !item.tokenLimit) return 0
     return Math.round(item.tokenLimit / 1_000_000)
-  }
-
-  async function toggleUserApiKey(k: APIKey) {
-    if (togglingKeyId) return
-    const prevActive = k.isActive
-    const nextActive = prevActive ? 0 : 1
-    togglingKeyId = k.id
-    userApiKeys = userApiKeys.map((item) => (item.id === k.id ? { ...item, isActive: nextActive } : item))
-    try {
-      await api.setApiKeyActive(k.id, nextActive === 1)
-      notifications.success(nextActive === 1 ? 'API key enabled' : 'API key disabled')
-    } catch (err) {
-      userApiKeys = userApiKeys.map((item) => (item.id === k.id ? { ...item, isActive: prevActive } : item))
-      notifications.error(err instanceof Error ? err.message : 'Failed to update API key')
-    } finally {
-      togglingKeyId = null
-    }
-  }
-
-  async function toggleCustomProvider(cp: UserCustomProviderKey) {
-    if (togglingCustomProviderId) return
-    const prevActive = cp.isActive
-    const nextActive = prevActive === 0 ? 1 : 0
-    togglingCustomProviderId = cp.id
-    userCustomProviders = userCustomProviders.map((item) =>
-      item.id === cp.id ? { ...item, isActive: nextActive } : item,
-    )
-    try {
-      await api.updateConnection(cp.id, { isActive: nextActive })
-      notifications.success(nextActive === 1 ? 'Custom provider enabled' : 'Custom provider disabled')
-    } catch (err) {
-      userCustomProviders = userCustomProviders.map((item) =>
-        item.id === cp.id ? { ...item, isActive: prevActive } : item,
-      )
-      notifications.error(err instanceof Error ? err.message : 'Failed to update custom provider')
-    } finally {
-      togglingCustomProviderId = null
-    }
   }
 
   async function saveChanges() {
@@ -1189,7 +1109,7 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-[11px] border border-border bg-surface-2/40 p-3.5">
         <div class="space-y-1">
           <div class="flex items-center justify-between gap-2">
-            <label class="text-[11px] font-medium text-text-muted">Assign Plan</label>
+            <span class="text-[11px] font-medium text-text-muted">Assign Plan</span>
             {#if user?.planTier}
               <span class="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                 Purchased: {user.planTier}

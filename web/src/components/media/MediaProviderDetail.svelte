@@ -197,9 +197,8 @@
       await api.createConnection({
         provider: provider.id,
         authType: 'apikey',
-        key: newConnKey.trim(),
-        name: newConnName.trim() || undefined,
-        isActive: 1
+        apiKey: newConnKey.trim(),
+        name: newConnName.trim() || undefined
       })
       showAddConnModal = false
       newConnKey = ''
@@ -400,8 +399,6 @@
   let exampleResponse = $state<string | null>(null)
   let exampleLatency = $state<number | null>(null)
 
-  const ttsVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer']
-
   $effect(() => {
     if (kind === 'video') {
       exampleInput = 'A serene lake at sunset'
@@ -528,7 +525,7 @@
         headers['x-provider-connection-id'] = selectedConnId
       }
 
-      let res: Response
+      let res: Response | undefined
       if (kind === 'video') {
         headers['Content-Type'] = 'application/json'
         res = await fetch('/v1/videos/generations', {
@@ -613,16 +610,20 @@
       }
 
       exampleLatency = Math.round(performance.now() - start)
-      const cType = res.headers.get('content-type') || ''
-      if (cType.includes('application/json')) {
-        const json = await res.json()
-        exampleResponse = JSON.stringify(json, null, 2)
-      } else if (cType.includes('audio/') || cType.includes('octet-stream')) {
-        const blob = await res.blob()
-        exampleResponse = `// Received audio binary: ${blob.type || 'audio/mp3'} (${blob.size} bytes)`
+      if (res) {
+        const cType = res.headers.get('content-type') || ''
+        if (cType.includes('application/json')) {
+          const json = await res.json()
+          exampleResponse = JSON.stringify(json, null, 2)
+        } else if (cType.includes('audio/') || cType.includes('octet-stream')) {
+          const blob = await res.blob()
+          exampleResponse = `// Received audio binary: ${blob.type || 'audio/mp3'} (${blob.size} bytes)`
+        } else {
+          const txt = await res.text()
+          exampleResponse = txt || `Status: ${res.status} ${res.statusText}`
+        }
       } else {
-        const txt = await res.text()
-        exampleResponse = txt || `Status: ${res.status} ${res.statusText}`
+        exampleResponse = 'No request was sent for this provider type.'
       }
     } catch (err) {
       exampleResponse = `Error: ${err instanceof Error ? err.message : String(err)}`
@@ -728,6 +729,7 @@
             <button
               type="button"
               role="switch"
+              aria-label="Toggle round robin"
               aria-checked={isRoundRobin}
               onclick={toggleRoundRobin}
               class="relative inline-flex shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-brand-500/30 {isRoundRobin ? 'bg-brand-500' : 'bg-surface-3'} w-11 h-6"
@@ -1031,53 +1033,6 @@
             {/if}
           </div>
         </div>
-      {:else if kind === 'tts'}
-        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Voice</span>
-          <div class="w-full min-w-0 flex-1">
-            <CustomSelect
-              bind:value={selectedVoice}
-              ariaLabel="Voice"
-              options={ttsVoices.map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) }))}
-            />
-          </div>
-        </div>
-        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Input</span>
-          <div class="w-full min-w-0 flex-1 relative">
-            <input
-              bind:value={exampleInput}
-              class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
-            />
-            {#if exampleInput}
-              <button
-                type="button"
-                onclick={() => (exampleInput = '')}
-                class="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-primary transition-colors cursor-pointer"
-              >
-                <span class="material-symbols-outlined text-[14px]">close</span>
-              </button>
-            {/if}
-          </div>
-        </div>
-        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Format</span>
-          <div class="w-full min-w-0 flex-1">
-            <CustomSelect
-              bind:value={ttsResponseFormat}
-              ariaLabel="Format"
-              options={[
-                { value: 'json', label: 'json (base64 preview)' },
-                { value: 'mp3', label: 'mp3 (direct audio)' },
-                { value: 'opus', label: 'opus' },
-                { value: 'aac', label: 'aac' },
-                { value: 'flac', label: 'flac' },
-                { value: 'wav', label: 'wav' },
-                { value: 'pcm', label: 'pcm' },
-              ]}
-            />
-          </div>
-        </div>
       {:else if kind === 'embedding'}
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Input</span>
@@ -1095,27 +1050,6 @@
                 <span class="material-symbols-outlined text-[14px]">close</span>
               </button>
             {/if}
-          </div>
-        </div>
-      {:else if kind === 'stt'}
-        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Audio File</span>
-          <div class="w-full min-w-0 flex-1">
-            <input
-              type="text"
-              bind:value={exampleInput}
-              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary/40 text-text-main font-mono"
-            />
-          </div>
-        </div>
-        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Response Format</span>
-          <div class="w-full min-w-0 flex-1">
-            <CustomSelect
-              bind:value={sttResponseFormat}
-              ariaLabel="Response Format"
-              options={['json', 'text', 'srt', 'verbose_json', 'vtt'].map((v) => ({ value: v, label: v }))}
-            />
           </div>
         </div>
       {:else if kind === 'systemone'}
@@ -1297,8 +1231,9 @@
         </div>
       {/if}
       <div class="flex flex-col gap-1.5">
-        <label class="text-xs font-medium text-text-muted">API Key / Token</label>
+        <label for="new-conn-key" class="text-xs font-medium text-text-muted">API Key / Token</label>
         <input
+          id="new-conn-key"
           type="password"
           bind:value={newConnKey}
           placeholder="Enter API key"
@@ -1306,8 +1241,9 @@
         />
       </div>
       <div class="flex flex-col gap-1.5">
-        <label class="text-xs font-medium text-text-muted">Display Name (optional)</label>
+        <label for="new-conn-name" class="text-xs font-medium text-text-muted">Display Name (optional)</label>
         <input
+          id="new-conn-name"
           type="text"
           bind:value={newConnName}
           placeholder="e.g. Primary Account"
@@ -1355,8 +1291,9 @@
         </button>
       </div>
       <div class="flex flex-col gap-1.5">
-        <label class="text-xs font-medium text-text-muted">Display Name</label>
+        <label for="edit-conn-name" class="text-xs font-medium text-text-muted">Display Name</label>
         <input
+          id="edit-conn-name"
           type="text"
           bind:value={editConnName}
           class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500/40"

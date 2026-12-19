@@ -15,6 +15,7 @@
     | 'openai-compatible'
     | 'anthropic-compatible'
     | 'google-gemini'
+    | 'custom-embedding'
 
   interface Props {
     isOpen: boolean
@@ -172,9 +173,7 @@
             details
               .filter((d) => (d.contextWindow || 0) > 0 || (d.maxOutput || 0) > 0 || (d.inputPrice || 0) > 0 || (d.outputPrice || 0) > 0)
               .map((d) =>
-                api.saveCustomModel({
-                  key: `${alias}:${d.id}`,
-                  value: {
+                api.saveCustomModel(`${alias}:${d.id}`, {
                     id: d.id,
                     providerAlias: alias,
                     ...(d.contextWindow && d.contextWindow > 0 ? { contextWindow: d.contextWindow } : {}),
@@ -182,7 +181,6 @@
                     ...(d.inputPrice && d.inputPrice > 0 ? { inputPrice: d.inputPrice } : {}),
                     ...(d.cachePrice && d.cachePrice > 0 ? { cachePrice: d.cachePrice } : {}),
                     ...(d.outputPrice && d.outputPrice > 0 ? { outputPrice: d.outputPrice } : {}),
-                  },
                 })
               )
           )

@@ -2,25 +2,8 @@
   import { onMount } from 'svelte'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import { currentOrigin } from '../lib/localOrigin'
-  import {
-    AlertCircle,
-    Check,
-    Code2,
-    Copy,
-    ExternalLink,
-    FolderKanban,
-    HelpCircle,
-    Key,
-    Layers,
-    RefreshCw,
-    Search,
-    Shield,
-    Terminal,
-    Wrench,
-    X,
-    Zap
-  } from 'lucide-svelte'
-  import Card from '../lib/ui/Card.svelte'
+  import { Check, Copy, ExternalLink, Key, RefreshCw, Search, Terminal, X } from 'lucide-svelte'
+
   import Skeleton from '../lib/ui/Skeleton.svelte'
   import { copyToClipboard } from '../lib/clipboard'
   import { api, type APIKey } from '../api/client'
@@ -29,13 +12,20 @@
 
   interface Props {
     apiKeys?: APIKey[]
-    onRefresh?: () => void
   }
 
-  let {
-    apiKeys = [],
-    onRefresh
-  }: Props = $props()
+  let { apiKeys = [] }: Props = $props()
+
+  function definedEnvVars(
+    env?: Record<string, string | undefined>
+  ): Record<string, string> | undefined {
+    if (!env) return undefined
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(env)) {
+      if (typeof value === 'string') out[key] = value
+    }
+    return out
+  }
 
   let statuses = $state<Record<string, { installed?: boolean; version?: string | null; hasCheapRouter?: boolean } | null>>({})
   let isLoading = $state(true)
@@ -53,7 +43,7 @@
   // Claude Code specific settings
   let autoCompactWindow = $state<'default' | '100k' | '150k' | '180k'>('default')
   let enable1mContext = $state(false)
-  // SSR fallback uses the Go default port 20130; live origin wins on mount.
+  // SSR fallback uses the local default; the live origin wins on mount.
   let localOrigin = $state(currentOrigin())
   const ADAPTER_SUPPORTED_TOOLS = new Set([
     'claude',
@@ -104,7 +94,7 @@
     image?: string
     icon?: string
     configType: 'env' | 'settings' | 'guide' | 'mitm'
-    envVars?: Record<string, string>
+    envVars?: Record<string, string | undefined>
     instructions?: string[]
     defaultKey?: string
   }
@@ -193,7 +183,7 @@
       configType: 'mitm',
       instructions: [
         'Antigravity MITM intercepts Google Cloud Code PA traffic transparently.',
-        `Point HTTP_PROXY or system proxy to cheaprouter-go on port 20130.`,
+        `Point HTTP_PROXY or system proxy to cheaprouter at ${localOrigin}.`,
         'All tools with _ide suffixes will be seamlessly uncloaked and routed to configured connections.',
       ],
     },
@@ -863,7 +853,7 @@
           {apiKeys}
           installed={!!statuses[selectedTool.id]?.installed}
           hasCheapRouter={!!statuses[selectedTool.id]?.hasCheapRouter}
-          envVars={selectedTool.envVars}
+          envVars={definedEnvVars(selectedTool.envVars)}
           instructions={selectedTool.instructions}
           onStatusChange={loadStatuses}
         />

@@ -23,7 +23,6 @@
   let attachProviderId = $state('')
   let attachProviderType = $state<'openai' | 'anthropic' | 'gemini'>('openai')
   let providerTypeMenuOpen = $state(false)
-  let providerTypeMenuEl = $state<HTMLDivElement | undefined>(undefined)
   let attachBaseUrl = $state('')
   let attachEndpointUrl = $state('/chat/completions')
   let attachKeyName = $state('')
@@ -99,11 +98,11 @@
     try {
       const [keysRes, nodesRes, settings] = await Promise.all([
         api.getUserCustomProviders(userId),
-        api.getProviderNodes().catch(() => ({ nodes: [] as ProviderNode[] })),
+        api.getProviderNodes().catch(() => [] as ProviderNode[]),
         api.getSettings().catch(() => null),
       ])
       sheetKeys = keysRes.keys || []
-      providerNodes = nodesRes.nodes || []
+      providerNodes = nodesRes
       if (!attachProviderId && providerNodes.length > 0) {
         attachProviderId = providerNodes[0].id
       }
@@ -250,7 +249,7 @@
       aria-label="Close custom provider sheet"
       onclick={onClose}
     ></button>
-    <aside
+    <div
       class="relative z-10 flex h-full w-[90vw] sm:w-full max-w-md flex-col border-l border-border-subtle bg-surface/85 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
       role="dialog"
       aria-modal="true"
@@ -300,7 +299,7 @@
               <div class="mt-3 space-y-3">
             <div>
               <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-provider-type">Provider Format Type *</label>
-              <div class="relative" bind:this={providerTypeMenuEl}>
+              <div class="relative">
                 <button
                   id="cp-provider-type"
                   type="button"
@@ -555,6 +554,6 @@
           {/if}
         </div>
       </div>
-    </aside>
+    </div>
   </div>
 {/if}

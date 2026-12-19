@@ -1,11 +1,20 @@
 import assert from 'node:assert'
 import { describe, it } from 'node:test'
+import { mock } from 'bun:test'
 import type { Combo, ProviderConnection, ProviderNode } from '../../api/client'
-import {
+import { __setProviderCatalogForTest } from '../../lib/providers'
+import { loadTestProviderCatalog } from '../../lib/providers.registry-test'
+// pickerData reads the app-wide website scope, which is a Svelte rune module
+// that only the Svelte compiler can evaluate. Stub it before importing.
+mock.module('../../lib/websiteScope.svelte', () => ({
+  getWebsiteScope: () => ({ selectedWebsiteId: 'all' }),
+}))
+__setProviderCatalogForTest(loadTestProviderCatalog().providers)
+const {
   resolveFilteredCombos,
   resolveFilteredGroups,
   resolveModelPickerGroups,
-} from './pickerData'
+} = await import('./pickerData')
 
 describe('pickerData', () => {
   it('includes connected providers and no-auth providers regardless of isActive', () => {

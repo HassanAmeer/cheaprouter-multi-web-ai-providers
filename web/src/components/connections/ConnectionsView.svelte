@@ -33,14 +33,6 @@
     showAddNodeModal = true
   }
 
-  async function handleToggleAll(providerId: string, newActive: boolean) {
-    const conns = connections.filter((c) => c.provider === providerId)
-    await Promise.allSettled(
-      conns.map((c) => api.updateConnection(c.id, { isActive: newActive ? 1 : 0 }))
-    )
-    onRefresh()
-  }
-
   async function handleCreateNode(data: {
     name: string
     prefix: string
@@ -98,7 +90,6 @@
       selectedProviderId = id
       onSelectProvider?.(id)
     }}
-    onToggleAll={handleToggleAll}
     onAddCustom={openAddNodeModal}
     onImport={onImport}
   />

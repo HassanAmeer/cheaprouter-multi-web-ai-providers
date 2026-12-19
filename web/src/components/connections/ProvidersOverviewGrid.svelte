@@ -12,7 +12,6 @@
     connections: ProviderConnection[]
     providerNodes: ProviderNode[]
     onSelectProvider: (id: string) => void
-    onToggleAll: (id: string, active: boolean) => void
     /** Opens the unified add-custom-provider dialog; the modal owns the type. */
     onAddCustom: () => void
     /** Opens the import surface. Optional so existing callers keep working. */
@@ -23,7 +22,6 @@
     connections = [],
     providerNodes = [],
     onSelectProvider,
-    onToggleAll,
     onAddCustom,
     onImport,
   }: Props = $props()
@@ -268,7 +266,6 @@
             isCustom={true}
             stats={node.stats}
             onClick={() => onSelectProvider(node.id)}
-            onToggleAll={(active) => onToggleAll(node.id, active)}
           />
         {/each}
       </div>
@@ -291,7 +288,6 @@
             name={p.name}
             stats={p.stats}
             onClick={() => onSelectProvider(p.id)}
-            onToggleAll={(active) => onToggleAll(p.id, active)}
           />
         {/each}
       </div>
@@ -315,7 +311,6 @@
             stats={p.stats}
             noAuth={p.noAuth}
             onClick={() => onSelectProvider(p.id)}
-            onToggleAll={(active) => onToggleAll(p.id, active)}
           />
         {/each}
       </div>
@@ -339,7 +334,6 @@
             stats={p.stats}
             noAuth={p.noAuth}
             onClick={() => onSelectProvider(p.id)}
-            onToggleAll={(active) => onToggleAll(p.id, active)}
           />
         {/each}
       </div>
@@ -362,7 +356,6 @@
             name={p.name}
             stats={p.stats}
             onClick={() => onSelectProvider(p.id)}
-            onToggleAll={(active) => onToggleAll(p.id, active)}
           />
         {/each}
       </div>

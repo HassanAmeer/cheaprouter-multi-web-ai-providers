@@ -26,7 +26,6 @@
   let config = $derived(TTS_PROVIDER_CONFIG[providerId] || TTS_PROVIDER_CONFIG['edge-tts'])
 
   let selectedVoice = $state('')
-  let selectedVoiceName = $state('')
   let voiceId = $state('')
   let countryVoices = $state<Array<{ id: string; name: string }>>([])
   let selectedLang = $state('')
@@ -130,7 +129,6 @@
     countryVoices = voices
     if (voices.length > 0) {
       selectedVoice = voices[0].id
-      selectedVoiceName = voices[0].name
       if (config.hasVoiceIdInput) voiceId = voices[0].id
     }
   }
@@ -333,7 +331,6 @@
               type="button"
               onclick={() => {
                 selectedVoice = v.id
-                selectedVoiceName = v.name
                 if (config.hasVoiceIdInput) voiceId = v.id
               }}
               class="text-xs px-2.5 py-1 rounded-lg border transition-colors cursor-pointer {activeVoiceId === v.id ? 'border-primary bg-primary/10 text-primary font-medium' : 'border-border text-text-muted hover:border-primary/40 hover:text-text-main'}"
@@ -469,17 +466,15 @@
   <div
     class="fixed inset-0 z-50 flex justify-end"
     style="background-color: rgba(0,0,0,0.55); backdrop-filter: blur(4px);"
-    onclick={() => (modalOpen = false)}
+    onclick={(e) => {
+      if (e.target === e.currentTarget) modalOpen = false
+    }}
     onkeydown={(e) => { if (e.key === 'Escape') modalOpen = false }}
     role="dialog"
     tabindex="-1"
   >
     <div
       class="border-l border-border-subtle shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)] w-[90vw] sm:w-full max-w-md flex flex-col h-full bg-surface/85 backdrop-blur-xl"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-      role="document"
-      tabindex="0"
     >
       <!-- Header -->
       <div class="flex items-center justify-between px-4 py-3 border-b border-border shrink-0 rounded-t-xl">

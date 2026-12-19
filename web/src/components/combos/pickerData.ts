@@ -34,6 +34,8 @@ export interface PickerGroup {
   id: string
   name: string
   color?: string
+  providerId?: string
+  providerLabel?: string
   models: PickerModel[]
 }
 

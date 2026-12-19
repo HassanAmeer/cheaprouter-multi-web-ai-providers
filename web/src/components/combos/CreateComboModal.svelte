@@ -1,14 +1,6 @@
 <script lang="ts">
-  import {
-    ArrowDown,
-    ArrowUp,
-    Brain,
-    Eye,
-    GripVertical,
-    Layers,
-    Plus,
-    X
-  } from 'lucide-svelte'
+  import { untrack } from 'svelte'
+  import { ArrowDown, ArrowUp, Brain, Eye, GripVertical, Layers, Plus, X } from 'lucide-svelte'
   import type { Combo, ComboRulesPreview, SmartRule } from '../../api/client'
   import { api } from '../../api/client'
   import { getModelCaps } from '../../lib/models'
@@ -18,23 +10,7 @@
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
-  import {
-    COMBO_SORT_OPTIONS,
-    COMBO_STRATEGIES,
-    comboStrategyShortLabel,
-    DEFAULT_SMART_RULE_MAX_MEMBERS,
-    DEFAULT_FIRST_TOKEN_GRACE_SECONDS,
-    graceMsToSeconds,
-    graceSecondsToMs,
-    MAX_FIRST_TOKEN_TIMEOUT_SECONDS,
-    RESPONSE_TIMEOUT_HELP,
-    secondsToTimeoutMs,
-    timeoutMsToSeconds,
-    parseSmartRules,
-    SMART_RULE_MODES,
-    smartRuleSummary,
-    sortComboMembers
-  } from './types'
+  import { COMBO_SORT_OPTIONS, COMBO_STRATEGIES, comboStrategyShortLabel, DEFAULT_SMART_RULE_MAX_MEMBERS, DEFAULT_FIRST_TOKEN_GRACE_SECONDS, graceMsToSeconds, graceSecondsToMs, MAX_FIRST_TOKEN_TIMEOUT_SECONDS, RESPONSE_TIMEOUT_HELP, secondsToTimeoutMs, timeoutMsToSeconds, parseSmartRules, SMART_RULE_MODES, smartRuleSummary, sortComboMembers } from './types'
   import type { ComboSortKey, ModelMetaMap } from './types'
 
   interface Props {
@@ -50,9 +26,6 @@
     responseTimeoutMs?: number
     /** Stored grace (ms) after a timeout; undefined = default. */
     responseGraceMs?: number
-    contextWindow?: number
-    maxInputTokens?: number
-    maxOutputTokens?: number
     /** `graceMs` undefined means "use the default" and clears the stored value. */
     onSave: (
       name: string,
@@ -79,9 +52,6 @@
     saveError = '',
     responseTimeoutMs = 0,
     responseGraceMs = undefined,
-    contextWindow = 0,
-    maxInputTokens = 0,
-    maxOutputTokens = 0,
     onClose,
     onSave,
     onOpenModelPicker,
@@ -90,11 +60,11 @@
   }: Props = $props()
 
   const scope = getWebsiteScope()
-  let modalName = $state(editingCombo?.name || '')
+  let modalName = $state(untrack(() => editingCombo?.name || ''))
   let modalNameError = $state('')
-  let isActive = $state(editingCombo ? editingCombo.isActive !== false : true)
+  let isActive = $state(untrack(() => (editingCombo ? editingCombo.isActive !== false : true)))
   // Seeded once per open: the modal is remounted by the {#key} in CombosView.
-  let comboStrategy = $state(strategy)
+  let comboStrategy = $state(untrack(() => strategy))
 
   // Cheaprouter-parity segmented strategy picker. Icons mirror the strategy
   // semantics; labels stay short and the full explanation lives in the hint
@@ -114,11 +84,13 @@
     COMBO_STRATEGIES.find((s) => s.value === comboStrategy)?.label ?? ''
   )
   // Seeded once per open: the modal is remounted by the {#key} in CombosView.
-  let timeoutInput = $state<string | number | null>(String(timeoutMsToSeconds(responseTimeoutMs) || ''))
+  let timeoutInput = $state<string | number | null>(
+    untrack(() => String(timeoutMsToSeconds(responseTimeoutMs) || ''))
+  )
   let timeoutMs = $derived(secondsToTimeoutMs(timeoutInput))
-  let graceInput = $state<string | number | null>(graceMsToSeconds(responseGraceMs))
+  let graceInput = $state<string | number | null>(untrack(() => graceMsToSeconds(responseGraceMs)))
   let graceMs = $derived(graceSecondsToMs(graceInput))
-  let customPrompt = $state(editingCombo?.customPrompt || '')
+  let customPrompt = $state(untrack(() => editingCombo?.customPrompt || ''))
   let graceError = $derived(
     graceMs === null
       ? `Enter 0–${MAX_FIRST_TOKEN_TIMEOUT_SECONDS} seconds, or leave empty for the default`
@@ -136,7 +108,7 @@
 
   // Smart rules. The modal is remounted per open (the {#key} block in
   // CombosView), so reading the stored list once here is the reset.
-  let rules = $state<SmartRule[]>(parseSmartRules(editingCombo?.matchRules))
+  let rules = $state<SmartRule[]>(untrack(() => parseSmartRules(editingCombo?.matchRules)))
   let rulePreview = $state<ComboRulesPreview | null>(null)
   let rulePreviewError = $state('')
   // Load matching models: the write half of the preview. The button only
@@ -476,7 +448,7 @@
 
     <!-- Routing strategy — cheaprouter-parity segmented control -->
     <div>
-      <label class="text-sm font-medium text-text-main">Routing strategy</label>
+      <span class="text-sm font-medium text-text-main">Routing strategy</span>
       <div
         class="mt-1.5 grid grid-cols-3 gap-1 rounded-lg bg-black/5 p-0.5 dark:bg-white/5 sm:grid-cols-5"
         role="radiogroup"
@@ -507,13 +479,14 @@
 
     <!-- Custom system prompt: optional per-combo override of the global system prompt. -->
     <div>
-      <label class="text-sm font-medium text-text-main">Custom System Prompt</label>
+      <label for="combo-custom-prompt" class="text-sm font-medium text-text-main">Custom System Prompt</label>
       <textarea
+        id="combo-custom-prompt"
         bind:value={customPrompt}
         placeholder="Leave empty to use the global system prompt"
         rows={3}
         class="w-full min-h-[80px] rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-text-main focus:outline-none focus:border-brand-500/40"
-      />
+      ></textarea>
       <p class="text-[10px] text-text-muted mt-0.5">
         Optional system prompt used only by this combo. When set, it replaces the
         global custom prompt prefix/suffix for requests routed through this combo.
@@ -577,7 +550,7 @@
          reach the mechanism that produced it. -->
     <div>
       <div class="flex items-center justify-between mb-1.5">
-        <label class="text-sm font-medium">Smart rules</label>
+        <span class="text-sm font-medium">Smart rules</span>
         <button
           type="button"
           onclick={addRule}
@@ -758,7 +731,7 @@
     <!-- Models -->
     <div>
       <div class="flex flex-wrap items-center justify-between gap-y-1.5 mb-1.5">
-        <label class="text-sm font-medium">Models</label>
+        <span class="text-sm font-medium">Models</span>
         <div class="flex flex-wrap items-center gap-1.5">
           <!-- Sort: a one-shot reorder of the stored list. The operator picks
                an option, the list is rewritten, and anything can be dragged
@@ -856,6 +829,7 @@
             {@const caps = getModelCaps(model)}
             <div
               class="group flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 transition-colors {draggedIdx === idx ? 'opacity-40 bg-brand-500/10' : dragOverIdx === idx ? 'border-2 border-brand-500 bg-brand-500/5' : 'bg-black/[0.02] hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04]'}"
+              role="listitem"
               draggable="true"
               ondragstart={(e) => handleDragStart(e, idx)}
               ondragover={(e) => handleDragOver(e, idx)}
@@ -866,6 +840,7 @@
               <GripVertical class="w-3.5 h-3.5 text-text-muted cursor-grab active:cursor-grabbing shrink-0" />
               <span class="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{idx + 1}</span>
               {#if editingIdx === idx}
+                <!-- svelte-ignore a11y_autofocus -->
                 <input
                   autofocus
                   bind:value={editDraft}
@@ -906,10 +881,14 @@
                 </div>
               {/if}
               {#if caps.vision}
-                <Eye class="w-3 h-3 text-blue-500 shrink-0" title="Vision — Supports image input" />
+                <span title="Vision — Supports image input">
+                  <Eye class="w-3 h-3 text-blue-500 shrink-0" />
+                </span>
               {/if}
               {#if caps.reasoning}
-                <Brain class="w-3 h-3 text-amber-500 shrink-0" title="Reasoning — Supports reasoning / thinking" />
+                <span title="Reasoning — Supports reasoning / thinking">
+                  <Brain class="w-3 h-3 text-amber-500 shrink-0" />
+                </span>
               {/if}
               <div class="flex shrink-0 items-center gap-0.5">
                 <button

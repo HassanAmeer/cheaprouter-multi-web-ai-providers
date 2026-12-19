@@ -1,18 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import {
-    api,
-    getStoredAPIKey,
-    onUnauthorized,
-    type APIKey,
-    type Combo,
-    type ProviderConnection,
-    type ProviderNode,
-    type Settings
-  } from './api/client'
+  import { api, onUnauthorized, type APIKey, type Combo, type ProviderConnection, type ProviderNode, type Settings } from './api/client'
   import AnalyticsView from './components/analytics/AnalyticsView.svelte'
   import CliToolsView from './components/CliToolsView.svelte'
-  import ManageModelsView from './components/ManageModelsView.svelte'
+
   import UsersView from './components/UsersView.svelte'
   import UserDetailView from './components/UserDetailView.svelte'
   import ProjectsView from './components/websites/ProjectsView.svelte'
@@ -33,7 +24,7 @@
   import ProfileSettingsView from './components/ProfileSettingsView.svelte'
   import GlobalSettingsView from './components/GlobalSettingsView.svelte'
   import MediaWebView from './components/media/MediaWebView.svelte'
-  import SettingsView from './components/SettingsView.svelte'
+
   import Sidebar from './components/Sidebar.svelte'
   import Toasts from './lib/ui/Toasts.svelte'
   import { notifications } from './lib/notifications'
@@ -198,7 +189,7 @@
         api.getProviderNodes().catch(() => []),
         api.getCombos().catch(() => []),
         api.getApiKeys().catch(() => []),
-        api.getSettings().catch(() => ({})),
+        api.getSettings().catch(() => ({} as Settings)),
       ])
       connections = connsRes
       providerNodes = nodesRes
@@ -506,10 +497,6 @@
     jailbreak: { title: 'Persona', description: 'Per-model system-prompt injection and Gemini safety bypass' },
   }
 
-  function handleOpenNewCombo() {
-    navigate('combos')
-    isCreateComboOpen = true
-  }
 </script>
 
 {#if isOAuthCallback}
@@ -686,11 +673,11 @@
             {:else if activeTab === 'combos'}
               <CombosView combos={scopedCombos} connections={scopedConnections} providerNodes={scopedProviderNodes} onRefresh={loadData} bind:isCreatingOpen={isCreateComboOpen} />
             {:else if activeTab === 'logs'}
-              <AnalyticsView connections={scopedConnections} providerNodes={scopedProviderNodes} combos={scopedCombos} apiKeys={scopedApiKeys} tab={'analytics'} initialSection={'details'} onNavigate={(next) => navigate(next)} />
+              <AnalyticsView connections={scopedConnections} providerNodes={scopedProviderNodes} combos={scopedCombos} tab={'analytics'} initialSection={'details'} onNavigate={(next) => navigate(next)} />
             {:else if activeTab === 'home' || activeTab === 'analytics' || activeTab === 'usage-cache' || activeTab === 'usage-compression'}
               <!-- Cache and Compression Analytics are Usage sections (#200);
                    AnalyticsView renders all four sections under one header. -->
-              <AnalyticsView connections={scopedConnections} providerNodes={scopedProviderNodes} combos={scopedCombos} apiKeys={scopedApiKeys} tab={activeTab === 'home' ? 'analytics' : activeTab} onNavigate={(next) => navigate(next)} />
+              <AnalyticsView connections={scopedConnections} providerNodes={scopedProviderNodes} combos={scopedCombos} tab={activeTab === 'home' ? 'analytics' : activeTab} onNavigate={(next) => navigate(next)} />
             {:else if activeTab === 'manage-models' || activeTab === 'pipe-models'}
               <PipeModelsView />
             {:else if activeTab === 'projects'}
@@ -700,7 +687,6 @@
                 <UserDetailView
                   userId={selectedUserId}
                   onBack={() => navigate('users')}
-                  onNavigate={(next) => navigate(next)}
                 />
               {:else}
                 <UsersView onSelectUser={(u) => navigate('users', false, u.id)} />
@@ -712,7 +698,7 @@
             {:else if activeTab === 'token-saver'}
               <TokenSaverView {settings} onRefresh={loadData} />
             {:else if activeTab === 'cli-tools'}
-              <CliToolsView apiKeys={scopedApiKeys} onRefresh={loadData} />
+              <CliToolsView apiKeys={scopedApiKeys} />
             {:else if activeTab === 'media-embedding'}
               {#if selectedMedia && selectedMediaCatalogItem}
                 <MediaProviderDetail

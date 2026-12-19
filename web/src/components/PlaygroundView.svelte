@@ -1,13 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
-  import {
-    api,
-    type APIKey,
-    type CurationModelItem,
-    type Plan,
-    type ResellerUser,
-  } from '../api/client'
+  import { api, type APIKey, type CurationModelItem, type Plan, type ResellerUser } from '../api/client'
   import { fmtTokens } from '../lib/compactNumber'
 
   type DebugPerspective = 'from_user' | 'to_upstream'
@@ -78,8 +72,8 @@
 
   interface ConnectionItem {
     provider?: string
-    isActive?: boolean
-    testStatus?: string
+    isActive?: boolean | number
+    testStatus?: string | null
   }
 
   interface Props {
@@ -532,7 +526,6 @@
   let sending = $state(false)
   let elapsedMs = $state(0)
   let lastLatencyMs = $state<number | null>(null)
-  let lastUsage = $state<{ prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null>(null)
 
   let sessionUsage = $derived.by(() => {
     let input = 0
@@ -705,8 +698,6 @@
     let rawResponseText = ''
     let responseHeadersObj: Record<string, string> = {}
     let responseStatusText = ''
-    let responseUrl = ''
-    let responseOk: boolean | null = null
     try {
       const res = await fetch('/v1/chat/completions', {
         method: 'POST',
@@ -720,8 +711,6 @@
       })
       lastStatus = res.status
       responseStatusText = res.statusText
-      responseUrl = res.url
-      responseOk = res.ok
       const hdrs: Array<{ name: string; value: string }> = []
       res.headers.forEach((value, name) => {
         hdrs.push({ name, value })
@@ -745,7 +734,6 @@
       if (!res.ok) throw new Error(errObj?.message || `HTTP ${res.status}`)
       const choices = body?.choices as Array<{ message?: { content?: string }; finish_reason?: string }> | undefined
       const reply: string = choices?.[0]?.message?.content ?? '(empty response)'
-      const finishReason = choices?.[0]?.finish_reason ?? null
       const u = (body?.usage || {}) as {
         prompt_tokens?: number
         completion_tokens?: number
@@ -760,7 +748,6 @@
       const outTok = Number(u.completion_tokens ?? u.output_tokens ?? 0)
       const cacheTok = Number(u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0)
       const totTok = Number(u.total_tokens ?? (inTok + outTok))
-      lastUsage = { prompt_tokens: inTok, completion_tokens: outTok, total_tokens: totTok }
       const publicResponseHeadersObj = Object.fromEntries(
         Object.entries(responseHeadersObj).filter(([k]) => {
           const low = k.toLowerCase()
@@ -963,7 +950,6 @@
     activeUserTabByIndex = {}
     activeUpstreamTabByIndex = {}
     activeResponseTabByIndex = {}
-    lastUsage = null
     lastLatencyMs = null
     lastStatus = null
     lastRequestDump = ''

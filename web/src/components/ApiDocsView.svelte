@@ -434,55 +434,6 @@
     },
   ])
 
-  // The reseller flow: an operator creates a "website" tenant on the Users
-  // page, gets a scoped sk-site key, and that website calls /v1/* with it.
-  // The gateway enforces allowed models, RPM and token budget per tenant.
-  const onboarding = [
-    {
-      step: '1',
-      title: 'Create the website (admin)',
-      text: 'In the dashboard open Users and add a website: email, name, plan, `allowedModels` (comma-separated), `rpmLimit` and `tokenBudget`. The gateway mints an `sk-site-...` key for it.',
-    },
-    {
-      step: '2',
-      title: 'Hand the key to the website',
-      text: 'Give the site its `sk-site-...` key. That site sends it as `Authorization: Bearer sk-site-...` on every `/v1/*` call — never the dashboard cookie.',
-    },
-    {
-      step: '3',
-      title: 'Call any /v1 endpoint',
-      text: 'The website uses the exact same endpoints documented above (chat, embeddings, images, audio, video…). Routing, provider fallback and combos are transparent.',
-    },
-    {
-      step: '4',
-      title: 'Scoping is enforced',
-      text: 'Requests for a model outside `allowedModels` are rejected with `permission_error`; RPM and token budget are enforced per site and usage is recorded against it.',
-    },
-  ]
-
-  const notes = [
-    {
-      icon: 'key',
-      title: 'Auth & API-Key Resolution',
-      text: 'Send `Authorization: Bearer <key>`. Project, plan, allowed models, RPM limits (`429 rate_limit_error`), and token budgets are resolved automatically from the API key—never pass `project` or `plan` maps in the payload.',
-    },
-    {
-      icon: 'route',
-      title: 'Pipe Models & Routing',
-      text: '`model` accepts any Pipe Model custom ID/alias (e.g. `deepseek-free`, `glm-flash`), `provider/model`, or a combo name (e.g. `smart-coding-combo`). Updates in Pipe Models sync automatically across Plans and Playground.',
-    },
-    {
-      icon: 'bolt',
-      title: 'Upstream Debug Headers',
-      text: 'Gateway responses include `X-Provider`, `X-Plan`, `X-Upstream-Url`, `X-Upstream-Model`, `X-Upstream-Headers`, `X-Upstream-Payload`, and `X-Upstream-Config`.',
-    },
-    {
-      icon: 'shield',
-      title: 'Status Codes & Branded Errors',
-      text: 'Plans & limits support custom error messages for `400`, `401`, `402`, `403`, `404`, `408`, `422`, `429`, `500`, `502`, `503`, and `504` using your project title as the brand. Leave a status message empty to pass through the original error.',
-    },
-  ]
-
   let activeTopTab = $state<'endpoints' | 'web'>('endpoints')
   let selectedCategory = $state<string>('')
 

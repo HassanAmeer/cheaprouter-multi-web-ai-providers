@@ -1,14 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { buildPaletteIndex, resetPaletteIndex, searchPalette } from './commandPalette'
 import { __setProviderCatalogForTest } from './providers'
-import { parseProviderRegistry } from './providers.registry-test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-// The provider rows come from the Go registry, so the index is built from that
-// file rather than a TypeScript copy.
-__setProviderCatalogForTest(
-  parseProviderRegistry(readFileSync(resolve(import.meta.dirname, '../../../internal/providers/provider_registry.go'), 'utf8')),
-)
+import { loadTestProviderCatalog } from './providers.registry-test'
+// The provider rows come from the served catalog, so the index is built from
+// that same data rather than a TypeScript copy.
+__setProviderCatalogForTest(loadTestProviderCatalog().providers)
 
 describe('command palette index', () => {
   it('indexes pages, settings, providers and models', () => {
@@ -65,9 +61,9 @@ describe('command palette index', () => {
   })
 
   it('finds a page by its label', () => {
-    const result = searchPalette({ text: 'quota tracker' })
+    const result = searchPalette({ text: 'pipe models' })
     expect(result.rows[0]?.group).toBe('nav')
-    expect(result.rows[0]?.label).toBe('Quota Tracker')
+    expect(result.rows[0]?.label).toBe('Pipe Models')
   })
 
   it('finds a settings section by its name', () => {

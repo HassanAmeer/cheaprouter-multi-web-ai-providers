@@ -1,36 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import { getModelsByProviderId } from '../lib/models'
   import { PROVIDER_CATALOG } from '../lib/providers'
-  import {
-    Search,
-    Check,
-    Copy,
-    Play,
-    Save,
-    RotateCw,
-    Sliders,
-    Layers,
-    GitFork,
-    Cpu,
-    ArrowDown,
-    ArrowUp,
-    ChevronDown,
-    ChevronLeft,
-    ChevronRight,
-    ChevronsLeft,
-    ChevronsRight,
-    ChevronsUpDown,
-    ChevronsDownUp,
-    X,
-    AlertCircle,
-    ShieldAlert,
-    Wallet,
-    Zap,
-    Clock,
-    TrendingUp,
-  } from 'lucide-svelte'
+  import { Search, Check, Play, Save, RotateCw, Layers, Cpu, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronsUpDown, ChevronsDownUp, X, AlertCircle } from 'lucide-svelte'
   import { api, type CurationModelItem, type ModelLimitPolicy } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import { getDefaultTestButtonMessage } from '../lib/testMessage'
@@ -58,7 +31,6 @@
   // Live test state per model key (`${providerId}::${originalModelId}`)
   let testingKey = $state<string | null>(null)
   let testResults = $state<Record<string, { ok: boolean; response?: string; latencyMs?: number; error?: string }>>({})
-  let copiedId = $state<string | null>(null)
   let savingKey = $state<string | null>(null)
   let saveSuccessKey = $state<string | null>(null)
   let origContextWindows = $state<Record<string, number>>({})
@@ -80,71 +52,6 @@
     toggleExpanded(key)
   }
   let offerMessages = $state<Record<string, string>>({})
-
-  // Limit Bank state merged into PipeModelsView
-  type ErrorStatusCode =
-    | '400'
-    | '401'
-    | '402'
-    | '403'
-    | '404'
-    | '408'
-    | '422'
-    | '429'
-    | '500'
-    | '502'
-    | '503'
-    | '504'
-  const ERROR_STATUS_DEFAULTS: Record<ErrorStatusCode, { label: string; message: string }> = {
-    '400': {
-      label: '400 Bad Request',
-      message: '400 Bad Request (CheapRouter): Invalid request payload or unsupported parameters. Please check your request format.',
-    },
-    '401': {
-      label: '401 Unauthorized',
-      message: '401 Unauthorized (CheapRouter): Missing or invalid CheapRouter API key. Please verify your credentials.',
-    },
-    '402': {
-      label: '402 Payment Required',
-      message: '402 Payment Required (CheapRouter): Insufficient CheapRouter token balance. Please refill your quota to continue.',
-    },
-    '403': {
-      label: '403 Forbidden',
-      message: '403 Forbidden (CheapRouter): Access denied by CheapRouter policy. This model or quota is restricted for your plan.',
-    },
-    '404': {
-      label: '404 Not Found',
-      message: '404 Not Found (CheapRouter): Requested model or endpoint was not found on CheapRouter.',
-    },
-    '408': {
-      label: '408 Request Timeout',
-      message: '408 Request Timeout (CheapRouter): Request timed out while waiting for CheapRouter upstream processing.',
-    },
-    '422': {
-      label: '422 Unprocessable Entity',
-      message: '422 Unprocessable Entity (CheapRouter): Request parameters could not be processed by the selected model.',
-    },
-    '429': {
-      label: '429 Too Many Requests',
-      message: '429 Too Many Requests (CheapRouter): Rate limit or token pool exhausted on CheapRouter. Please retry shortly or upgrade your plan.',
-    },
-    '500': {
-      label: '500 Internal Server Error',
-      message: '500 Internal Server Error (CheapRouter): An unexpected error occurred inside CheapRouter. Please try again.',
-    },
-    '502': {
-      label: '502 Bad Gateway',
-      message: '502 Bad Gateway (CheapRouter): CheapRouter received an invalid response from the upstream provider.',
-    },
-    '503': {
-      label: '503 Service Unavailable',
-      message: '503 Service Unavailable (CheapRouter): Upstream model capacity is temporarily unavailable on CheapRouter. Please retry soon.',
-    },
-    '504': {
-      label: '504 Gateway Timeout',
-      message: '504 Gateway Timeout (CheapRouter): Upstream provider did not respond in time via CheapRouter.',
-    },
-  }
 
   const RESET_LABELS: Record<'lifetime' | 'monthly' | 'weekly' | 'daily', string> = {
     lifetime: 'Lifetime',
@@ -392,7 +299,7 @@
           nodesToProbe.map(async (n) => ({
               provider: n.prefix || n.id || n.name,
               res: await api.discoverProviderNodeModels({
-                baseUrl: n.baseUrl,
+                baseUrl: n.baseUrl || '',
                 apiKey: n.apiKey || '',
                 providerId: n.id,
                 type: n.type,
@@ -550,7 +457,7 @@
         offerMessages = { ...(savedOffers as Record<string, string>) }
       }
       const customNodes = customNodesList
-      const rawModels = (res.models || [])
+      const rawModels: CurationModelItem[] = (res.models || [])
         .filter((m) => {
           const rawProviderIdLower = m.providerId.toLowerCase()
           const canonicalP = nodeAliasMap.get(rawProviderIdLower) ?? rawProviderIdLower
@@ -620,7 +527,9 @@
             rawModels.push({
               id: `${canonicalP}:${cm.id}`,
               providerId: canonicalP,
+              providerName: canonicalP,
               originalModelId: cm.id,
+              displayName: cm.name || cm.id,
               customName: cm.name || cm.id,
               customAlias: cm.id,
               isActive: true,
@@ -660,7 +569,9 @@
               rawModels.push({
                 id: `${canonicalP}:${mIdStr}`,
                 providerId: canonicalP,
+                providerName: canonicalP,
                 originalModelId: mIdStr,
+                displayName: mIdStr,
                 customName: mIdStr,
                 customAlias: mIdStr,
                 isActive: true,
@@ -945,21 +856,6 @@
 
   let activeCount = $derived(models.filter((m) => m.isActive).length)
 
-  async function toggleActive(item: CurationModelItem) {
-    const nextState = !item.isActive
-    item.isActive = nextState
-    try {
-      await api.postModelCuration({
-        action: 'setActive',
-        providerId: item.providerId,
-        originalModelId: item.originalModelId,
-        isActive: nextState,
-      })
-    } catch (e) {
-      item.isActive = !nextState
-    }
-  }
-
   async function setAll(active: boolean) {
     try {
       await api.postModelCuration({
@@ -1102,13 +998,6 @@
     }
   }
 
-  function copyText(text: string, id: string) {
-    navigator.clipboard.writeText(text)
-    copiedId = id
-    setTimeout(() => {
-      if (copiedId === id) copiedId = null
-    }, 2000)
-  }
 </script>
 
 <div class="w-full space-y-4">
@@ -1438,9 +1327,17 @@
         {@const origCtxVal = origContextWindows[key] || item.contextWindow || 0}
         <div class="rounded-[14px] border border-[#2e2445] bg-[#171124] transition-all duration-150 hover:border-[#3d305c] shadow-sm">
           <!-- Top Card Header -->
-          <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
           <div
+            role="button"
+            tabindex="0"
+            aria-expanded={isExpanded}
             onclick={(e) => handleTileHeaderClick(e, key)}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                toggleExpanded(key)
+              }
+            }}
             class="px-5 py-4 flex items-center justify-between gap-3 flex-wrap cursor-pointer"
           >
             <div class="flex items-center gap-3 min-w-0 flex-wrap">

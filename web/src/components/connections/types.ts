@@ -44,6 +44,7 @@ export interface CustomModelData {
   name?: string
   providerAlias?: string
   type?: string
+  endpointPath?: string
   /** Capability flags saved from the Add Custom Model modal (upstream parity). */
   caps?: { vision?: boolean; reasoning?: boolean }
 }

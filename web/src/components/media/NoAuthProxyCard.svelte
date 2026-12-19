@@ -97,7 +97,7 @@
   </div>
 
   <div class="flex flex-col gap-1.5 mb-4">
-    <label class="text-sm font-medium text-text-main">Proxy Pool</label>
+    <span class="text-sm font-medium text-text-main">Proxy Pool</span>
     <CustomSelect
       value={proxyPoolId}
       onChange={handlePoolChange}
@@ -115,7 +115,7 @@
   </div>
 
   <div class="flex flex-col gap-2">
-    <label class="text-sm font-medium text-text-main">Rotation Strategy</label>
+    <span class="text-sm font-medium text-text-main">Rotation Strategy</span>
     <CustomSelect
       value={rotateStrategy}
       onChange={handleStrategyChange}

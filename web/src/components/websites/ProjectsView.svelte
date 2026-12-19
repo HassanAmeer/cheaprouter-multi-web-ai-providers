@@ -5,7 +5,7 @@
   import AddWebsiteModal from './AddWebsiteModal.svelte'
   import ProjectAnalyticsPanel from './ProjectAnalyticsPanel.svelte'
   import ProjectPlansSection from './ProjectPlansSection.svelte'
-  import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight, Loader2, ShieldAlert, Save, AlertCircle, Server, ChevronLeft, ChevronRight } from 'lucide-svelte'
+  import { Globe, Plus, Trash2, Pencil, Check, X, ArrowRight, Loader2, ShieldAlert, Save, AlertCircle, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { getIconPath } from '../connections/types'
   import { PROVIDER_CATALOG, loadProviderCatalog } from '../../lib/providers'
   import { getModelsByProviderId } from '../../lib/models'
@@ -16,7 +16,7 @@
 
   interface ConnectionItem {
     provider?: string
-    isActive?: boolean
+    isActive?: boolean | number
   }
 
   interface Props {
@@ -845,17 +845,11 @@
       catalogProviders = PROVIDER_CATALOG.map((p) => ({
         id: p.id,
         name: p.name || p.id,
-        category: p.category || p.kind || 'Built-in Providers',
+        category: p.category || 'Built-in Providers',
         ready: Boolean(p.noAuth),
       }))
     }).catch(() => {})
   })
-
-  function selectProject(w: ResellerUser, e?: MouseEvent) {
-    const target = e?.target as HTMLElement | null
-    if (target?.closest('button, input, [data-no-card-click]')) return
-    scope.selectedWebsiteId = w.id
-  }
 
   function startEdit(e: MouseEvent, w: ResellerUser) {
     e.stopPropagation()

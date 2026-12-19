@@ -807,11 +807,14 @@
     </button>
   </div>
 
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     class="grid grid-cols-1 lg:grid-cols-2 gap-5"
+    role="group"
     oninput={handleSettingsInput}
     onchange={handleSettingsInput}
     onclick={handleSettingsInput}
+    onkeydown={handleSettingsInput}
   >
 
     <!-- SECTION 1: Runtime Storage -->
@@ -1184,7 +1187,7 @@
         <!-- Observability Mode & Retention Controls -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div class="space-y-1">
-            <label class="text-[11px] font-medium text-text-muted">Observability Mode</label>
+            <span class="text-[11px] font-medium text-text-muted">Observability Mode</span>
             <CustomSelect
               ariaLabel="Observability Mode"
               bind:value={observabilityMode}
@@ -1199,7 +1202,7 @@
           </div>
 
           <div class="space-y-1">
-            <label class="text-[11px] font-medium text-text-muted">Diagnostics Retention</label>
+            <span class="text-[11px] font-medium text-text-muted">Diagnostics Retention</span>
             <CustomSelect
               ariaLabel="Diagnostics Retention"
               value={String(retentionDays)}
@@ -1218,8 +1221,9 @@
           </div>
 
           <div class="space-y-1">
-            <label class="text-[11px] font-medium text-text-muted">Max Request Records</label>
+            <label for="max-request-records" class="text-[11px] font-medium text-text-muted">Max Request Records</label>
             <input
+              id="max-request-records"
               type="number"
               bind:value={maxRequestRecords}
               min="500"
@@ -1229,7 +1233,7 @@
           </div>
 
           <div class="space-y-1">
-            <label class="text-[11px] font-medium text-text-muted">Usage Ledger Retention</label>
+            <span class="text-[11px] font-medium text-text-muted">Usage Ledger Retention</span>
             <CustomSelect
               ariaLabel="Usage Ledger Retention"
               value={String(usageHistoryRetentionDays)}
@@ -1689,6 +1693,7 @@
             'nav' && dragId === entry.id
               ? 'opacity-40'
               : ''}"
+            role="listitem"
             ondragover={(event) => trackRowDrop(event, 'nav', entry.id)}
             ondragleave={(event) => leaveRowDrop(event, entry.id)}
             ondrop={(event) => dropOnRow(event, 'nav', entry.id)}
@@ -1860,6 +1865,7 @@
                 itemId
                   ? 'opacity-40'
                   : ''}"
+                role="listitem"
                 ondragover={(event) => trackRowDrop(event, 'panel', itemId, group.id)}
                 ondragleave={(event) => leaveRowDrop(event, itemId)}
                 ondrop={(event) => dropOnRow(event, 'panel', itemId, group.id)}

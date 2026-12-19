@@ -15,6 +15,8 @@
   import { convertFromUsd } from '../lib/currency'
   import { isPanelVisible } from '../lib/usagePanel.svelte'
 
+  const BREAKDOWN_PANELS = ['compression.mode', 'compression.provider', 'compression.model'] as const
+
   interface Props {
     /**
      * The Usage section picker, rendered in the left of the header so this
@@ -280,7 +282,7 @@
 
       <!-- Breakdown Grid Skeleton -->
       <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {#each ['compression.mode', 'compression.provider', 'compression.model'] as panelKey (panelKey)}
+        {#each BREAKDOWN_PANELS as panelKey (panelKey)}
           {#if isPanelVisible(panelKey)}
             <div class="bg-surface border border-border-subtle rounded-[14px] p-5 shadow-sm space-y-4">
               <div class="flex items-center justify-between">
@@ -497,6 +499,8 @@
           {@const isHovered = hoveredTrendHour === b}
           <div
             class="flex-1 min-w-[22px] h-full flex flex-col justify-end items-center group relative cursor-pointer"
+            role="img"
+            aria-label="{b.hour}: {b.tokensSaved} tokens saved"
             onmouseenter={() => (hoveredTrendHour = b)}
             onmouseleave={() => (hoveredTrendHour = null)}
           >

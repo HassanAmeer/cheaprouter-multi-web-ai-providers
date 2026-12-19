@@ -1,21 +1,8 @@
 <script lang="ts">
-  import { api, getAuthHeaders, normalizeLastError, type APIKey, type ProviderConnection, type ProviderNode } from '../../api/client'
+  import { api, getAuthHeaders, normalizeLastError, type ProviderConnection, type ProviderNode } from '../../api/client'
   import { PROVIDER_CATALOG } from '../../lib/providers'
-  import {
-    USAGE_SECTION_BY_TAB,
-    USAGE_SECTION_BY_VALUE,
-    type ActiveTab,
-    type UsageSection,
-  } from '../../lib/router'
-  import {
-    fmt,
-    timeAgo,
-    type Period,
-    type StatsData,
-    type RequestDetailItem,
-    type ActiveRequestItem,
-    type RecentRequestItem
-  } from './types'
+  import { USAGE_SECTION_BY_TAB, USAGE_SECTION_BY_VALUE, type ActiveTab, type UsageSection } from '../../lib/router'
+  import { fmt, timeAgo, type Period, type StatsData, type RequestDetailItem, type ActiveRequestItem, type RecentRequestItem } from './types'
   import CacheAnalyticsView from '../CacheAnalyticsView.svelte'
   import CompressionAnalyticsView from '../CompressionAnalyticsView.svelte'
   import PeriodSelect from './PeriodSelect.svelte'
@@ -35,14 +22,13 @@
     connections?: ProviderConnection[]
     providerNodes?: ProviderNode[]
     combos?: any[]
-    apiKeys?: APIKey[]
     tab?: ActiveTab
     /** Force the Usage section to open on mount (e.g. the Logs route). */
     initialSection?: UsageSection
     onNavigate?: (tab: ActiveTab) => void
   }
 
-  let { connections = [], providerNodes = [], combos = [], apiKeys = [], tab = 'analytics', initialSection, onNavigate = () => {} }: Props = $props()
+  let { connections = [], providerNodes = [], combos = [], tab = 'analytics', initialSection, onNavigate = () => {} }: Props = $props()
 
   const scope = getWebsiteScope()
   const nf = new Intl.NumberFormat()
@@ -55,13 +41,6 @@
       ? combos
       : combos.filter((c) => (c.userId || '') === scope.selectedWebsiteId),
   )
-  const scopedApiKeys = $derived(
-    scope.selectedWebsiteId === 'all'
-      ? apiKeys
-      : apiKeys.filter((k) => k.userId === scope.selectedWebsiteId),
-  )
-  const activeKeysCount = $derived(scopedApiKeys.filter((k) => k.isActive === 1).length)
-
   // Cache and Compression Analytics became sections of this page (issue #200),
   // each with a tab of its own, so a reload on /dashboard/usage/cache restores
   // that section. Overview and Details share one path and keep their state
@@ -222,12 +201,12 @@
           }
           if (Array.isArray(res.activeRequests)) {
             res.activeRequests = res.activeRequests.filter(
-              (r) => !r.provider || allowed.has(r.provider.toLowerCase())
+              (r: ActiveRequestItem) => !r.provider || allowed.has(r.provider.toLowerCase())
             )
           }
           if (Array.isArray(res.recentRequests)) {
             res.recentRequests = res.recentRequests.filter(
-              (r) => !r.provider || allowed.has(r.provider.toLowerCase())
+              (r: RecentRequestItem) => !r.provider || allowed.has(r.provider.toLowerCase())
             )
           }
         }
@@ -289,7 +268,7 @@
       if (res && Array.isArray(res.details)) {
         const allowed = getAllowedProvidersForProject(scope.selectedWebsiteId)
         details = allowed
-          ? res.details.filter((d) => !d.provider || allowed.has(d.provider.toLowerCase()))
+          ? res.details.filter((d: RequestDetailItem) => !d.provider || allowed.has(d.provider.toLowerCase()))
           : res.details
         detailsTotal = allowed ? details.length : res.total || 0
         detailsPage = page
@@ -419,7 +398,8 @@
                   const isNewRequest =
                     newTop.timestamp !== prevTop.timestamp ||
                     newTop.model !== prevTop.model ||
-                    newTop.tokens !== prevTop.tokens
+                    newTop.promptTokens !== prevTop.promptTokens ||
+                    newTop.completionTokens !== prevTop.completionTokens
                   if (isNewRequest && newTop.provider) {
                     lastProvider = newTop.provider
                     triggerPulse(newTop.provider)
@@ -843,7 +823,6 @@
     {pulseProvider}
     {lastProvider}
     {errorProvider}
-    onRefresh={() => loadStats(period)}
   />
 {/snippet}
 

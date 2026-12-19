@@ -1034,7 +1034,7 @@
       aria-label="Close plan sheet"
       onclick={() => (editorOpen = false)}
     ></button>
-    <aside
+    <div
       class="relative z-10 flex h-full w-[90vw] md:w-[40vw] flex-col border-l border-border-subtle bg-surface/95 backdrop-blur-xl shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]"
       role="dialog"
       aria-label={editingId ? 'Edit Project Plan' : 'New Project Plan'}
@@ -1615,6 +1615,6 @@
           </button>
         </div>
       </form>
-    </aside>
+    </div>
   </div>
 {/if}

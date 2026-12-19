@@ -1,7 +1,7 @@
 {
   "name": "cheaprouter-go - High-Throughput AI Gateway",
   "short_name": "cheaprouter-go",
-  "description": "High-throughput AI gateway & infrastructure router in Go",
+  "description": "High-throughput AI gateway & infrastructure router",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

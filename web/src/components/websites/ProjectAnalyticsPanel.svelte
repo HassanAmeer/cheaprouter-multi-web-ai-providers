@@ -206,7 +206,7 @@
                 matchingNodes.map(async (n) => ({
                   provider: n.prefix || n.id || n.name,
                   res: await api.discoverProviderNodeModels({
-                    baseUrl: n.baseUrl,
+                    baseUrl: n.baseUrl || '',
                     apiKey: n.apiKey || '',
                     providerId: n.id,
                     type: n.type,

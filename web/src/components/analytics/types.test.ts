@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { __setProviderCatalogForTest } from '../../lib/providers'
 import {
   cachedTokensFor,
   calculateTPS,
@@ -9,6 +10,12 @@ import {
   providerDisplayName,
   type RequestDetailItem,
 } from './types'
+
+// The catalog is fetched at runtime in the app; unit tests install a tiny one
+// so providerDisplayName has something to resolve against.
+__setProviderCatalogForTest([
+  { id: 'deepseek', name: 'DeepSeek', category: 'apikey', alias: 'deepseek' },
+])
 
 describe('request detail token formatting', () => {
   it('prefers canonical cached_tokens', () => {

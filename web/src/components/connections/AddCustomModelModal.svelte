@@ -2,7 +2,7 @@
   // Port of upstream AddCustomModelModal.js (dashboard/providers/[id]).
   import Button from '../../lib/ui/Button.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
-  import Toggle from '../../lib/ui/Toggle.svelte'
+
   import { api, type CustomModelBatchEntry } from '../../api/client'
   import { parseModelIds, summarizeBulkModels } from '../../lib/bulk-models'
   import { getDefaultTestButtonMessage } from '../../lib/testMessage'
@@ -177,11 +177,6 @@
   // More than one id, or something the paste half-failed on: either way the answer is a
   // list, so the list is shown before anything is written.
   let isPaste = $derived(plan.ids.length > 1 || plan.duplicates.length > 0 || plan.invalid.length > 0)
-
-  function parseLimit(raw: string): number {
-    const n = Number.parseInt(raw, 10)
-    return Number.isFinite(n) && n > 0 ? n : 0
-  }
 
   // max_output_tokens is drawn from the same window, so declaring both with
   // the output larger than the window is a contradiction rather than a value
@@ -558,7 +553,7 @@
     {/if}
 
     <div>
-      <label class="text-sm font-medium mb-1.5 block">Capabilities</label>
+      <div class="text-sm font-medium mb-1.5 block">Capabilities</div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         {#each Object.entries(CAPACITY_META) as [key, meta]}
           <label class="flex items-start gap-2.5 cursor-pointer rounded-lg p-1.5 hover:bg-surface-2/60 transition-colors select-none">

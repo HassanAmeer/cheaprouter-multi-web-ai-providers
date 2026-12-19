@@ -2,10 +2,9 @@
   import { PauseCircle } from 'lucide-svelte'
   import Badge from '../../lib/ui/Badge.svelte'
   import Card from '../../lib/ui/Card.svelte'
-  import Toggle from '../../lib/ui/Toggle.svelte'
+
   import ProviderIcon from './ProviderIcon.svelte'
   import { type ProviderStats } from './types'
-  import { isProviderTogglePersistent as readProviderTogglePersistent } from '../../lib/compactNumber'
 
   interface Props {
     id: string
@@ -15,7 +14,6 @@
     stats: ProviderStats
     noAuth?: boolean
     onClick: () => void
-    onToggleAll?: (active: boolean) => void
   }
 
   let {
@@ -26,14 +24,9 @@
     stats,
     noAuth = false,
     onClick,
-    onToggleAll,
   }: Props = $props()
 
-  let isProviderTogglePersistent = $state(readProviderTogglePersistent())
   let isAllDisabled = $derived(stats.allDisabled)
-  let toggleClass = $derived(
-    isProviderTogglePersistent ? 'opacity-100 transition-opacity' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity'
-  )
 </script>
 
 <div

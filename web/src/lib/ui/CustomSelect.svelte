@@ -16,7 +16,7 @@
 
   interface Props {
     value: string
-    options: SelectOption[]
+    options: readonly SelectOption[]
     placeholder?: string
     ariaLabel?: string
     title?: string
