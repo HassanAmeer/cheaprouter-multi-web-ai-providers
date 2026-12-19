@@ -4,6 +4,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { applyTokenSaverToChatRequest, compressRtkText, loadRtkFilters, testCaveman } from './tokensaver'
+import { anthropicToOpenAIRequest, createAnthropicStreamTranslator, openAIToAnthropicResponse } from './translate'
 
 const DEFAULT_PORT = 20131
 const PORT = Number(process.env.SQLITE_PORT || DEFAULT_PORT)
@@ -600,7 +601,8 @@ Bun.serve({
       const keyRow = rawKey
         ? (db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null)
         : null
-      const headerUserId = String(req.headers.get('x-user-id') || '').trim()
+      const headerUserId =
+        req.headers.get('x-gateway-debug') === '1' ? String(req.headers.get('x-user-id') || '').trim() : ''
       const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
       const userRow = resolvedUserId
         ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
@@ -699,6 +701,13 @@ Bun.serve({
       const keyRow = rawKey
         ? (db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null)
         : null
+      if (rawKey && !keyRow) {
+        return json(
+          { error: { message: 'Invalid API key', type: 'authentication_error' } },
+          401,
+          { 'X-Status': 'invalid_api_key' },
+        )
+      }
       if (rawKey && keyRow && keyRow.isActive === 0) {
         return json(
           { error: { message: 'API key is disabled', type: 'authentication_error' } },
@@ -707,7 +716,23 @@ Bun.serve({
         )
       }
 
-      const headerUserId = String(req.headers.get('x-user-id') || '').trim()
+      const isDebugRequest = req.headers.get('x-gateway-debug') === '1'
+      const requireLogin = Boolean(getAllSettings().requireLogin)
+      if (!keyRow && !isDebugRequest && requireLogin) {
+        return json(
+          {
+            error: {
+              message: 'API key required. Pass it as Authorization: Bearer <key>',
+              type: 'authentication_error',
+            },
+          },
+          401,
+          { 'X-Status': 'api_key_required' },
+        )
+      }
+      // x-user-id is only trusted for playground/debug requests; otherwise a
+      // client could impersonate a user and inherit their plan limits.
+      const headerUserId = isDebugRequest ? String(req.headers.get('x-user-id') || '').trim() : ''
       const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
       const userRow = resolvedUserId
         ? (db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null)
@@ -867,6 +892,94 @@ Bun.serve({
         g.__rpmBuckets.set(bucketKey, recent)
       }
 
+      // ── Entitlement enforcement ─────────────────────────────────────────
+      // Expiry and token budgets were previously tracked but never enforced,
+      // which let customers keep spending after their quota ran out.
+      const nowMs = Date.now()
+      const quotaHeaders: Record<string, string> = {
+        'X-User-Id': String(userRow?.id || 'guest'),
+        'X-Plan': String(matchedPlan?.name || 'None'),
+        'X-Key-Id': String(keyRow?.id || 'manual'),
+      }
+      if (keyRow?.expiresAt) {
+        const exp = new Date(String(keyRow.expiresAt)).getTime()
+        if (Number.isFinite(exp) && exp > 0 && exp < nowMs) {
+          return json(
+            { error: { message: 'API key expired', type: 'authentication_error' } },
+            401,
+            { ...quotaHeaders, 'X-Status': 'key_expired' },
+          )
+        }
+      }
+      if (userRow?.planExpiresAt) {
+        const exp = new Date(String(userRow.planExpiresAt)).getTime()
+        if (Number.isFinite(exp) && exp > 0 && exp < nowMs) {
+          return json(
+            {
+              error: {
+                message: `Plan "${matchedPlan?.name || userRow.planTier || ''}" expired`,
+                type: 'permission_error',
+              },
+            },
+            403,
+            { ...quotaHeaders, 'X-Status': 'plan_expired' },
+          )
+        }
+      }
+      const grantUid = userRow?.id ? String(userRow.id) : ''
+      const grantRows = grantUid
+        ? (db
+            .query('SELECT data FROM resources WHERE collection = ?')
+            .all(`user-grants:${grantUid}`) as Array<{ data: string }>)
+        : []
+      const targetFull = `${resolvedProviderId}/${resolvedModelId}`.toLowerCase()
+      const activeGrants = grantRows
+        .map((r) => {
+          try {
+            return JSON.parse(r.data) as Record<string, unknown>
+          } catch {
+            return null
+          }
+        })
+        .filter((g): g is Record<string, unknown> => {
+          if (!g) return false
+          if (g.expiresAt && new Date(String(g.expiresAt)).getTime() < nowMs) return false
+          const grantModel = String(g.model || '*').toLowerCase()
+          return grantModel === '*' || grantModel === targetFull || grantModel === String(resolvedModelId).toLowerCase()
+        })
+      const bonusRemaining = activeGrants.reduce(
+        (sum, g) => sum + Math.max(0, Number(g.bonusTokens || 0) - Number(g.usedTokens || 0)),
+        0,
+      )
+      const userBudget = Number(userRow?.tokenBudget || 0)
+      const userUsed = Number(userRow?.tokensUsed || 0)
+      if (userBudget > 0 && userUsed >= userBudget + bonusRemaining) {
+        return json(
+          {
+            error: {
+              message: `Token budget exhausted (${userUsed}/${userBudget})`,
+              type: 'quota_exceeded',
+            },
+          },
+          403,
+          { ...quotaHeaders, 'X-Status': 'quota_exhausted' },
+        )
+      }
+      const keyQuota = Number(keyRow?.tokenQuota || 0)
+      const keyUsed = Number(keyRow?.usedTokens || 0)
+      if (keyQuota > 0 && keyUsed >= keyQuota) {
+        return json(
+          {
+            error: {
+              message: `API key token quota exhausted (${keyUsed}/${keyQuota})`,
+              type: 'quota_exceeded',
+            },
+          },
+          403,
+          { ...quotaHeaders, 'X-Status': 'key_quota_exhausted' },
+        )
+      }
+
       const nodes = await ensureSeeded('provider-nodes')
       const conns = await ensureSeeded('connections')
       const node = nodes.find(
@@ -875,14 +988,20 @@ Bun.serve({
           String(n.prefix || '').toLowerCase() === resolvedProviderId.toLowerCase() ||
           String(n.name || '').toLowerCase() === resolvedProviderId.toLowerCase(),
       )
-      const conn = conns.find(
+      const providerConns = conns.filter(
         (c) =>
           c.isActive !== false &&
           (String(c.provider || '').toLowerCase() === resolvedProviderId.toLowerCase() ||
             String(c.name || '').toLowerCase().includes(resolvedProviderId.toLowerCase())),
       )
+      const conn = providerConns[0]
+      // Multiple accounts for the same provider are tried in order; the next
+      // one is used when the upstream answers with a rotatable status (429,
+      // 5xx, ...) or the network fails.
+      const connCandidates: Array<Record<string, unknown> | null> =
+        providerConns.length > 0 ? providerConns : [null]
 
-      const isPlaygroundDebug = req.headers.get('x-gateway-debug') === '1'
+      const isPlaygroundDebug = isDebugRequest
       const baseUrl = String(node?.baseUrl || conn?.baseUrl || '').trim()
       const upstreamKey = String(conn?.apiKey || node?.apiKey || '').trim()
       const publicHeaders: Record<string, string> = {
@@ -915,8 +1034,24 @@ Bun.serve({
       }
 
       const cleanBase = baseUrl.replace(/\/+$/, '')
-      const endpoint = cleanBase.endsWith(upstreamSubpath) ? cleanBase : `${cleanBase}${upstreamSubpath}`
+      // Decide whether the upstream speaks Anthropic or OpenAI format. An
+      // explicit apiFormat/format on the node or connection wins; otherwise
+      // Anthropic is assumed for anthropic-style hosts and OpenAI for generic
+      // /v1 bases (the common case for resold providers).
+      const explicitFormat = String(
+        node?.apiFormat || node?.format || conn?.apiFormat || conn?.format || '',
+      ).toLowerCase()
+      const upstreamFormat =
+        explicitFormat === 'openai' || explicitFormat === 'anthropic'
+          ? explicitFormat
+          : /anthropic|claude/i.test(cleanBase)
+            ? 'anthropic'
+            : 'openai'
+      const translateToOpenAI = pathname === '/v1/messages' && upstreamFormat === 'openai' && !isMultipart
+      const effectiveSubpath = translateToOpenAI ? '/chat/completions' : upstreamSubpath
+      const endpoint = cleanBase.endsWith(effectiveSubpath) ? cleanBase : `${cleanBase}${effectiveSubpath}`
       verifyHeaders['X-Upstream-Url'] = endpoint
+      if (translateToOpenAI) verifyHeaders['X-Format-Translation'] = 'anthropic->openai'
       const headers: Record<string, string> = {
         ...((node?.customHeaders as Record<string, string>) || {}),
       }
@@ -993,10 +1128,13 @@ Bun.serve({
         }
       }
 
+      const payloadForUpstream = translateToOpenAI
+        ? anthropicToOpenAIRequest(rawUpstreamPayload)
+        : rawUpstreamPayload
       const tsApplied =
         isChatLane && !isMultipart
-          ? applyTokenSaverToChatRequest(rawUpstreamPayload, allSettings)
-          : { payload: rawUpstreamPayload, savedTokens: 0, originalTokens: 0 }
+          ? applyTokenSaverToChatRequest(payloadForUpstream, allSettings)
+          : { payload: payloadForUpstream, savedTokens: 0, originalTokens: 0 }
       const upstreamPayload = tsApplied.payload
       const tokenSaverSaved = tsApplied.savedTokens
       if (tokenSaverSaved > 0) {
@@ -1041,16 +1179,19 @@ Bun.serve({
       })
 
       try {
-        const upstreamRes = await fetchWithProviderProxy(
+        // Long-lived streams must not be killed by the short request timeout.
+        const timeoutMs = body.stream === true ? 600_000 : 60_000
+        const upstreamRes = await fetchUpstreamWithConnections(
           resolvedProviderId,
           endpoint,
           {
             method: 'POST',
-            headers,
             body: upstreamBody,
-            signal: AbortSignal.timeout(60000),
+            signal: AbortSignal.timeout(timeoutMs),
           },
-          isKeyless,
+          connCandidates,
+          node ?? null,
+          isMultipart,
         )
         const latencyMs = Date.now() - started
         const respContentType = (upstreamRes.headers.get('content-type') || '').toLowerCase()
@@ -1122,6 +1263,47 @@ Bun.serve({
             },
           })
         }
+        // Streaming responses are piped through instead of being buffered as
+        // JSON. When we translated the request, the OpenAI SSE stream is
+        // converted back into Anthropic SSE events for the client.
+        if (respContentType.includes('text/event-stream') && upstreamRes.body) {
+          const [clientBody, tapBody] = upstreamRes.body.tee()
+          void recordStreamUsage(tapBody, {
+            userId: userRow?.id,
+            apiKeyId: keyRow?.id,
+            provider: resolvedProviderId || 'direct',
+            model: resolvedModelId || requestedModel,
+            grantUid,
+            grants: activeGrants,
+            latencyMs,
+          })
+          const streamHeaders = {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
+          }
+          if (translateToOpenAI) {
+            const translator = createAnthropicStreamTranslator({
+              model: resolvedModelId || requestedModel,
+            })
+            const decoder = new TextDecoder()
+            const encoder = new TextEncoder()
+            const translated = clientBody.pipeThrough(
+              new TransformStream<Uint8Array, Uint8Array>({
+                transform(chunk, controller) {
+                  const out = translator.push(decoder.decode(chunk, { stream: true }))
+                  if (out) controller.enqueue(encoder.encode(out))
+                },
+                flush(controller) {
+                  const out = translator.end()
+                  if (out) controller.enqueue(encoder.encode(out))
+                },
+              }),
+            )
+            return new Response(translated, { status: 200, headers: streamHeaders })
+          }
+          return new Response(clientBody, { status: upstreamRes.status, headers: streamHeaders })
+        }
         const resPayload = await upstreamRes.json().catch(async () => ({
           error: { message: (await upstreamRes.text().catch(() => '')) || `HTTP ${upstreamRes.status}` },
         }))
@@ -1161,6 +1343,17 @@ Bun.serve({
               String(keyRow.id),
             )
           }
+          if (upstreamRes.ok && totalTokensUsed > 0 && grantUid) {
+            for (const grant of activeGrants) {
+              const used = Number(grant.usedTokens || 0) + totalTokensUsed
+              db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+                JSON.stringify({ ...grant, usedTokens: used, updatedAt: nowIso }),
+                nowIso,
+                `user-grants:${grantUid}`,
+                String(grant.id),
+              )
+            }
+          }
         } catch {
           // non-fatal usage logging error
         }
@@ -1183,7 +1376,9 @@ Bun.serve({
           responseHeaders: verifyHeaders,
           responseBody: resPayload,
         })
-        let clientPayload: unknown = resPayload
+        let clientPayload: unknown = translateToOpenAI
+          ? openAIToAnthropicResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+          : resPayload
         if (!upstreamRes.ok) {
           const customErrMsg = await resolveCustomStatusError(upstreamRes.status)
           if (customErrMsg) {
@@ -4957,6 +5152,162 @@ async function fetchWithProviderProxy(
   }
   if (res) return res
   return fetch(targetUrl, init)
+}
+
+/**
+ * Sends an upstream request, rotating through the provider's connections when
+ * one of them is rate limited, unauthorized or failing. Each attempt rebuilds
+ * the auth headers from that connection's key.
+ */
+async function fetchUpstreamWithConnections(
+  providerId: string,
+  endpoint: string,
+  init: { method: string; body: string | FormData; signal: AbortSignal },
+  candidates: Array<Record<string, unknown> | null>,
+  node: Record<string, unknown> | null,
+  isMultipart: boolean,
+): Promise<Response> {
+  const settings = getAllSettings()
+  const proxyCfg = (settings.proxyIpConfig && typeof settings.proxyIpConfig === 'object'
+    ? settings.proxyIpConfig
+    : {}) as Record<string, unknown>
+  const fallbackConditions = Array.isArray(proxyCfg.fallbackConditions)
+    ? proxyCfg.fallbackConditions.map(String)
+    : ['429', '403', '401', '5xx', 'network']
+  const autoFallback = proxyCfg.autoFallbackOnLimit !== false
+  let lastResponse: Response | null = null
+  let lastError: unknown = null
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]
+    const upstreamKey = String(candidate?.apiKey || node?.apiKey || '').trim()
+    const headers: Record<string, string> = {
+      ...((node?.customHeaders as Record<string, string>) || {}),
+    }
+    if (!isMultipart) headers['Content-Type'] = 'application/json'
+    if (upstreamKey) headers.Authorization = `Bearer ${upstreamKey}`
+    const hasNext = autoFallback && i < candidates.length - 1
+    try {
+      const res = await fetchWithProviderProxy(
+        providerId,
+        endpoint,
+        { ...init, headers },
+        !upstreamKey,
+      )
+      if (res.ok || !hasNext || !shouldRotateOnStatus(res.status, fallbackConditions)) {
+        return res
+      }
+      lastResponse = res
+    } catch (err) {
+      lastError = err
+      if (!hasNext || !fallbackConditions.includes('network')) throw err
+    }
+  }
+  if (lastResponse) return lastResponse
+  throw lastError instanceof Error ? lastError : new Error('Upstream request failed')
+}
+
+/**
+ * Taps a streamed upstream response, extracts token usage from SSE events and
+ * records it. Best effort: failures never disturb the client's stream.
+ */
+async function recordStreamUsage(
+  stream: ReadableStream<Uint8Array>,
+  ctx: {
+    userId?: unknown
+    apiKeyId?: unknown
+    provider: string
+    model: string
+    grantUid: string
+    grants: Array<Record<string, unknown>>
+    latencyMs: number
+  },
+): Promise<void> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let promptTokens = 0
+  let completionTokens = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const data = trimmed.slice(5).trim()
+        if (!data || data === '[DONE]') continue
+        try {
+          const obj = JSON.parse(data) as Record<string, unknown>
+          const usage = obj.usage as Record<string, unknown> | undefined
+          if (usage) {
+            promptTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? promptTokens)
+            completionTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? completionTokens)
+          } else if (obj.type === 'message_delta') {
+            const u = obj.usage as Record<string, unknown> | undefined
+            if (u) completionTokens = Number(u.output_tokens ?? completionTokens)
+          }
+        } catch {
+          // ignore malformed chunk
+        }
+      }
+    }
+  } catch {
+    // usage is best effort; ignore stream read errors
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      // ignore
+    }
+  }
+
+  const total = promptTokens + completionTokens
+  const nowIso = new Date().toISOString()
+  try {
+    db.prepare(
+      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)',
+    ).run(
+      `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ctx.userId ? String(ctx.userId) : null,
+      ctx.apiKeyId ? String(ctx.apiKeyId) : null,
+      ctx.provider,
+      ctx.model,
+      promptTokens,
+      completionTokens,
+      ctx.latencyMs,
+      200,
+      nowIso,
+    )
+    if (ctx.userId && total > 0) {
+      db.prepare('UPDATE users SET tokensUsed = COALESCE(tokensUsed, 0) + ?, updatedAt = ? WHERE id = ?').run(
+        total,
+        nowIso,
+        String(ctx.userId),
+      )
+    }
+    if (ctx.apiKeyId) {
+      db.prepare(
+        'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
+      ).run(total, String(ctx.apiKeyId))
+    }
+    if (ctx.grantUid) {
+      for (const grant of ctx.grants) {
+        const used = Number(grant.usedTokens || 0) + total
+        db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+          JSON.stringify({ ...grant, usedTokens: used, updatedAt: nowIso }),
+          nowIso,
+          `user-grants:${ctx.grantUid}`,
+          String(grant.id),
+        )
+      }
+    }
+  } catch {
+    // non-fatal usage logging error
+  }
 }
 
 function parseFlexFloat(raw: unknown): number {
