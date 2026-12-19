@@ -1,6 +1,6 @@
 <script lang="ts">
   import { DEFAULT_TAB, TAB_ROUTES, type ActiveTab } from '../lib/router'
-  import { isNavLinkActive, NAV_GROUPS, orderedNavGroups } from '../lib/nav'
+  import { isGlobalTab, isNavLinkActive, NAV_GROUPS, orderedNavGroups } from '../lib/nav'
   import { navBadgeFor } from '../lib/navBadges'
   import {
     isFavoritesEnabled,
@@ -52,6 +52,9 @@
     brandName?: string
     brandLogo?: string
   } = $props()
+  // The page decides the layout: global pages keep the global sidebar even
+  // while a project is selected, and project pages keep the project sidebar.
+  const projectMode = $derived(!isGlobalTab(activeTab))
   const version = __APP_VERSION__ || ''
   // The white-label branding card in Settings writes these two; an empty value
   // falls back to the project's own name and favicon, so an operator who never
@@ -184,7 +187,7 @@
     ? 'w-[56px]'
     : 'w-72'} flex-col overflow-hidden border-r border-border-subtle bg-sidebar backdrop-blur-xl transition-all duration-300 flex-shrink-0 select-none z-30"
 >
-  {#if scope.activeWebsite === null}
+  {#if !projectMode}
   <!-- Brand header: cheaprouter-go with official favicon.svg logo -->
   <div class="p-2 flex flex-col shrink-0">
     <a
@@ -264,7 +267,7 @@
         {/if}
       </div>
     {/if}
-    {#if scope.activeWebsite !== null}
+    {#if projectMode}
       <!-- Selected project top bar: Back button + Project Dropdown -->
       <div class="flex items-center gap-1.5">
         <button
@@ -280,7 +283,7 @@
         </div>
       </div>
     {/if}
-    {#each navGroups.filter((g) => (scope.activeWebsite === null ? g.id === 'top' || g.id === 'system' : g.id !== 'top' && g.id !== 'system' && g.id !== 'bottom')) as group (group.id)}
+    {#each navGroups.filter((g) => (projectMode ? g.id !== 'top' && g.id !== 'system' && g.id !== 'bottom' : g.id === 'top' || g.id === 'system')) as group (group.id)}
       <!-- A labelled group folds like an accordion does, so an operator on a
            short screen can press the sections they are not using. Open is the
            default: the set holds the *collapsed* ids, so a build that never
@@ -320,7 +323,7 @@
         {/if}
 
         {#if groupOpen || group.label?.toLowerCase() === 'cheapproxy'}
-          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'console-log' && e.id !== 'logs')) as entry (entry.id)}
+          {#each group.entries.filter((e) => !projectMode || (e.id !== 'settings' && e.id !== 'console-log' && e.id !== 'logs')) as entry (entry.id)}
             {#if entry.id === 'cli-tools' && !iconRail}
               <div class="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/60">
                 Outgoing Data
@@ -444,7 +447,7 @@
       </div>
     {/each}
 
-    {#if scope.activeWebsite === null}
+    {#if !projectMode}
       <div class="mt-auto pt-2 space-y-0.5">
         <div class="my-1.5 border-t border-border-subtle"></div>
         {#if !iconRail}

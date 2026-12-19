@@ -80,7 +80,7 @@ describe('default visibility', () => {
       const ids = renderedIds(saved)
       expect(ids, JSON.stringify(saved)).not.toContain('jailbreak')
       // Limits Bank was never a default and must stay visible.
-      expect(ids, JSON.stringify(saved)).toContain('plans')
+      expect(ids, JSON.stringify(saved)).toContain('pipe-models')
       expect(ids, JSON.stringify(saved)).toContain('settings')
     }
   })
@@ -93,7 +93,7 @@ describe('default visibility', () => {
   it('blocks the default-hidden tab until the operator restores it', () => {
     expect(isNavHidden('jailbreak', undefined)).toBe(true)
     // Limits Bank is no longer a default: only a saved list hides it.
-    expect(isNavHidden('plans', undefined)).toBe(false)
+    expect(isNavHidden('pipe-models', undefined)).toBe(false)
     expect(isNavHidden('jailbreak', { hidden: ['jailbreak'] })).toBe(true)
   })
 })
@@ -133,29 +133,29 @@ describe('visibility filtering', () => {
   })
 
   it('ignores ids it cannot address and lower-cases the rest', () => {
-    expect(normalizeHiddenNav({ hidden: ['PLANS', 'not-an-entry', 7, 'plans'] })).toEqual(['plans'])
-    expect(normalizeHiddenNav({ hidden: 'plans' })).toEqual([...DEFAULT_HIDDEN_NAV_IDS])
+    expect(normalizeHiddenNav({ hidden: ['PIPE-MODELS', 'not-an-entry', 7, 'pipe-models'] })).toEqual(['pipe-models'])
+    expect(normalizeHiddenNav({ hidden: 'pipe-models' })).toEqual([...DEFAULT_HIDDEN_NAV_IDS])
     expect(renderedIds({ hidden: ['not-an-entry'] })).toEqual(NAV_ORDER)
   })
 })
 
 describe('stored hide list', () => {
   it('stores ids in render order', () => {
-    const first = setNavVisible({ hidden: [] }, 'plans', false)
-    expect(first).toEqual(['plans'])
-    expect(setNavVisible(first, 'database', false)).toEqual(['plans', 'database'])
-    expect(setNavVisible(['plans', 'database'], 'plans', true)).toEqual(['database'])
+    const first = setNavVisible({ hidden: [] }, 'pipe-models', false)
+    expect(first).toEqual(['pipe-models'])
+    expect(setNavVisible(first, 'database', false)).toEqual(['pipe-models', 'database'])
+    expect(setNavVisible(['pipe-models', 'database'], 'pipe-models', true)).toEqual(['database'])
   })
 
   it('starts from the defaults when nothing was saved', () => {
-    expect(setNavVisible(undefined, 'plans', true)).toEqual(['jailbreak'])
-    // Hidden rows are stored in render order, and plans comes before jailbreak.
-    expect(setNavVisible(undefined, 'plans', false)).toEqual(['plans', 'jailbreak'])
+    expect(setNavVisible(undefined, 'pipe-models', true)).toEqual(['jailbreak'])
+    // Hidden rows are stored in render order, and pipe-models comes before jailbreak.
+    expect(setNavVisible(undefined, 'pipe-models', false)).toEqual(['pipe-models', 'jailbreak'])
   })
 
   it('survives a junk payload without losing a valid entry', () => {
-    expect(setNavVisible({ hidden: ['plans', 'bogus'] }, 'media-tts', false)).toEqual([
-      'plans',
+    expect(setNavVisible({ hidden: ['pipe-models', 'bogus'] }, 'media-tts', false)).toEqual([
+      'pipe-models',
       'media-tts',
     ])
   })
@@ -178,7 +178,7 @@ describe('route guard', () => {
 
   it('never blocks the login page or an entry nobody hid', () => {
     expect(isNavHidden('login', { hidden: ['login'] })).toBe(false)
-    expect(isNavHidden('plans', { hidden: [] })).toBe(false)
+    expect(isNavHidden('pipe-models', { hidden: [] })).toBe(false)
     expect(isNavHidden('connections', undefined)).toBe(false)
   })
 })
@@ -192,18 +192,18 @@ describe('active highlighting', () => {
     expect(isNavLinkActive('analytics', 'usage-cache')).toBe(true)
     expect(isNavLinkActive('analytics', 'usage-compression')).toBe(true)
     expect(isNavLinkActive('analytics', 'home')).toBe(true)
-    expect(isNavLinkActive('plans', 'analytics')).toBe(false)
+    expect(isNavLinkActive('pipe-models', 'analytics')).toBe(false)
   })
 })
 
 describe('sidebar arrangement', () => {
   it('keeps only ids that address a row, in stored order', () => {
-    expect(normalizeNavOrder({ order: ['plans', 'plans', 'not-an-entry', 'DATABASE', 7] })).toEqual([
-      'plans',
+    expect(normalizeNavOrder({ order: ['pipe-models', 'pipe-models', 'not-an-entry', 'DATABASE', 7] })).toEqual([
+      'pipe-models',
       'database',
     ])
     // A bare array is what the helpers hand back in, so it reads too.
-    expect(normalizeNavOrder(['plans'])).toEqual(['plans'])
+    expect(normalizeNavOrder(['pipe-models'])).toEqual(['pipe-models'])
     expect(normalizeNavOrder(undefined)).toEqual([])
   })
 
@@ -213,7 +213,7 @@ describe('sidebar arrangement', () => {
     }
     // Every row is drawn exactly once, in some order, however the stored
     // arrangement was written.
-    const drawn = groupIds(arrangedNavGroups({ order: ['plans', 'combos'] }))
+    const drawn = groupIds(arrangedNavGroups({ order: ['pipe-models', 'combos'] }))
     expect(drawn.length).toBe(NAV_ORDER.length)
     for (const id of NAV_ORDER) expect(drawn).toContain(id)
   })
@@ -265,23 +265,23 @@ describe('sidebar arrangement', () => {
   })
 
   it('keeps the arrangement to one of every row', () => {
-    const moved = moveNavEntry(moveNavEntry([], 'plans', -1), 'media-tts', 1)
+    const moved = moveNavEntry(moveNavEntry([], 'pipe-models', -1), 'media-tts', 1)
     expect(moved.length).toBe(NAV_ORDER.length)
     expect(new Set(moved).size).toBe(moved.length)
   })
 
   it('hides a row without losing the place it was moved to', () => {
-    const order = moveNavEntry([], 'plans', -1)
+    const order = moveNavEntry([], 'pipe-models', -1)
     const visible = renderedIds({ hidden: [] }, order)
-    const slot = visible.indexOf('plans')
+    const slot = visible.indexOf('pipe-models')
     // The row keeps the slot it was moved into: what follows it on screen is
     // what follows it in the stored arrangement.
-    expect(visible[slot + 1]).toBe(order[order.indexOf('plans') + 1])
+    expect(visible[slot + 1]).toBe(order[order.indexOf('pipe-models') + 1])
     // Hidden, the row leaves and its neighbours keep their own slots instead
     // of closing the gap.
-    const hidden = renderedIds({ hidden: ['plans'] }, order)
-    expect(hidden).not.toContain('plans')
-    expect(hidden[slot]).toBe(order[order.indexOf('plans') + 1])
+    const hidden = renderedIds({ hidden: ['pipe-models'] }, order)
+    expect(hidden).not.toContain('pipe-models')
+    expect(hidden[slot]).toBe(order[order.indexOf('pipe-models') + 1])
   })
 })
 
@@ -321,7 +321,7 @@ describe('sidebar presets', () => {
       expect(activeNavPreset({ hidden: navPresetHidden(preset.id) })).toBe(preset.id)
     }
     expect(activeNavPreset(undefined)).toBe('default')
-    expect(activeNavPreset({ hidden: ['plans'] })).toBe('custom')
-    expect(activeNavPreset({ hidden: ['plans', 'database'] })).toBe('custom')
+    expect(activeNavPreset({ hidden: ['pipe-models'] })).toBe('custom')
+    expect(activeNavPreset({ hidden: ['pipe-models', 'database'] })).toBe('custom')
   })
 })

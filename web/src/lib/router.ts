@@ -25,7 +25,6 @@ export type ActiveTab =
   | 'terminal'
   | 'settings'
   | 'global-settings'
-  | 'plans'
   | 'jailbreak'
   | 'pipe-models'
   | 'users'
@@ -66,7 +65,6 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   terminal: '/dashboard/console-log',
   settings: '/dashboard/profile',
   'global-settings': '/dashboard/settings',
-  plans: '/dashboard/plans',
   jailbreak: '/dashboard/jailbreak',
   'pipe-models': '/dashboard/pipe-models',
   users: '/dashboard/users',
@@ -215,9 +213,6 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/dashboard/profile': 'settings',
   '/profile': 'settings',
 
-  // plans: reusable policy templates the API keys inherit from (F-3)
-  '/dashboard/plans': 'plans',
-  '/plans': 'plans',
   '/dashboard/jailbreak': 'jailbreak',
   '/jailbreak': 'jailbreak',
 }
@@ -286,7 +281,6 @@ export function pathToTab(pathname: string): ActiveTab {
   if (normalized.includes('providers') || normalized.includes('connections')) return 'connections'
   if (normalized.includes('logs')) return 'logs'
   if (normalized.includes('keys')) return 'users'
-  if (normalized.includes('plans')) return 'plans'
   if (normalized.includes('profile') || normalized.includes('settings') || normalized.includes('appearance')) return 'settings'
   return DEFAULT_TAB
 }

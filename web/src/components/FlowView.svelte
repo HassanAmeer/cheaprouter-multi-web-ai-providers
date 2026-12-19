@@ -90,6 +90,16 @@
           ],
         },
         {
+          label: 'Search, Status Filters & Provider Detail',
+          tag: 'Optional',
+          text: 'Search providers and filter by All / Connected / Error / Disabled / Not Connected, then open any provider for deep management:',
+          paragraphs: [
+            'Models tab: filter Active / Error / Banned, search models, add or edit models, test a single model live, copy the response or error, enable/disable or delete models, import the live catalog, disable dead models, check latest models, sync deprecations, and load node models.',
+            'Connections tab: add or edit connections, reorder priority, assign a proxy pool per connection, toggle Round Robin with a sticky count, run one-by-one health tests (or stop them), and override custom headers per provider.',
+            'Provider header actions also include Export Keys, Share Provider, and Test All Models. Free / no-auth providers can pick a Proxy Pool and a Rotation Strategy (single pool or round-robin across active pools) to bypass IP-based limits.',
+          ],
+        },
+        {
           label: 'Media Providers',
           tag: 'Optional',
           text: 'Connect media-type providers from the Media Providers accordion (Embedding, Text to Image, Text To Speech, Speech To Text, Video, System One, Web Fetch & Search).',
@@ -104,7 +114,7 @@
       icon: 'web',
       badge: 'Required',
       summary:
-        'Create a project, expand its inline details section to assign providers and models, view project analytics, and create/edit plans with per-model token and RPM limits.',
+        'Create a project, pause/resume it, assign providers and models, view project analytics, set project-wide exhaustion behavior and a system message, and create/edit plans with per-model token and RPM limits.',
       details: [
         {
           label: 'Add or Delete Projects',
@@ -113,26 +123,40 @@
           info: 'Projects let you distribute or resell API access across multiple websites through separate API links. Each website gets only the providers, AI models, and plans you assign to it.',
         },
         {
+          label: 'Project Cards & Status Controls',
+          text: 'Project cards sit in a horizontally scrollable row (left/right arrows). Each card shows its Active/Paused badge with a toggle, rename and delete actions, connected-provider chips, and an Open button that jumps straight to that project’s API Keys.',
+        },
+        {
           label: 'Expandable Project Details Section',
           tag: 'Required',
-          text: 'Expand any project card inline to access its full management panel — assign or add providers and AI models, inspect live Project Analytics, and manage Project Plans.',
+          text: 'Select a project card to open its inline panel — assign providers and AI models, configure On Exhaustion, set a project System Message, inspect live Project Analytics, and manage Project Plans.',
+        },
+        {
+          label: 'On Exhaustion (Apply to All)',
+          text: 'Choose Return Error or Silent Fallback for the whole project. Error mode lets you pick one of 12 status codes (400–504) and a custom branded message; fallback mode takes a target model or combo ID. Apply to All pushes the setting to every model limit in the project.',
+        },
+        {
+          label: 'Project System Message',
+          text: 'Toggle System Message ON/OFF, write the message, and Save. When enabled it is automatically attached to API calls that target this project’s selected providers and models.',
         },
         {
           label: 'Project Analytics',
-          text: 'View project-scoped analytics inline: total requests, tokens, costs, active providers, pipe models, combos, and top models breakdown.',
+          text: 'View project-scoped analytics inline: free vs paid models, min/max price and context-window models, users’ custom providers (with a global allow toggle), combos, providers & pipe models, total token usage, top model usage, users & API keys, top models/providers by tokens, and per-plan usage.',
         },
         {
           label: 'Project Plans, Offers & Per-Model Limits',
           tag: 'Optional',
-          text: 'Create or edit pricing plans (Starter, Pro, or custom) directly inside the expanded project section — with Old vs. Current Price ($ USD), Offer Badge (e.g. 50% OFF), Recommended toggle, Announcement Message, and HTML descriptions.',
+          text: 'Create or edit pricing plans (Starter, Pro, or custom) directly inside the expanded project section — with a Billing/Reset Period (Daily, Weekly, Monthly, or Total/Lifetime), Old vs. Current Price ($ USD, each with a visibility toggle), Offer Badge (e.g. 50% OFF), Recommended toggle, Announcement Message, and HTML descriptions.',
           paragraphs: [
+            'The description editor has Bold, Italic, Underline, bullet/numbered list buttons and an HTML Preview. Every plan card shows its period, badges, price, per-model limits, and coupons; the External Website Plans API endpoint can be copied from the section header.',
+            'Coupon Codes can be enabled per plan, added with a code and max uses (0 = unlimited), toggled on/off, and tracked by used count.',
             'When creating or editing a plan, models and combos are loaded directly from Pipe Models (using their auto-populated custom names and custom IDs/aliases). Any updates in Pipe Models automatically sync to Plans, Limits, API Keys, and Playground.',
             'Select which models belong to each plan and set per-model Token Limits (in millions) and Requests Per Minute (RPM) limits (0 = Unlimited; enforced on /v1/chat/completions with 429 rate_limit_error). Configure error handling across 12 HTTP status codes (400–504) branded with your Project Title, or leave a status message empty to pass through the original error.',
           ],
         },
         {
           label: 'Manage Sheet & Project Workspace',
-          text: 'You can also click Manage on a project card to select Providers and AI Models, or click the project card to unlock project-scoped sidebar tabs (Pipe Models, Combos, Users & API Keys, Usage).',
+          text: 'The Manage Providers sheet walks through Step 1 Providers (grouped multi-select chips) then Step 2 AI Models. Selecting a project also unlocks its project-scoped sidebar tabs (Pipe Models, Combos, Users & API Keys, Usage).',
         },
       ],
       tab: 'projects',
@@ -161,11 +185,11 @@
           title: 'Pipe Models (Model Gate)',
           icon: 'alt_route',
           badge: 'Optional',
-          summary: 'Control which models and combos pass through to clients, and configure their identity, context, pricing, offers, token pools, RPM, and exhaustion rules in one place.',
+          summary: 'Control which models and combos pass through to clients, and configure their identity, context, pricing, offers, and exhaustion rules in one place.',
           bullets: [
             'Toggle Active ON/OFF per model or bulk-toggle — disabled models stay hidden from clients and plans.',
             'Expand any model card to set Custom Model Name, Custom Model ID / Alias, Context Window, Input/Cache/Output Context (all auto-populated from original values by default and fetched/saved from custom fields), Input/Cache/Output $/1M pricing ($0 = FREE, >0 = PAID), and Offer Message. Updates sync automatically to Plans, Limits, API Keys, and Playground.',
-            'Configure per-model Token Pool (M), Consumed tracking, Reset Window (Lifetime / Monthly / Weekly / Daily), RPM limit (0 = Unlimited), and On Exhaustion (Return Error across 400–504 status codes or Silent Fallback; leave error message empty for original error), plus run live ping tests.',
+            'Review Consumed tokens, choose Reset Window (Lifetime / Monthly / Weekly / Daily), and set On Exhaustion (Return Error or Silent Fallback), a fallback target, or a custom error message. Error mode exposes 12 supported status codes (400–504); leave the message empty to keep the original error. You can also run a live ping test.',
           ],
           tab: 'pipe-models',
           actionLabel: 'Open Pipe Models',
@@ -187,16 +211,16 @@
         },
         {
           label: 'API Keys',
-          text: 'Any API keys the user generates on your website are created, stored, and managed directly under their profile here.',
+          text: 'Open a user’s API Keys sheet to create named keys with an optional expiry, reveal or copy them, enable/disable them, or delete them.',
         },
         {
           label: 'Custom Providers',
           tag: 'Optional',
-          text: 'Users can optionally attach unlimited custom providers/models from your website and enable or disable them anytime.',
+          text: 'Open Custom Provider Keys to attach a provider (format, base URL, endpoint, API key, and custom headers), then pause/resume or remove it anytime.',
         },
         {
           label: 'Plan & Status Visibility',
-          text: 'View which Plan each user selected, how many custom providers they have connected, and which ones are enabled or disabled — with full pause/resume/revoke controls.',
+          text: 'See each user’s Plan, activation/expiry dates, token usage against plan limits, API-key counts, custom-provider counts, and Active/Banned status. Add/Edit also supports Plan, Token Budget, RPM, Allowed Models, and ban status.',
           info: 'API requests authenticate solely via Authorization: Bearer <key>; project, plan, allowed models, RPM limits, and token budgets are resolved automatically from the API key without sending project/plan maps or X-Plan-Id headers.',
         },
       ],
@@ -205,6 +229,37 @@
     },
     {
       number: '05',
+      title: 'Playground',
+      icon: 'science',
+      badge: 'Optional',
+      summary: 'Run live chat requests as a selected user and inspect the exact request/response path from the client to the upstream router.',
+      details: [
+        {
+          label: 'User, Plan & Client API Key',
+          text: 'Pick a user from the latest 10 (searchable) to auto-fill their active API key and assigned plan, or paste a client API key to auto-match the user. The key can be shown/hidden and is saved locally.',
+        },
+        {
+          label: 'Model & Capabilities',
+          text: 'Choose a model allowed by the selected plan (searchable), or enter a model ID when none are listed. The summary shows context window and any RPM/token limits; capability chips (Text, Code, Vision, etc.) auto-select from the model.',
+        },
+        {
+          label: 'Live Chat & Usage',
+          text: 'Send a prompt with Enter (Shift+Enter for a new line). Each reply shows the model, latency, HTTP status, and input/output/cache/total tokens; the session usage summary and context window update as you chat.',
+        },
+        {
+          label: 'Request Inspector',
+          text: 'From User API shows Request & Payload and Headers. To Upstream Router shows Provider config, Headers, and Payload, including the resolved provider, fallback chain, base URL, masked token, upstream model/URL, timeout, and proxy details when available.',
+        },
+        {
+          label: 'Response Inspector & Logs',
+          text: 'From Upstream shows Actual Response and Upstream Headers; To User API shows Full Response and Response Headers. The Logs tab keeps the latest exchange plus per-message request/response/error logs, and Clear conversation resets the session.',
+        },
+      ],
+      tab: 'playground',
+      actionLabel: 'Open Playground',
+    },
+    {
+      number: '06',
       title: 'API Endpoints & Usage',
       icon: 'api',
       summary: 'Copy your /v1 Base URL & API keys to connect apps, and monitor live traffic and costs.',
@@ -228,7 +283,7 @@
       actionLabel: 'Open API Docs',
     },
     {
-      number: '06',
+      number: '07',
       title: 'Dev Tools & Bottom Settings',
       icon: 'settings',
       badge: 'Optional',
@@ -237,7 +292,7 @@
         {
           label: 'Dev Tools (Project)',
           tag: 'Optional',
-          text: 'Token Saver (RTK + Caveman compression), Playground (live chat testing with From User API & To Upstream Router views showing Provider config, baseUrl, masked token, Headers, and Payload), and CLI Tools (one-click config for Claude Code, Codex, OpenCode).',
+          text: 'Token Saver (RTK + Caveman compression) and CLI Tools (one-click config for Claude Code, Codex, OpenCode).',
         },
         {
           label: 'Settings (Bottom Sidebar)',
@@ -555,7 +610,7 @@
               <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-emerald-500/10 text-emerald-400">Required</span>
             </div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Providers &amp; Custom</div>
-            <div class="mt-0.5 text-xs text-text-muted">Connect, edit, add &amp; test models</div>
+            <div class="mt-0.5 text-xs text-text-muted">Connect, filter, test &amp; manage models/connections</div>
           </button>
 
           <div class="hidden md:flex justify-center text-text-subtle">
@@ -572,7 +627,7 @@
               <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-emerald-500/10 text-emerald-400">Required</span>
             </div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Projects, Analytics &amp; Plans</div>
-            <div class="mt-0.5 text-xs text-text-muted">Expand details, providers, plans &amp; limits</div>
+            <div class="mt-0.5 text-xs text-text-muted">Pause/resume, providers, analytics, plans, limits, exhaustion &amp; system message</div>
           </button>
 
           <div class="hidden md:flex justify-center text-text-subtle">
@@ -588,7 +643,7 @@
               <span class="font-code text-[11px] font-semibold text-brand-500">WORKSPACE</span>
             </div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">Open Project Card</div>
-            <div class="mt-0.5 text-xs text-text-muted">Unlock scoped project tabs</div>
+            <div class="mt-0.5 text-xs text-text-muted">Unlock scoped tabs: Pipe Models, Combos, Users &amp; Keys, Usage</div>
           </button>
         </div>
       </div>
@@ -644,7 +699,7 @@
         <div class="text-[11px] font-semibold uppercase tracking-wider text-text-subtle">
           Phase 3 — Client Integration, Dev Tools &amp; Global Settings
         </div>
-        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           <button
             type="button"
             onclick={() => openTabFromDiagram('users')}
@@ -660,22 +715,38 @@
 
           <button
             type="button"
+            onclick={() => openTabFromDiagram('playground')}
+            class="rounded-[10px] border border-brand-500/30 bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-code text-[11px] font-semibold text-brand-500">STEP 05</span>
+              <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-brand-500/10 text-brand-500">Optional</span>
+            </div>
+            <div class="mt-1.5 text-sm font-semibold text-text-main">Playground</div>
+            <div class="mt-0.5 text-xs text-text-muted">Live chat, request/response inspectors &amp; logs</div>
+          </button>
+
+          <button
+            type="button"
             onclick={() => openTabFromDiagram('api-docs')}
             class="rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
-            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 05 · CLIENTS</div>
+            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 06 · CLIENTS</div>
             <div class="mt-1.5 text-sm font-semibold text-text-main">/v1 Endpoints &amp; Usage</div>
             <div class="mt-0.5 text-xs text-text-muted">Copy Base URL, keys &amp; view Usage</div>
           </button>
 
           <button
             type="button"
-            onclick={() => openTabFromDiagram('playground')}
+            onclick={() => openTabFromDiagram('token-saver')}
             class="rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
-            <div class="font-code text-[11px] font-semibold text-brand-500">STEP 06 · DEV TOOLS</div>
-            <div class="mt-1.5 text-sm font-semibold text-text-main">Playground, Token Saver &amp; CLI</div>
-            <div class="mt-0.5 text-xs text-text-muted">Live test, RTK/Caveman, CLI setup</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-code text-[11px] font-semibold text-brand-500">STEP 07 · DEV TOOLS</span>
+              <span class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-brand-500/10 text-brand-500">Optional</span>
+            </div>
+            <div class="mt-1.5 text-sm font-semibold text-text-main">Token Saver &amp; CLI Tools</div>
+            <div class="mt-0.5 text-xs text-text-muted">RTK/Caveman compression &amp; one-click CLI setup</div>
           </button>
 
           <button

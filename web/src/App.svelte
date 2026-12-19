@@ -34,7 +34,6 @@
   import GlobalSettingsView from './components/GlobalSettingsView.svelte'
   import MediaWebView from './components/media/MediaWebView.svelte'
   import SettingsView from './components/SettingsView.svelte'
-  import PlansView from './components/plans/PlansView.svelte'
   import Sidebar from './components/Sidebar.svelte'
   import Toasts from './lib/ui/Toasts.svelte'
   import { notifications } from './lib/notifications'
@@ -47,7 +46,7 @@
   import { DEFAULT_TAB, parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
   import { PROVIDER_CATALOG, loadProviderCatalog } from './lib/providers'
   import { getIconPath } from './components/connections/types'
-  import { isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
+  import { GLOBAL_TABS, isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
   import { setHiddenNavEntries } from './lib/navVisibility.svelte'
   import { loadPinnedNavEntries } from './lib/navFavorites.svelte'
   import { setDisplayCurrency } from './lib/currency.svelte'
@@ -381,24 +380,6 @@
 
   const websiteScope = getWebsiteScope()
 
-  const GLOBAL_TABS = new Set<ActiveTab>([
-    'flow',
-    'connections',
-    'proxy-ip',
-    'database',
-    'media-embedding',
-    'media-image',
-    'media-tts',
-    'media-stt',
-    'media-video',
-    'media-systemone',
-    'media-web',
-    'projects',
-    'settings',
-    'global-settings',
-    'console-log',
-  ])
-
   $effect(() => {
     if (activeTab === 'login') return
     if (!websiteScope.isLoading && websiteScope.activeWebsite === null && !GLOBAL_TABS.has(activeTab)) {
@@ -522,7 +503,6 @@
     terminal: { title: 'Console Log', description: 'Live server console output' },
     settings: { title: 'Settings', description: 'Manage your preferences and configuration' },
     'global-settings': { title: 'Settings', description: 'Configure global defaults and test message' },
-    plans: { title: 'Plans', description: 'Reusable per-key quota and model limit plans' },
     jailbreak: { title: 'Persona', description: 'Per-model system-prompt injection and Gemini safety bypass' },
   }
 
@@ -915,8 +895,6 @@
               <ProfileSettingsView {settings} onRefresh={loadData} />
             {:else if activeTab === 'global-settings'}
               <GlobalSettingsView />
-            {:else if activeTab === 'plans'}
-              <PlansView />
             {:else if activeTab === 'jailbreak'}
               <JailbreakView />
             {/if}

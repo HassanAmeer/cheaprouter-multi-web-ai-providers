@@ -8,15 +8,15 @@ import {
 
 describe('pinned nav entries', () => {
   it('drops an id this build no longer draws', () => {
-    expect(normalizePinnedNav(['plans', 'not-an-entry', 'analytics'], NAV_ORDER)).toEqual([
-      'plans',
+    expect(normalizePinnedNav(['pipe-models', 'not-an-entry', 'analytics'], NAV_ORDER)).toEqual([
+      'pipe-models',
       'analytics',
     ])
   })
 
   it('keeps the order the ids arrived in and refuses a duplicate', () => {
-    expect(normalizePinnedNav(['plans', 'plans', 'analytics'], NAV_ORDER)).toEqual([
-      'plans',
+    expect(normalizePinnedNav(['pipe-models', 'pipe-models', 'analytics'], NAV_ORDER)).toEqual([
+      'pipe-models',
       'analytics',
     ])
   })
@@ -29,19 +29,19 @@ describe('pinned nav entries', () => {
   })
 
   it('reads a non-array as nothing pinned', () => {
-    expect(normalizePinnedNav('plans', NAV_ORDER)).toEqual([])
+    expect(normalizePinnedNav('pipe-models', NAV_ORDER)).toEqual([])
     expect(normalizePinnedNav(null, NAV_ORDER)).toEqual([])
     expect(normalizePinnedNav(undefined, NAV_ORDER)).toEqual([])
   })
 
   it('pins an entry that is not pinned yet', () => {
-    const next = togglePinnedNav([], 'plans', NAV_ORDER)
+    const next = togglePinnedNav([], 'pipe-models', NAV_ORDER)
     expect(next.pinned).toBe(true)
-    expect(next.ids).toEqual(['plans'])
+    expect(next.ids).toEqual(['pipe-models'])
   })
 
   it('unpins an entry that is already pinned', () => {
-    const next = togglePinnedNav(['plans', 'analytics'], 'plans', NAV_ORDER)
+    const next = togglePinnedNav(['pipe-models', 'analytics'], 'pipe-models', NAV_ORDER)
     expect(next.pinned).toBe(false)
     expect(next.ids).toEqual(['analytics'])
   })
@@ -56,7 +56,7 @@ describe('pinned nav entries', () => {
   })
 
   it('normalizes whatever it was handed before toggling', () => {
-    const next = togglePinnedNav(['plans', 'not-an-entry'], 'analytics', NAV_ORDER)
-    expect(next.ids).toEqual(['plans', 'analytics'])
+    const next = togglePinnedNav(['pipe-models', 'not-an-entry'], 'analytics', NAV_ORDER)
+    expect(next.ids).toEqual(['pipe-models', 'analytics'])
   })
 })

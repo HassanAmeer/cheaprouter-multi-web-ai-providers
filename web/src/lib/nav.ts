@@ -40,6 +40,37 @@ export interface NavGroup {
 export const ALWAYS_VISIBLE_NAV_IDS: readonly string[] = ['settings']
 
 /**
+ * Tabs that belong to the global (non-project) surface. The sidebar switches
+ * between two layouts: the global one (brand header, Flow/Providers/Media,
+ * Settings block) and the project one (project selector, CheapProxy/API/Dev
+ * Tools groups). The current page decides which layout is shown, so a project
+ * stays selected while the operator visits a global page without flipping the
+ * sidebar into project mode.
+ */
+export const GLOBAL_TABS: ReadonlySet<ActiveTab> = new Set<ActiveTab>([
+  'flow',
+  'connections',
+  'logs',
+  'proxy-ip',
+  'database',
+  'media-embedding',
+  'media-image',
+  'media-tts',
+  'media-stt',
+  'media-video',
+  'media-systemone',
+  'media-web',
+  'projects',
+  'settings',
+  'global-settings',
+  'console-log',
+])
+
+export function isGlobalTab(tab: ActiveTab): boolean {
+  return GLOBAL_TABS.has(tab)
+}
+
+/**
  * The entries a deployment hides out of the box. Everything else the sidebar
  * draws is visible until an operator turns it off; these are the exceptions, and
  * the Settings panel offers every entry — hideable or not — for arrangement.
@@ -89,7 +120,6 @@ export const NAV_GROUPS: NavGroup[] = [
     entries: [
       { kind: 'link', id: 'combos', label: 'Combos', icon: 'layers' },
       { kind: 'link', id: 'pipe-models', label: 'Pipe Models', icon: 'alt_route' },
-      { kind: 'link', id: 'plans', label: 'Limits Bank', icon: 'wallet' },
       { kind: 'link', id: 'users', label: 'Users & Keys', icon: 'group' },
       { kind: 'link', id: 'analytics', label: 'Usage', icon: 'bar_chart' },
     ],
