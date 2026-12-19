@@ -167,7 +167,7 @@
 
       if (apiKey.trim()) {
         const trimmed = apiKey.trim()
-        const matchedKey = allApiKeys.find((k) => k.key === trimmed)
+        const matchedKey = await api.lookupApiKey(trimmed).catch(() => null)
         let matchedUser =
           (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
           allUsers.find((u) => u.apiKey === trimmed)
@@ -351,7 +351,8 @@
       }
     }
     const activeKey = userKeys.find((k) => k.isActive) || userKeys[0]
-    apiKey = activeKey?.key || u.apiKey || ''
+    const revealed = activeKey?.id ? await api.revealApiKey(activeKey.id).catch(() => null) : null
+    apiKey = revealed?.key || u.apiKey || ''
     saveKey()
     selectedPlanId = resolveUserPlanId(u)
     if (visibleModelOptions.length > 0 && !visibleModelOptions.some((m) => m.id === model)) {
@@ -373,16 +374,7 @@
     lookingUpUserByKey = true
     keyLookupTimer = setTimeout(async () => {
       try {
-        let keysList = allApiKeys
-        let matchedKey = keysList.find((k) => k.key === trimmed)
-        if (!matchedKey) {
-          const freshKeys = await api.getApiKeys().catch(() => null)
-          if (Array.isArray(freshKeys)) {
-            allApiKeys = freshKeys
-            keysList = freshKeys
-            matchedKey = keysList.find((k) => k.key === trimmed)
-          }
-        }
+        const matchedKey = await api.lookupApiKey(trimmed).catch(() => null)
         let matchedUser =
           (matchedKey?.userId ? allUsers.find((u) => u.id === matchedKey.userId) : undefined) ||
           allUsers.find((u) => u.apiKey === trimmed)

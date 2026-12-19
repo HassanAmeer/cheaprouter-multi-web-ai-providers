@@ -258,6 +258,8 @@ export interface APIKey {
    * cannot be recovered — the UI falls back to `keyDisplay` in both cases.
    */
   key: string
+  /** True when the row still has a stored secret that can be revealed. */
+  hasKey?: boolean
   name: string | null
   machineId: string | null
   isActive: number
@@ -841,7 +843,6 @@ export interface ProviderNode {
  */
 export interface ProviderNodeLimits {
   rpm: number
-  tpm: number
   concurrency: number
   tokenQuota: number
   queueTimeoutMs: number
@@ -860,7 +861,6 @@ export interface ProviderNodeLimits {
  */
 export interface ProviderNodeLimitsPatch {
   rpm?: number
-  tpm?: number
   concurrency?: number
   tokenQuota?: number
   queueTimeoutMs?: number
@@ -1941,7 +1941,21 @@ export const api = {
     }>('/api/models/meta'),
 
   // API Keys
-  getApiKeys: () => request<APIKey[]>('/api/keys'),
+  /**
+   * Key list. Secrets are masked unless `includeSecrets` is explicitly set;
+   * prefer `revealApiKey` when only one key is needed.
+   */
+  getApiKeys: (includeSecrets = false) =>
+    request<APIKey[]>(`/api/keys${includeSecrets ? '?includeSecrets=1' : ''}`),
+  revealApiKey: (id: string) =>
+    request<{ id: string; key: string; keyDisplay: string }>(
+      `/api/keys/${encodeURIComponent(id)}/reveal`,
+    ),
+  lookupApiKey: (key: string) =>
+    request<{ found: boolean; id: string; userId: string | null; name: string | null; keyDisplay: string }>(
+      '/api/keys/lookup',
+      { method: 'POST', body: JSON.stringify({ key }) },
+    ),
   createApiKey: (payload: {
     name?: string
     machineId?: string

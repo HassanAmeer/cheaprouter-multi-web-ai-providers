@@ -57,8 +57,12 @@
     if (stored) {
       activeApiKey = stored
     } else {
-      const active = (apiKeys || []).find((k) => k.isActive !== 0 && k.key)
-      if (active?.key) activeApiKey = active.key
+      const active = (apiKeys || []).find((k) => k.isActive !== 0 && k.hasKey !== false)
+      if (active?.id) {
+        void api.revealApiKey(active.id).then((revealed) => {
+          if (revealed?.key) activeApiKey = revealed.key
+        }).catch(() => {})
+      }
     }
     if (typeof window !== 'undefined') {
       localEndpoint = window.location.origin

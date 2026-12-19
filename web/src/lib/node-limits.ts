@@ -18,7 +18,6 @@ import type { ProviderNodeLimits, ProviderNodeLimitsPatch } from '../api/client'
  */
 export interface NodeLimitsDraft {
   rpm: string | number
-  tpm: string | number
   concurrency: string | number
   tokenQuota: string | number
   queueTimeoutMs: string | number
@@ -28,7 +27,6 @@ export interface NodeLimitsDraft {
 /** Every field empty: a node that has never been limited. */
 export const EMPTY_NODE_LIMITS: NodeLimitsDraft = {
   rpm: '',
-  tpm: '',
   concurrency: '',
   tokenQuota: '',
   queueTimeoutMs: '',
@@ -46,7 +44,6 @@ export function nodeLimitsDraftOf(limits?: ProviderNodeLimits | null): NodeLimit
   const count = (value: number) => (value > 0 ? String(value) : '')
   return {
     rpm: count(limits.rpm),
-    tpm: count(limits.tpm),
     concurrency: count(limits.concurrency),
     tokenQuota: count(limits.tokenQuota),
     queueTimeoutMs: count(limits.queueTimeoutMs),
@@ -68,7 +65,6 @@ export function nodeLimitsDraftOf(limits?: ProviderNodeLimits | null): NodeLimit
 export function nodeLimitsPatchOf(draft: NodeLimitsDraft): ProviderNodeLimitsPatch {
   return {
     rpm: countOf(draft.rpm),
-    tpm: countOf(draft.tpm),
     concurrency: countOf(draft.concurrency),
     tokenQuota: countOf(draft.tokenQuota),
     queueTimeoutMs: countOf(draft.queueTimeoutMs),
@@ -84,7 +80,6 @@ export function nodeLimitsPatchOf(draft: NodeLimitsDraft): ProviderNodeLimitsPat
 export function hasAnyNodeLimit(draft: NodeLimitsDraft): boolean {
   return (
     countOf(draft.rpm) > 0 ||
-    countOf(draft.tpm) > 0 ||
     countOf(draft.concurrency) > 0 ||
     countOf(draft.tokenQuota) > 0 ||
     countOf(draft.queueTimeoutMs) > 0 ||
@@ -100,7 +95,6 @@ export function hasAnyNodeLimit(draft: NodeLimitsDraft): boolean {
 export function hasAnyNodeLimitPatch(patch: ProviderNodeLimitsPatch): boolean {
   return (
     (patch.rpm ?? 0) > 0 ||
-    (patch.tpm ?? 0) > 0 ||
     (patch.concurrency ?? 0) > 0 ||
     (patch.tokenQuota ?? 0) > 0 ||
     (patch.queueTimeoutMs ?? 0) > 0 ||
@@ -113,12 +107,10 @@ export function nodeLimitsSummary(draft: NodeLimitsDraft): string {
   if (!hasAnyNodeLimit(draft)) return 'Unlimited'
   const parts: string[] = []
   const rpm = countOf(draft.rpm)
-  const tpm = countOf(draft.tpm)
   const concurrency = countOf(draft.concurrency)
   const queueTimeoutMs = countOf(draft.queueTimeoutMs)
   const tokenQuota = countOf(draft.tokenQuota)
   if (rpm > 0) parts.push(`${rpm} rpm`)
-  if (tpm > 0) parts.push(`${compactCount(tpm)} tpm`)
   if (concurrency > 0) parts.push(`${concurrency} conc`)
   if (queueTimeoutMs > 0) parts.push(`${queueTimeoutMs} ms queue`)
   if (tokenQuota > 0) parts.push(`${compactCount(tokenQuota)} tok`)

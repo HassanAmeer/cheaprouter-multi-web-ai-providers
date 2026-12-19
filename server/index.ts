@@ -226,6 +226,7 @@ db.exec(`
     costMicros INTEGER NOT NULL DEFAULT 0,
     latencyMs INTEGER NOT NULL DEFAULT 0,
     status INTEGER NOT NULL DEFAULT 200,
+    comboName TEXT,
     createdAt TEXT NOT NULL
   );
 
@@ -233,38 +234,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_usage_logs_user ON usage_logs(userId);
   CREATE INDEX IF NOT EXISTS idx_usage_logs_model ON usage_logs(model);
   CREATE INDEX IF NOT EXISTS idx_usage_logs_provider ON usage_logs(provider);
-
-  -- Token pools live in the JSON of limits resources. Consume them from the
-  -- single place every lane writes: usage_logs. Matching covers a limit scoped
-  -- to the user itself or to the project (subdomain) that user belongs to.
-  CREATE TRIGGER IF NOT EXISTS trg_limits_consume_usage
-  AFTER INSERT ON usage_logs
-  WHEN NEW.status >= 200 AND NEW.status < 400 AND (NEW.promptTokens + NEW.completionTokens) > 0
-  BEGIN
-    UPDATE resources
-    SET data = json_set(
-        data,
-        '$.consumedTokens',
-        COALESCE(json_extract(data, '$.consumedTokens'), 0) + NEW.promptTokens + NEW.completionTokens
-      ),
-      updatedAt = NEW.createdAt
-    WHERE collection = 'limits'
-      AND (
-        json_extract(data, '$.userId') = NEW.userId
-        OR json_extract(data, '$.userId') = (SELECT subdomain FROM users WHERE id = NEW.userId)
-        OR json_extract(data, '$.userId') IN (
-          SELECT id FROM users
-          WHERE subdomain = (SELECT subdomain FROM users WHERE id = NEW.userId)
-            AND COALESCE(subdomain, '') <> ''
-        )
-      )
-      AND (
-        lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.model)
-        OR lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.provider || '/' || NEW.model)
-        OR lower(COALESCE(json_extract(data, '$.providerId'), '') || '/' || COALESCE(json_extract(data, '$.targetId'), ''))
-          = lower(NEW.provider || '/' || NEW.model)
-      );
-  END;
 
   CREATE TABLE IF NOT EXISTS cache_entries (
     id TEXT PRIMARY KEY,
@@ -306,6 +275,14 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_rate_limit_events_bucket_ts ON rate_limit_events(bucket, ts);
   CREATE INDEX IF NOT EXISTS idx_rate_limit_events_ts ON rate_limit_events(ts);
+
+  CREATE TABLE IF NOT EXISTS concurrency_slots (
+    bucket TEXT NOT NULL,
+    slot TEXT PRIMARY KEY,
+    expiresAt INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_concurrency_slots_bucket ON concurrency_slots(bucket, expiresAt);
 `)
 
 // Older databases predate these columns even though the API already reads and
@@ -324,6 +301,60 @@ for (const [column, definition] of [
   }
 }
 db.exec('CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(keyHash)')
+
+for (const [column, definition] of [['comboName', 'TEXT']] as const) {
+  const columns = db.query('PRAGMA table_info(usage_logs)').all() as Array<{ name?: string }>
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE usage_logs ADD COLUMN ${column} ${definition}`)
+  }
+}
+
+// Token pools live in the JSON of limits resources. Consume them from the one
+// place every lane writes: usage_logs. Model limits match the resolved model,
+// combo limits match the combo name recorded at routing time. Matching covers a
+// limit scoped to the user itself or to the project (subdomain) it belongs to.
+// Recreated on boot so definition upgrades apply to existing databases.
+db.exec(`
+  DROP TRIGGER IF EXISTS trg_limits_consume_usage;
+  CREATE TRIGGER trg_limits_consume_usage
+  AFTER INSERT ON usage_logs
+  WHEN NEW.status >= 200 AND NEW.status < 400 AND (NEW.promptTokens + NEW.completionTokens) > 0
+  BEGIN
+    UPDATE resources
+    SET data = json_set(
+        data,
+        '$.consumedTokens',
+        COALESCE(json_extract(data, '$.consumedTokens'), 0) + NEW.promptTokens + NEW.completionTokens
+      ),
+      updatedAt = NEW.createdAt
+    WHERE collection = 'limits'
+      AND (
+        json_extract(data, '$.userId') = NEW.userId
+        OR json_extract(data, '$.userId') = (SELECT subdomain FROM users WHERE id = NEW.userId)
+        OR json_extract(data, '$.userId') IN (
+          SELECT id FROM users
+          WHERE subdomain = (SELECT subdomain FROM users WHERE id = NEW.userId)
+            AND COALESCE(subdomain, '') <> ''
+        )
+      )
+      AND (
+        (
+          COALESCE(json_extract(data, '$.targetType'), 'model') = 'combo'
+          AND NEW.comboName IS NOT NULL
+          AND lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.comboName)
+        )
+        OR (
+          COALESCE(json_extract(data, '$.targetType'), 'model') <> 'combo'
+          AND (
+            lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.model)
+            OR lower(COALESCE(json_extract(data, '$.targetId'), '')) = lower(NEW.provider || '/' || NEW.model)
+            OR lower(COALESCE(json_extract(data, '$.providerId'), '') || '/' || COALESCE(json_extract(data, '$.targetId'), ''))
+              = lower(NEW.provider || '/' || NEW.model)
+          )
+        )
+      );
+  END;
+`)
 
 // Cache entries gained a stored response and lifetime so the semantic cache
 // can actually serve hits instead of only counting rows.
@@ -559,43 +590,52 @@ function finalizeResponseBody(response: Response, release: () => void): Response
   })
 }
 
-type ConcurrencyWaiter = {
-  resolve: (release: (() => void) | null) => void
-  timer: ReturnType<typeof setTimeout> | null
-}
+// Concurrency slots are leases in SQLite rather than process memory: multiple
+// gateway instances sharing one database must see the same in-flight count, and
+// a crashed process must release its slots via expiry instead of leaking them.
+const CONCURRENCY_LEASE_MS = 10 * 60_000
+const CONCURRENCY_HEARTBEAT_MS = 20_000
+const CONCURRENCY_POLL_MS = 150
 
-type ConcurrencyBucket = {
-  active: number
-  waiters: ConcurrencyWaiter[]
-}
-
-const concurrencyBuckets = new Map<string, ConcurrencyBucket>()
-
-function bucketFor(key: string): ConcurrencyBucket {
-  let bucket = concurrencyBuckets.get(key)
-  if (!bucket) {
-    bucket = { active: 0, waiters: [] }
-    concurrencyBuckets.set(key, bucket)
-  }
-  return bucket
-}
-
-function makeConcurrencyRelease(key: string): () => void {
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    const bucket = bucketFor(key)
-    bucket.active = Math.max(0, bucket.active - 1)
-    while (bucket.waiters.length > 0) {
-      const waiter = bucket.waiters.shift() as ConcurrencyWaiter
-      if (waiter.timer) clearTimeout(waiter.timer)
-      bucket.active += 1
-      waiter.resolve(makeConcurrencyRelease(key))
-      break
+function tryAcquireConcurrencySlot(key: string, limit: number): (() => void) | null {
+  let release: (() => void) | null = null
+  db.transaction(() => {
+    const now = Date.now()
+    db.prepare('DELETE FROM concurrency_slots WHERE expiresAt <= ?').run(now)
+    const row = db
+      .query('SELECT COUNT(*) AS cnt FROM concurrency_slots WHERE bucket = ?')
+      .get(key) as { cnt?: number } | null
+    if (Number(row?.cnt || 0) >= limit) return
+    const slot = randomUUID()
+    db.prepare('INSERT INTO concurrency_slots (bucket, slot, expiresAt) VALUES (?, ?, ?)').run(
+      key,
+      slot,
+      now + CONCURRENCY_LEASE_MS,
+    )
+    const heartbeat = setInterval(() => {
+      try {
+        db.prepare('UPDATE concurrency_slots SET expiresAt = ? WHERE slot = ?').run(
+          Date.now() + CONCURRENCY_LEASE_MS,
+          slot,
+        )
+      } catch {
+        // A failed heartbeat only shortens the lease; the release still runs.
+      }
+    }, CONCURRENCY_HEARTBEAT_MS)
+    heartbeat.unref?.()
+    let released = false
+    release = () => {
+      if (released) return
+      released = true
+      clearInterval(heartbeat)
+      try {
+        db.prepare('DELETE FROM concurrency_slots WHERE slot = ?').run(slot)
+      } catch {
+        // Expiry will clean it up.
+      }
     }
-    if (bucket.active === 0 && bucket.waiters.length === 0) concurrencyBuckets.delete(key)
-  }
+  })()
+  return release
 }
 
 function acquireConcurrencySlot(
@@ -604,25 +644,24 @@ function acquireConcurrencySlot(
   timeoutMs = 0,
 ): Promise<(() => void) | null> {
   if (!(limit > 0)) return Promise.resolve(() => {})
-  const bucket = bucketFor(key)
-  if (bucket.active < limit) {
-    bucket.active += 1
-    return Promise.resolve(makeConcurrencyRelease(key))
-  }
+  const immediate = tryAcquireConcurrencySlot(key, limit)
+  if (immediate) return Promise.resolve(immediate)
+  if (!(timeoutMs > 0)) return Promise.resolve(null)
   return new Promise((resolve) => {
-    const waiter: ConcurrencyWaiter = { resolve, timer: null }
-    if (timeoutMs > 0) {
-      waiter.timer = setTimeout(() => {
-        const index = bucket.waiters.indexOf(waiter)
-        if (index !== -1) bucket.waiters.splice(index, 1)
+    const deadline = Date.now() + timeoutMs
+    const timer = setInterval(() => {
+      const slot = tryAcquireConcurrencySlot(key, limit)
+      if (slot) {
+        clearInterval(timer)
+        resolve(slot)
+        return
+      }
+      if (Date.now() >= deadline) {
+        clearInterval(timer)
         resolve(null)
-        if (bucket.active === 0 && bucket.waiters.length === 0) concurrencyBuckets.delete(key)
-      }, timeoutMs)
-    } else {
-      resolve(null)
-      return
-    }
-    bucket.waiters.push(waiter)
+      }
+    }, CONCURRENCY_POLL_MS)
+    timer.unref?.()
   })
 }
 
@@ -1644,13 +1683,18 @@ function findApiKeyRow(rawKey: string): Record<string, unknown> | null {
   return db.query('SELECT * FROM api_keys WHERE key = ?').get(rawKey) as Record<string, unknown> | null
 }
 
-/** Decrypts a key row for the authenticated dashboard UI. */
-function hydrateApiKeyRow(row: Record<string, unknown>): Record<string, unknown> {
-  const key = decryptApiKey(row.key)
+/**
+ * Shapes a key row for the authenticated dashboard UI. The list endpoint is
+ * masked by default; the plaintext is only returned by the explicit reveal
+ * endpoint (or the one-time create/rotate responses).
+ */
+function hydrateApiKeyRow(row: Record<string, unknown>, reveal = false): Record<string, unknown> {
+  const key = reveal ? decryptApiKey(row.key) : ''
   const { keyHash: _keyHash, ...rest } = row
   return {
     ...rest,
     key,
+    hasKey: Boolean(row.key),
     keyDisplay: String(row.keyDisplay || (key ? maskKey(key) : '')),
   }
 }
@@ -4968,7 +5012,7 @@ Bun.serve({
               0,
             )
             db.prepare(
-              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               userRow?.id ? String(userRow.id) : null,
@@ -4982,6 +5026,7 @@ Bun.serve({
               audioCostMicros,
               latencyMs,
               upstreamRes.status,
+              String(matchedCombo?.name || '') || null,
               new Date().toISOString(),
             )
           } catch {
@@ -5030,6 +5075,7 @@ Bun.serve({
             apiKeyId: keyRow?.id,
             provider: resolvedProviderId || 'direct',
             model: resolvedModelId || requestedModel,
+            comboName: String(matchedCombo?.name || ''),
             grantUid,
             grants: activeGrants,
             latencyMs,
@@ -5086,7 +5132,7 @@ Bun.serve({
             completionTokens,
           )
           db.prepare(
-            'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           ).run(
             `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             userRow?.id ? String(userRow.id) : null,
@@ -5100,6 +5146,7 @@ Bun.serve({
             costMicros,
             latencyMs,
             upstreamRes.status,
+            String(matchedCombo?.name || '') || null,
             nowIso,
           )
           if (upstreamRes.ok && userRow?.id && totalTokensUsed > 0) {
@@ -6248,7 +6295,9 @@ Bun.serve({
     if (pathname === '/api/keys') {
       if (method === 'GET') {
         const rows = db.query('SELECT * FROM api_keys ORDER BY createdAt DESC').all() as Array<Record<string, unknown>>
-        return json(rows.map(hydrateApiKeyRow))
+        // Secrets are opt-in; the dashboard list only needs display metadata.
+        const includeSecrets = url.searchParams.get('includeSecrets') === '1'
+        return json(rows.map((row) => hydrateApiKeyRow(row, includeSecrets)))
       }
       if (method === 'POST') {
         const body = await readBody(req)
@@ -6290,6 +6339,37 @@ Bun.serve({
       const parts = rest.split('/')
       const keyId = decodeURIComponent(parts[0] || '')
       const action = parts[1] || ''
+
+      // Identifies the owner of a key the operator already holds, without
+      // ever sending a stored secret back in a list response.
+      if (keyId === 'lookup' && method === 'POST') {
+        const body = await readBody(req)
+        const rawKey = typeof body.key === 'string' ? body.key.trim() : ''
+        const row = rawKey ? findApiKeyRow(rawKey) : null
+        if (!row) return json({ found: false }, 404)
+        return json({
+          found: true,
+          id: String(row.id || ''),
+          userId: row.userId ? String(row.userId) : null,
+          name: row.name ? String(row.name) : null,
+          keyDisplay: String(row.keyDisplay || maskKey(rawKey)),
+        })
+      }
+
+      // Explicit, per-key reveal for the copy/eye actions and for the media
+      // example cards that need the real secret to call the gateway.
+      if (action === 'reveal' && method === 'GET') {
+        const row = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as
+          | Record<string, unknown>
+          | null
+        if (!row) return json({ error: 'api key not found' }, 404)
+        const key = decryptApiKey(row.key)
+        return json({
+          id: keyId,
+          key,
+          keyDisplay: String(row.keyDisplay || (key ? maskKey(key) : '')),
+        })
+      }
 
       if (action === 'toggle' && method === 'PUT') {
         const row = db.query('SELECT isActive FROM api_keys WHERE id = ?').get(keyId) as { isActive: number } | null
@@ -6343,20 +6423,59 @@ Bun.serve({
       }
 
       if (action === 'policy') {
+        const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as
+          | Record<string, unknown>
+          | null
+        if (!keyRow) return json({ error: 'api key not found' }, 404)
+        const policyView = () => {
+          const row = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<
+            string,
+            unknown
+          >
+          return {
+            id: keyId,
+            rateLimitRpm: Number(row.rateLimitRpm || 0),
+            rateLimitConcurrency: Number(row.rateLimitConcurrency || 0),
+            tokenQuota: Number(row.tokenQuota || 0),
+            contextLimit: Number(row.contextLimit || 0),
+            queueTimeoutMs: Number(row.queueTimeoutMs || 0),
+            expiresAt: row.expiresAt ?? null,
+            planId: row.planId ?? null,
+            allowedModels: row.allowedModels ?? null,
+          }
+        }
         if (method === 'GET') {
-          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-policy', keyId) as { data: string } | null
-          return json(row ? parseResourceData(row.data) : {})
+          return json(policyView())
         }
         if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
           const body = await readBody(req)
-          const now = new Date().toISOString()
-          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
-            'api-key-policy',
+          const num = (value: unknown, fallback: unknown): number => {
+            if (value === undefined) return Math.max(0, Number(fallback || 0))
+            const n = Number(value)
+            return Number.isFinite(n) ? Math.max(0, n) : Math.max(0, Number(fallback || 0))
+          }
+          db.prepare(
+            `UPDATE api_keys SET rateLimitRpm = ?, rateLimitConcurrency = ?, tokenQuota = ?,
+             contextLimit = ?, queueTimeoutMs = ?, expiresAt = ?, planId = ?, allowedModels = ?
+             WHERE id = ?`,
+          ).run(
+            num(body.rateLimitRpm, keyRow.rateLimitRpm),
+            num(body.rateLimitConcurrency, keyRow.rateLimitConcurrency),
+            num(body.tokenQuota, keyRow.tokenQuota),
+            num(body.contextLimit, keyRow.contextLimit),
+            num(body.queueTimeoutMs, keyRow.queueTimeoutMs),
+            body.expiresAt !== undefined ? (body.expiresAt ? String(body.expiresAt) : null) : keyRow.expiresAt,
+            body.planId !== undefined ? (body.planId ? String(body.planId) : null) : keyRow.planId,
+            body.allowedModels !== undefined
+              ? Array.isArray(body.allowedModels)
+                ? JSON.stringify(body.allowedModels)
+                : body.allowedModels
+                  ? String(body.allowedModels)
+                  : null
+              : keyRow.allowedModels,
             keyId,
-            JSON.stringify(body),
-            now,
           )
-          return json({ success: true, ...body })
+          return json({ success: true, ...policyView() })
         }
       }
 
@@ -6476,17 +6595,109 @@ Bun.serve({
         ? decodeURIComponent(ttsVoicesMatch[1])
         : String(url.searchParams.get('provider') || 'edge-tts')
       if (provider !== 'edge-tts' && provider !== 'local-device') {
-        return json(
-          {
-            provider,
-            languages: [],
-            byLang: {},
-            error:
-              `Live voice listing for "${provider}" needs that provider's API executor. ` +
-              'Enter the voice id manually, or configure a connection that supports /v1/audio/voices.',
-          },
-          501,
+        // Ask the configured upstream for its real voice list instead of
+        // pretending every provider but edge-tts is unsupported.
+        const resolved = await resolvePassthroughProvider(provider)
+        const conn = resolved.conns[0] ?? null
+        const psd = {
+          ...(resolved.node?.providerSpecificData && typeof resolved.node.providerSpecificData === 'object'
+            ? (resolved.node.providerSpecificData as Record<string, unknown>)
+            : {}),
+          ...(conn?.providerSpecificData && typeof conn.providerSpecificData === 'object'
+            ? (conn.providerSpecificData as Record<string, unknown>)
+            : {}),
+        }
+        const baseUrl = String(
+          resolved.conns.find((c) => String(c.baseUrl || '').trim())?.baseUrl ||
+            resolved.node?.baseUrl ||
+            '',
         )
+          .trim()
+          .replace(/\/+$/, '')
+        const voicesPath = String(psd.voicesPath || psd.voicesUrl || '/audio/voices').trim()
+        const target = /^https?:\/\//i.test(voicesPath)
+          ? voicesPath
+          : baseUrl
+            ? `${baseUrl}${voicesPath.startsWith('/') ? voicesPath : `/${voicesPath}`}`
+            : ''
+        if (!target) {
+          return json(
+            {
+              provider,
+              languages: [],
+              byLang: {},
+              error:
+                `No base URL configured for "${provider}". Add a provider connection first, ` +
+                'or enter the voice id manually.',
+            },
+            400,
+          )
+        }
+        const upstreamKey = String(conn?.apiKey || conn?.cookie || resolved.node?.apiKey || '').trim()
+        const headers = {
+          Accept: 'application/json',
+          ...resolveUpstreamAuthHeaders(resolved.node, conn, upstreamKey),
+        }
+        try {
+          const upstreamRes = await fetchWithProviderProxy(
+            resolved.providerId || provider,
+            target,
+            { headers, signal: AbortSignal.timeout(15_000) },
+            !upstreamKey,
+          )
+          if (!upstreamRes.ok) {
+            const detail = await upstreamRes.text().catch(() => '')
+            return json(
+              {
+                provider,
+                languages: [],
+                byLang: {},
+                error:
+                  `Upstream voice listing failed (HTTP ${upstreamRes.status})` +
+                  (detail ? `: ${detail.slice(0, 300)}` : ''),
+              },
+              502,
+            )
+          }
+          const payload = (await upstreamRes.json().catch(() => null)) as unknown
+          const entries = normalizeVoiceEntries(payload)
+          const voiceByLang: Record<
+            string,
+            { code: string; name: string; voices: Array<{ id: string; name: string }> }
+          > = {}
+          for (const entry of entries) {
+            const code = entry.language || 'all'
+            if (!voiceByLang[code]) {
+              voiceByLang[code] = {
+                code,
+                name: code === 'all' ? 'All voices' : `${voiceLanguageLabel(code)} (${code})`,
+                voices: [],
+              }
+            }
+            voiceByLang[code].voices.push({ id: entry.id, name: entry.name })
+          }
+          return json({
+            provider,
+            languages: Object.values(voiceByLang).sort((a, b) => a.name.localeCompare(b.name)),
+            byLang: voiceByLang,
+            ...(entries.length === 0
+              ? {
+                  error:
+                    'Upstream responded but no voices were recognised. Enter the voice id manually.',
+                }
+              : {}),
+          })
+        } catch (err) {
+          return json(
+            {
+              provider,
+              languages: [],
+              byLang: {},
+              error: `Voice listing failed: ${err instanceof Error ? err.message : 'upstream error'}`,
+            },
+            502,
+          )
+        }
       }
       const edgeVoices = [
         'en-US-AriaNeural',
@@ -12919,6 +13130,7 @@ function recordUsageEvent(ctx: {
   apiKeyId?: unknown
   provider: string
   model: string
+  comboName?: string
   promptTokens?: number
   completionTokens?: number
   latencyMs: number
@@ -12932,7 +13144,7 @@ function recordUsageEvent(ctx: {
   try {
     const costMicros = estimateCostMicros(getAllSettings(), ctx.provider || 'direct', ctx.model || 'media', promptTokens, completionTokens)
     db.prepare(
-      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)',
+      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)',
     ).run(
       `ul_${Date.now()}_${randomBytes(4).toString('hex')}`,
       ctx.userId ? String(ctx.userId) : null,
@@ -12944,6 +13156,7 @@ function recordUsageEvent(ctx: {
       costMicros,
       ctx.latencyMs,
       ctx.status,
+      String(ctx.comboName || '') || null,
       nowIso,
     )
     if (ctx.userId && billable > 0) {
@@ -12960,6 +13173,75 @@ function recordUsageEvent(ctx: {
     }
   } catch {
     // Usage accounting is best effort and must never fail the request.
+  }
+}
+
+/**
+ * Normalizes the many voice-list shapes providers return (OpenAI, ElevenLabs,
+ * Google, Azure-style and generic arrays) into one flat list.
+ */
+function normalizeVoiceEntries(
+  payload: unknown,
+): Array<{ id: string; name: string; language?: string }> {
+  const out: Array<{ id: string; name: string; language?: string }> = []
+  const seen = new Set<string>()
+  const push = (id: unknown, name: unknown, language: unknown): void => {
+    const voiceId = String(id ?? '').trim()
+    if (!voiceId || seen.has(voiceId)) return
+    seen.add(voiceId)
+    const lang = String(language ?? '').trim()
+    out.push({
+      id: voiceId,
+      name: String(name ?? voiceId).trim() || voiceId,
+      ...(lang ? { language: lang } : {}),
+    })
+  }
+  const readLanguage = (entry: Record<string, unknown>): unknown => {
+    const labels = entry.labels && typeof entry.labels === 'object' ? (entry.labels as Record<string, unknown>) : {}
+    const codes = Array.isArray(entry.languageCodes) ? entry.languageCodes : []
+    return (
+      entry.language ||
+      entry.locale ||
+      entry.languageCode ||
+      entry.language_code ||
+      codes[0] ||
+      labels.language ||
+      labels.locale ||
+      ''
+    )
+  }
+  const walk = (value: unknown, fromVoices = false): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, fromVoices)
+      return
+    }
+    if (!value || typeof value !== 'object') return
+    const obj = value as Record<string, unknown>
+    const explicitId = obj.voice_id ?? obj.voiceId ?? obj.id
+    // Google-style voice entries only carry `name` (the full voice id) plus
+    // language codes, so a name inside a `voices` array also counts as an id.
+    const nameOnlyVoice = fromVoices && obj.name !== undefined
+    if (explicitId !== undefined || nameOnlyVoice) {
+      push(explicitId ?? obj.name, obj.name ?? obj.display_name, readLanguage(obj))
+      return
+    }
+    for (const key of ['data', 'voices', 'items', 'results', 'models']) {
+      if (obj[key] !== undefined) walk(obj[key], key === 'voices')
+    }
+    for (const nested of Object.values(obj)) {
+      if (nested && typeof nested === 'object') walk(nested)
+    }
+  }
+  walk(payload)
+  return out
+}
+
+function voiceLanguageLabel(code: string): string {
+  const lang = code.split(/[-_]/)[0]
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(lang) || lang
+  } catch {
+    return lang
   }
 }
 
@@ -13553,6 +13835,7 @@ async function recordStreamUsage(
     apiKeyId?: unknown
     provider: string
     model: string
+    comboName?: string
     grantUid: string
     grants: Array<Record<string, unknown>>
     latencyMs: number
@@ -13636,7 +13919,7 @@ async function recordStreamUsage(
   try {
     const costMicros = estimateCostMicros(getAllSettings(), ctx.provider, ctx.model, promptTokens, completionTokens)
     db.prepare(
-      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)',
+      'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)',
     ).run(
       `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       ctx.userId ? String(ctx.userId) : null,
@@ -13648,6 +13931,7 @@ async function recordStreamUsage(
       costMicros,
       ctx.latencyMs,
       200,
+      String(ctx.comboName || '') || null,
       nowIso,
     )
     if (ctx.userId && total > 0) {

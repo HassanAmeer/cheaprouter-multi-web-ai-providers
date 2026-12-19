@@ -19,10 +19,9 @@ const draft = (overrides: Partial<NodeLimitsDraft> = {}): NodeLimitsDraft => ({ 
 
 describe('nodeLimitsPatchOf', () => {
   it('sends numbers, not the strings the form holds', () => {
-    const patch = nodeLimitsPatchOf(draft({ rpm: '60', tpm: '90000', concurrency: '4', tokenQuota: '5000000', queueTimeoutMs: '15000' }))
+    const patch = nodeLimitsPatchOf(draft({ rpm: '60', concurrency: '4', tokenQuota: '5000000', queueTimeoutMs: '15000' }))
     assert.deepStrictEqual(patch, {
       rpm: 60,
-      tpm: 90000,
       concurrency: 4,
       tokenQuota: 5000000,
       queueTimeoutMs: 15000,
@@ -55,7 +54,6 @@ describe('a draft holding numbers from number inputs', () => {
   const typed = (): NodeLimitsDraft => ({
     ...EMPTY_NODE_LIMITS,
     rpm: 60,
-    tpm: 90000,
     concurrency: 4,
     tokenQuota: 5000000,
     queueTimeoutMs: 15000,
@@ -64,7 +62,6 @@ describe('a draft holding numbers from number inputs', () => {
   it('converts without throwing', () => {
     assert.deepStrictEqual(nodeLimitsPatchOf(typed()), {
       rpm: 60,
-      tpm: 90000,
       concurrency: 4,
       tokenQuota: 5000000,
       queueTimeoutMs: 15000,
@@ -74,7 +71,7 @@ describe('a draft holding numbers from number inputs', () => {
 
   it('summarises and gates the same as the string form', () => {
     assert.ok(hasAnyNodeLimit(typed()))
-    assert.strictEqual(nodeLimitsSummary(typed()), '60 rpm · 90k tpm · 4 conc · 15000 ms queue · 5M tok')
+    assert.strictEqual(nodeLimitsSummary(typed()), '60 rpm · 4 conc · 15000 ms queue · 5M tok')
   })
 
   it('treats 0, negatives and fractions as unlimited', () => {
@@ -87,7 +84,6 @@ describe('a draft holding numbers from number inputs', () => {
 describe('nodeLimitsDraftOf', () => {
   const limits = (overrides: Partial<ProviderNodeLimits> = {}): ProviderNodeLimits => ({
     rpm: 0,
-    tpm: 0,
     concurrency: 0,
     tokenQuota: 0,
     queueTimeoutMs: 0,
@@ -128,7 +124,7 @@ describe('nodeLimitsDraftOf', () => {
 describe('hasAnyNodeLimit', () => {
   it('is false for a node that was never limited', () => {
     assert.strictEqual(hasAnyNodeLimit(EMPTY_NODE_LIMITS), false)
-    assert.strictEqual(hasAnyNodeLimit(draft({ rpm: '0', tpm: '' })), false)
+    assert.strictEqual(hasAnyNodeLimit(draft({ rpm: '0' })), false)
   })
 
   it('is true for any ceiling or for an expiry on its own', () => {
@@ -157,7 +153,6 @@ describe('nodeLimitsSummary', () => {
 describe('nodeLimitsUsageSummary', () => {
   const base: ProviderNodeLimits = {
     rpm: 0,
-    tpm: 0,
     concurrency: 0,
     tokenQuota: 0,
     quotaResetId: 0,

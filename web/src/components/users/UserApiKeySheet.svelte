@@ -22,6 +22,7 @@
   let apiKeyExpiries = $state<Record<string, string>>({})
   let copiedId = $state<string | null>(null)
   let revealedKeyIds = $state<Record<string, boolean>>({})
+  let revealedKeys = $state<Record<string, string>>({})
   let togglingKeyId = $state<string | null>(null)
   let editingExpiryKeyId = $state<string | null>(null)
 
@@ -146,13 +147,25 @@
     }
   }
 
-  function toggleRevealKey(id: string) {
-    revealedKeyIds = { ...revealedKeyIds, [id]: !revealedKeyIds[id] }
+  async function toggleRevealKey(id: string) {
+    if (revealedKeyIds[id]) {
+      revealedKeyIds = { ...revealedKeyIds, [id]: false }
+      return
+    }
+    if (!revealedKeys[id]) {
+      const res = await api.revealApiKey(id).catch(() => null)
+      if (!res?.key) {
+        notifications.error('Could not reveal API key')
+        return
+      }
+      revealedKeys = { ...revealedKeys, [id]: res.key }
+    }
+    revealedKeyIds = { ...revealedKeyIds, [id]: true }
   }
 
   function formatKeyDisplay(k: APIKey): string {
     if (revealedKeyIds[k.id]) {
-      return k.key || k.keyDisplay || k.id
+      return revealedKeys[k.id] || k.keyDisplay || k.id
     }
     if (k.keyDisplay) return k.keyDisplay
     if (k.key) return `cr-••••••••••••${k.key.slice(-4)}`
@@ -175,9 +188,15 @@
     }
   }
 
-  async function copyText(text: string, id: string) {
+  async function copyText(_text: string, id: string) {
     try {
-      await navigator.clipboard.writeText(text)
+      const secret = revealedKeys[id] || (await api.revealApiKey(id).catch(() => null))?.key || ''
+      if (!secret) {
+        notifications.error('Could not copy API key')
+        return
+      }
+      revealedKeys = { ...revealedKeys, [id]: secret }
+      await navigator.clipboard.writeText(secret)
       copiedId = id
       setTimeout(() => (copiedId = null), 1500)
     } catch {
@@ -265,10 +284,10 @@
                   <div class="flex items-center justify-between gap-2">
                     <code
                       class="truncate font-code text-xs text-brand-300"
-                      title={revealedKeyIds[k.id] ? (k.key || k.keyDisplay || k.id) : 'Click eye to reveal'}
+                      title={revealedKeyIds[k.id] ? (revealedKeys[k.id] || k.keyDisplay || k.id) : 'Click eye to reveal'}
                     >{formatKeyDisplay(k)}</code>
                     <div class="flex items-center gap-1 shrink-0">
-                      {#if k.key}
+                      {#if k.hasKey !== false}
                         <button
                           type="button"
                           class="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-border bg-surface-1 text-text-muted hover:text-text-main cursor-pointer"
@@ -281,7 +300,7 @@
                       <button
                         type="button"
                         class="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-border bg-surface-1 text-text-muted hover:text-text-main cursor-pointer"
-                        onclick={() => copyText(k.key || k.keyDisplay || k.id, k.id)}
+                        onclick={() => copyText('', k.id)}
                         title="Copy key"
                       >
                         {#if copiedId === k.id}<Check class="h-3.5 w-3.5 text-emerald-400" />{:else}<Copy class="h-3.5 w-3.5" />{/if}

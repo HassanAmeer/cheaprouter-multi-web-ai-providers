@@ -421,8 +421,12 @@
 
   $effect(() => {
     if (apiKeys && apiKeys.length > 0) {
-      const active = apiKeys.find((k) => k.isActive === 1 && k.key)
-      if (active?.key) activeApiKey = active.key
+      const active = apiKeys.find((k) => k.isActive === 1 && k.hasKey !== false)
+      if (active?.id) {
+        api.revealApiKey(active.id).then((revealed) => {
+          if (revealed?.key) activeApiKey = revealed.key
+        }).catch(() => {})
+      }
     }
   })
 

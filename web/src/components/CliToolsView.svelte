@@ -16,6 +16,11 @@
 
   let { apiKeys = [] }: Props = $props()
 
+  // This screen writes real key material into CLI configs, so it is the one
+  // place that asks for secrets explicitly instead of receiving them in every
+  // dashboard list response.
+  let resolvedApiKeys = $state<APIKey[]>([])
+
   function definedEnvVars(
     env?: Record<string, string | undefined>
   ): Record<string, string> | undefined {
@@ -59,6 +64,9 @@
       localOrigin = window.location.origin
     }
     loadStatuses()
+    api.getApiKeys(true).then((keys) => {
+      if (Array.isArray(keys)) resolvedApiKeys = keys
+    }).catch(() => {})
   })
 
   // What the guide cards paste. With no key on the instance the snippet still
@@ -68,9 +76,10 @@
   const API_KEY_PLACEHOLDER = '<your-cheaprouter-api-key>'
   const scope = getWebsiteScope()
   let projectApiKeys = $derived.by(() => {
-    if (!scope.activeWebsite) return apiKeys
-    const matched = apiKeys.filter((k) => k.userId === scope.activeWebsite?.id)
-    return matched.length > 0 ? matched : apiKeys
+    const source = resolvedApiKeys.length > 0 ? resolvedApiKeys : apiKeys
+    if (!scope.activeWebsite) return source
+    const matched = source.filter((k) => k.userId === scope.activeWebsite?.id)
+    return matched.length > 0 ? matched : source
   })
   let snippetApiKey = $derived(projectApiKeys[0]?.key || API_KEY_PLACEHOLDER)
   let noApiKey = $derived(!projectApiKeys[0]?.key)
@@ -845,12 +854,12 @@
 
       <!-- Hermes has per-profile settings the generic env snippet cannot express. -->
       {#if selectedTool.id === 'hermes'}
-        <HermesToolCard installed={!!statuses.hermes?.installed} {apiKeys} />
+        <HermesToolCard installed={!!statuses.hermes?.installed} apiKeys={projectApiKeys} />
       {:else if ADAPTER_SUPPORTED_TOOLS.has(selectedTool.id)}
         <CliToolConfigForm
           toolId={selectedTool.id}
           toolName={selectedTool.name}
-          {apiKeys}
+          apiKeys={projectApiKeys}
           installed={!!statuses[selectedTool.id]?.installed}
           hasCheapRouter={!!statuses[selectedTool.id]?.hasCheapRouter}
           envVars={definedEnvVars(selectedTool.envVars)}
