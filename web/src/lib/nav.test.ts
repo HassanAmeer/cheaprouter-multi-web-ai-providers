@@ -100,9 +100,9 @@ describe('default visibility', () => {
 
 describe('visibility filtering', () => {
   it('removes only the hidden link', () => {
-    const ids = renderedIds({ hidden: ['quota'] })
-    expect(ids).not.toContain('quota')
-    expect(ids).toContain('endpoint')
+    const ids = renderedIds({ hidden: ['token-saver'] })
+    expect(ids).not.toContain('token-saver')
+    expect(ids).toContain('connections')
     expect(ids).toContain('media-video')
   })
 
@@ -117,7 +117,7 @@ describe('visibility filtering', () => {
   it('drops an accordion whose children are all hidden', () => {
     const ids = renderedIds({ hidden: MEDIA_CHILD_IDS })
     expect(ids).not.toContain('media-providers')
-    expect(ids).toContain('proxy-pools')
+    expect(ids).toContain('database')
   })
 
   it('keeps an accordion that still has one visible child', () => {
@@ -133,29 +133,29 @@ describe('visibility filtering', () => {
   })
 
   it('ignores ids it cannot address and lower-cases the rest', () => {
-    expect(normalizeHiddenNav({ hidden: ['QUOTA', 'not-an-entry', 7, 'quota'] })).toEqual(['quota'])
-    expect(normalizeHiddenNav({ hidden: 'quota' })).toEqual([...DEFAULT_HIDDEN_NAV_IDS])
+    expect(normalizeHiddenNav({ hidden: ['PLANS', 'not-an-entry', 7, 'plans'] })).toEqual(['plans'])
+    expect(normalizeHiddenNav({ hidden: 'plans' })).toEqual([...DEFAULT_HIDDEN_NAV_IDS])
     expect(renderedIds({ hidden: ['not-an-entry'] })).toEqual(NAV_ORDER)
   })
 })
 
 describe('stored hide list', () => {
   it('stores ids in render order', () => {
-    const first = setNavVisible({ hidden: [] }, 'quota', false)
-    expect(first).toEqual(['quota'])
-    expect(setNavVisible(first, 'plans', false)).toEqual(['quota', 'plans'])
-    expect(setNavVisible(['quota', 'plans'], 'quota', true)).toEqual(['plans'])
+    const first = setNavVisible({ hidden: [] }, 'plans', false)
+    expect(first).toEqual(['plans'])
+    expect(setNavVisible(first, 'database', false)).toEqual(['plans', 'database'])
+    expect(setNavVisible(['plans', 'database'], 'plans', true)).toEqual(['database'])
   })
 
   it('starts from the defaults when nothing was saved', () => {
     expect(setNavVisible(undefined, 'plans', true)).toEqual(['jailbreak'])
-    // Hidden rows are stored in render order, and quota comes before jailbreak.
-    expect(setNavVisible(undefined, 'quota', false)).toEqual(['quota', 'jailbreak'])
+    // Hidden rows are stored in render order, and plans comes before jailbreak.
+    expect(setNavVisible(undefined, 'plans', false)).toEqual(['plans', 'jailbreak'])
   })
 
   it('survives a junk payload without losing a valid entry', () => {
-    expect(setNavVisible({ hidden: ['quota', 'bogus'] }, 'media-tts', false)).toEqual([
-      'quota',
+    expect(setNavVisible({ hidden: ['plans', 'bogus'] }, 'media-tts', false)).toEqual([
+      'plans',
       'media-tts',
     ])
   })
@@ -163,7 +163,9 @@ describe('stored hide list', () => {
 
 describe('route guard', () => {
   it('follows the aliases the sidebar keeps lit', () => {
-    expect(isNavHidden('keys', { hidden: ['api-keys'] })).toBe(true)
+    expect(isNavHidden('keys', { hidden: ['users'] })).toBe(true)
+    expect(isNavHidden('api-keys', { hidden: ['users'] })).toBe(true)
+    expect(isNavHidden('home', { hidden: ['analytics'] })).toBe(true)
     expect(isNavHidden('terminal', { hidden: ['console-log'] })).toBe(true)
     expect(isNavHidden('usage-cache', { hidden: ['analytics'] })).toBe(true)
     expect(isNavHidden('usage-compression', { hidden: ['analytics'] })).toBe(true)
@@ -176,29 +178,32 @@ describe('route guard', () => {
 
   it('never blocks the login page or an entry nobody hid', () => {
     expect(isNavHidden('login', { hidden: ['login'] })).toBe(false)
-    expect(isNavHidden('quota', { hidden: [] })).toBe(false)
-    expect(isNavHidden('endpoint', undefined)).toBe(false)
+    expect(isNavHidden('plans', { hidden: [] })).toBe(false)
+    expect(isNavHidden('connections', undefined)).toBe(false)
   })
 })
 
 describe('active highlighting', () => {
   it('keeps the aliased entries lit', () => {
     expect(isNavLinkActive('api-keys', 'keys')).toBe(true)
+    expect(isNavLinkActive('users', 'keys')).toBe(true)
+    expect(isNavLinkActive('users', 'api-keys')).toBe(true)
     expect(isNavLinkActive('console-log', 'terminal')).toBe(true)
     expect(isNavLinkActive('analytics', 'usage-cache')).toBe(true)
     expect(isNavLinkActive('analytics', 'usage-compression')).toBe(true)
-    expect(isNavLinkActive('quota', 'analytics')).toBe(false)
+    expect(isNavLinkActive('analytics', 'home')).toBe(true)
+    expect(isNavLinkActive('plans', 'analytics')).toBe(false)
   })
 })
 
 describe('sidebar arrangement', () => {
   it('keeps only ids that address a row, in stored order', () => {
-    expect(normalizeNavOrder({ order: ['plans', 'plans', 'not-an-entry', 'QUOTA', 7] })).toEqual([
+    expect(normalizeNavOrder({ order: ['plans', 'plans', 'not-an-entry', 'DATABASE', 7] })).toEqual([
       'plans',
-      'quota',
+      'database',
     ])
     // A bare array is what the helpers hand back in, so it reads too.
-    expect(normalizeNavOrder(['quota'])).toEqual(['quota'])
+    expect(normalizeNavOrder(['plans'])).toEqual(['plans'])
     expect(normalizeNavOrder(undefined)).toEqual([])
   })
 
@@ -208,30 +213,30 @@ describe('sidebar arrangement', () => {
     }
     // Every row is drawn exactly once, in some order, however the stored
     // arrangement was written.
-    const drawn = groupIds(arrangedNavGroups({ order: ['plans', 'endpoint'] }))
+    const drawn = groupIds(arrangedNavGroups({ order: ['plans', 'combos'] }))
     expect(drawn.length).toBe(NAV_ORDER.length)
     for (const id of NAV_ORDER) expect(drawn).toContain(id)
   })
 
   it('draws the rows it was given, then the rest in declaration order', () => {
-    // The Home group renders before CheapProxy, so the rendered list leads with it.
-    const ids = groupIds(arrangedNavGroups({ order: ['analytics', 'endpoint'] }))
-    expect(ids.slice(0, 3)).toEqual(['home', 'analytics', 'endpoint'])
+    // The top group renders first, then CheapProxy leads with the requested rows.
+    const ids = groupIds(arrangedNavGroups({ order: ['analytics', 'combos'] }))
+    expect(ids.slice(0, 3)).toEqual(['flow', 'connections', 'analytics'])
     expect(ids).toContain('cli-tools')
   })
 
   it('moves a row one place inside its own container', () => {
-    // connections is the first row of CheapProxy; a -1 move clamps instead of
-    // crossing into the top Home group.
-    expect(moveNavEntry([], 'connections', -1).slice(0, 2)).toEqual(['home', 'connections'])
+    // connections is the second row of the top group; a -1 move swaps it with
+    // flow instead of crossing into another group.
+    expect(moveNavEntry([], 'connections', -1).slice(0, 2)).toEqual(['connections', 'flow'])
     // Past an end: unchanged, which is what a disabled arrow relies on.
-    expect(moveNavEntry([], 'endpoint', -1).slice(0, 2)).toEqual(['home', 'connections'])
+    expect(moveNavEntry([], 'combos', -1).slice(0, 2)).toEqual(['flow', 'connections'])
   })
 
   it('keeps an accordion whole and its children in their own container', () => {
-    const moved = moveNavEntry([], 'proxy-pools', -1)
+    const moved = moveNavEntry([], 'playground', -1)
     const devtools = arrangedNavGroups(moved).find((group) => group.id === 'devtools')
-    expect(devtools?.entries[2].id).toBe('proxy-pools')
+    expect(devtools?.entries[2].id).toBe('playground')
     const system = arrangedNavGroups(moved).find((group) => group.id === 'system')
     expect(system?.entries[0].id).toBe('media-providers')
     expect(system?.entries[0].kind).toBe('accordion')
@@ -256,7 +261,7 @@ describe('sidebar arrangement', () => {
 
   it('refuses a drop into another container', () => {
     const flat = moveNavEntry([], 'connections', -1)
-    expect(dropNavEntry(flat, 'media-tts', 'proxy-pools', true)).toEqual(flat)
+    expect(dropNavEntry(flat, 'media-tts', 'database', true)).toEqual(flat)
   })
 
   it('keeps the arrangement to one of every row', () => {
@@ -304,10 +309,8 @@ describe('sidebar presets', () => {
     expect(navPresetHidden('simple').length).toBeGreaterThan(navPresetHidden('default').length)
     expect(navPresetHidden('super-lite').length).toBeGreaterThan(navPresetHidden('simple').length)
     expect(renderedIds({ hidden: navPresetHidden('super-lite') })).toEqual([
-      'home',
       'connections',
       'combos',
-      'endpoint',
       'analytics',
       'settings',
     ])
@@ -318,7 +321,7 @@ describe('sidebar presets', () => {
       expect(activeNavPreset({ hidden: navPresetHidden(preset.id) })).toBe(preset.id)
     }
     expect(activeNavPreset(undefined)).toBe('default')
-    expect(activeNavPreset({ hidden: ['quota'] })).toBe('custom')
-    expect(activeNavPreset({ hidden: ['quota', 'skills'] })).toBe('custom')
+    expect(activeNavPreset({ hidden: ['plans'] })).toBe('custom')
+    expect(activeNavPreset({ hidden: ['plans', 'database'] })).toBe('custom')
   })
 })

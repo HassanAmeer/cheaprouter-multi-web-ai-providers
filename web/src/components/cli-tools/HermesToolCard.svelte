@@ -10,6 +10,7 @@
    * fields are plain text inputs, matching the guide cards in CliToolsView.
    */
   import { untrack } from 'svelte'
+  import { currentOrigin } from '../../lib/localOrigin'
   import {
     AlertTriangle,
     Check,
@@ -65,7 +66,7 @@
   let tailscaleUrl = $state('')
 
   // SSR fallback uses the Go default port; the live origin wins on mount.
-  let localOrigin = $state(typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:20130')
+  let localOrigin = $state(currentOrigin())
   $effect(() => {
     if (typeof window !== 'undefined') localOrigin = window.location.origin
   })

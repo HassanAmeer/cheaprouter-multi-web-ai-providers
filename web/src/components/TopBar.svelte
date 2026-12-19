@@ -5,10 +5,10 @@
   import CommandPalette from './CommandPalette.svelte'
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
-  import { type ActiveTab } from '../lib/router'
+  import { DEFAULT_TAB, type ActiveTab } from '../lib/router'
 
   let {
-    activeTab = 'endpoint',
+    activeTab = DEFAULT_TAB,
     pageTitle,
     pageDescription,
     selectedProvider = null,
@@ -98,11 +98,6 @@
       title: 'Analytics',
       description: 'Gateway overview — providers, combos, keys and traffic',
       icon: 'home',
-    },
-    endpoint: {
-      title: 'API Endpoints',
-      description: 'API endpoint configuration',
-      icon: 'api',
     },
     'manage-models': {
       title: 'Pipe Models',

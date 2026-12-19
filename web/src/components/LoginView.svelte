@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import { api } from '../api/client'
 
   let {
@@ -13,6 +13,7 @@
   let showPassword = $state(false)
   let isLoading = $state(false)
   let errorMessage = $state('')
+  let errorTimer: ReturnType<typeof setTimeout> | undefined
   let resetHint = $state('')
   let retryAfter = $state(0)
   let hasPassword = $state<boolean | null>(null)
@@ -27,6 +28,27 @@
   let samlConfigured = $state(false)
   let samlLoginLabel = $state('Sign in with SAML SSO')
   let mustChange = $state(false)
+
+  // Show a login error in place of the hint line for a few seconds, then
+  // restore the hint instead of leaving the message stuck on screen.
+  function flashLoginError(message: string, durationMs = 4000) {
+    errorMessage = message
+    if (errorTimer) clearTimeout(errorTimer)
+    errorTimer = setTimeout(() => {
+      errorMessage = ''
+      errorTimer = undefined
+    }, durationMs)
+  }
+
+  function clearLoginError() {
+    if (errorTimer) clearTimeout(errorTimer)
+    errorTimer = undefined
+    errorMessage = ''
+  }
+
+  onDestroy(() => {
+    if (errorTimer) clearTimeout(errorTimer)
+  })
 
   // Countdown for rate-limit lockout (upstream retryAfter).
   $effect(() => {
@@ -105,7 +127,7 @@
     if (!password.trim() || isLoading || retryAfter > 0) return
 
     isLoading = true
-    errorMessage = ''
+    clearLoginError()
     resetHint = ''
 
     try {
@@ -117,7 +139,7 @@
           window.location.assign('/dashboard')
         }
       } else {
-        errorMessage = res.error || 'Invalid password'
+        flashLoginError(res.error || 'Invalid password')
       }
     } catch (err: unknown) {
       const failure = err as LoginFailure
@@ -128,7 +150,7 @@
         mustChange = true
         errorMessage = err instanceof Error ? err.message : 'Default password must be changed before remote access.'
       } else {
-        errorMessage = err instanceof Error ? err.message : 'Invalid password'
+        flashLoginError(err instanceof Error ? err.message : 'Invalid password')
         if (typeof failure?.retryAfter === 'number') retryAfter = failure.retryAfter
         if (typeof failure?.resetHint === 'string') resetHint = failure.resetHint
       }
@@ -191,7 +213,7 @@
     aria-hidden="true"
   ></div>
 
-  <div class="relative z-10 w-full max-w-[390px]">
+  <div class="relative z-10 w-full max-w-[390px] translate-y-8 sm:translate-y-12">
     {#if hasPassword === null}
       <div class="text-center">
         <div class="inline-block animate-spin rounded-full h-8 w-8 border-2 border-brand-500/20 border-t-brand-500"></div>
@@ -205,7 +227,7 @@
       </div>
 
       <!-- Transparent gradient blurry glass card -->
-      <div class="login-card-rise bg-gradient-to-b from-white/[0.10] via-brand-500/[0.08] to-black/30 backdrop-blur-2xl border border-white/15 rounded-[28px] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)] p-6">
+      <div class="login-card-rise bg-gradient-to-b from-white/[0.10] via-brand-500/[0.08] to-black/30 backdrop-blur-2xl border border-white/15 rounded-[28px] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)] px-6 pt-6 pb-[7px]">
         {#if mustChange || !hasPassword}
           <form onsubmit={handleSetNewPassword} class="flex flex-col gap-4">
             <div class="flex flex-col gap-2">
@@ -289,6 +311,7 @@
                     placeholder="Enter password"
                     aria-label="Password"
                     bind:value={password}
+                    oninput={() => errorMessage && clearLoginError()}
                     required
                     data-login-focus
                     class="w-full h-12 rounded-full bg-surface-2/85 border border-white/15 pl-5 pr-24 text-[15px] text-text-main placeholder:text-text-subtle/70 shadow-inner focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500/60 transition-all"
@@ -318,11 +341,13 @@
                     </button>
                   </div>
                 </div>
-                {#if errorMessage}
-                  <p class="text-xs text-red-400 text-center px-1">{errorMessage}</p>
-                {/if}
-                <p class="text-[11px] text-text-muted text-center px-1">
-                  Enter your password to unlock the dashboard
+                <p
+                  class="min-h-[11px] text-[11px] leading-none text-center px-1 transition-colors"
+                  class:text-red-400={!!errorMessage}
+                  class:text-text-muted={!errorMessage}
+                  aria-live="polite"
+                >
+                  {errorMessage || 'Enter your password to unlock the dashboard'}
                 </p>
                 {#if retryAfter > 0}
                   <p class="text-xs text-amber-400 text-center px-1">
@@ -426,22 +451,38 @@
     animation: cheaprouterShimmer 3.6s linear infinite;
   }
 
+  @keyframes footerSilverShimmer {
+    from {
+      background-position: 200% 50%, 0 0;
+    }
+    to {
+      background-position: 0% 50%, 0 0;
+    }
+  }
+
+  /* Grey text with a subtle 30%-opacity theme-purple + silver-grey
+     shimmer passing over it. No white anywhere: the base layer is a
+     solid grey and the moving layer only lightens it slightly.
+     background-position runs high -> low so the highlight travels
+     left to right across the text. */
   .footer-silver-shimmer {
-    background: linear-gradient(
-      90deg,
-      #334155 0%,
-      #0f172a 18%,
-      #cbd5e1 40%,
-      #f8fafc 50%,
-      #94a3b8 62%,
-      #0f172a 82%,
-      #334155 100%
-    );
-    background-size: 220% auto;
+    background-image:
+      linear-gradient(
+        90deg,
+        rgba(168, 85, 247, 0) 0%,
+        rgba(168, 85, 247, 0.3) 36%,
+        rgba(203, 213, 225, 0.3) 50%,
+        rgba(168, 85, 247, 0.3) 64%,
+        rgba(168, 85, 247, 0) 100%
+      ),
+      linear-gradient(rgba(148, 163, 184, 0.3), rgba(148, 163, 184, 0.3));
+    background-size: 200% 100%, 100% 100%;
+    background-repeat: repeat, repeat;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    animation: cheaprouterShimmer 4.5s linear infinite;
+    animation: footerSilverShimmer 5.5s linear infinite;
+    will-change: background-position;
   }
 
   @media (prefers-reduced-motion: reduce) {

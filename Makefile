@@ -1,4 +1,4 @@
-.PHONY: build-web dev-web build-go run build
+.PHONY: build-web dev-web run build
 
 build-web:
 	cd web && bun run build
@@ -6,10 +6,7 @@ build-web:
 dev-web:
 	cd web && bun run dev
 
-build-go:
-	go build -o bin/finalrouter ./cmd/server
-
 run:
-	go run ./cmd/server
+	bun server/index.ts
 
-build: build-web build-go
+build: build-web

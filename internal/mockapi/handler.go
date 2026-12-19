@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,19 @@ import (
 
 //go:embed providerCatalogData.json
 var providerCatalogJSON []byte
+
+// appVersion comes from the repository VERSION file so the mock reports the
+// same release as the real backend instead of a stale literal.
+var appVersion = loadAppVersion()
+
+func loadAppVersion() string {
+	if data, err := os.ReadFile("VERSION"); err == nil {
+		if v := strings.TrimSpace(string(data)); v != "" {
+			return v
+		}
+	}
+	return "1.0"
+}
 
 // Handler returns an http.Handler serving realistic demo JSON for all
 // dashboard UI routes, usage endpoints, OpenAI-compatible /v1/ routes,
@@ -39,7 +53,7 @@ func Handler() http.Handler {
 		if path == "/health" || path == "/api/health" {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":  "ok",
-				"version": "2.4.0",
+				"version": appVersion,
 				"uptime":  "4h 12m",
 				"mode":    "design-mock",
 			})
@@ -48,8 +62,8 @@ func Handler() http.Handler {
 
 		if path == "/api/version" {
 			writeJSON(w, http.StatusOK, map[string]any{
-				"currentVersion": "2.4.0",
-				"latestVersion":  "2.4.0",
+				"currentVersion": appVersion,
+				"latestVersion":  appVersion,
 				"hasUpdate":      false,
 				"downloadUrl":    "https://github.com/luqman-v1/cheaprouter-go/releases",
 				"releaseNotes":   "Design preview build with embedded dashboard and mock API.",
@@ -93,18 +107,11 @@ func Handler() http.Handler {
 			writeJSON(w, http.StatusOK, store.getSettings())
 
 		case path == "/api/settings/database/stats":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"databaseSizeBytes":           18432000,
-				"reclaimableBytes":            1240000,
-				"requestDetailsCount":         1428,
-				"usageHistoryCount":           18450,
-				"usageHistoryOldestTimestamp": "2026-01-15T00:00:00Z",
-				"usageHistoryNewestTimestamp": time.Now().UTC().Format(time.RFC3339),
-			})
+			writeJSON(w, http.StatusOK, store.databaseStats())
 
 		case path == "/api/changelog":
 			writeJSON(w, http.StatusOK, map[string]any{
-				"changelog": "# Changelog\n\n## v2.4.0\n- Embedded Svelte 5 dashboard served from Go\n- Smart combos, token saver (RTK + Caveman), and semantic cache\n- Per-key budgets, rate limits, and reseller user management\n",
+				"changelog": "# Changelog\n\n## v" + appVersion + "\n- Embedded Svelte 5 dashboard served from Go\n- Smart combos, token saver (RTK + Caveman), and semantic cache\n- Per-key budgets, rate limits, and reseller user management\n",
 			})
 
 		// Connections & Providers
@@ -140,7 +147,7 @@ func Handler() http.Handler {
 				"headers":  map[string]string{},
 				"builtinHeaders": map[string]string{
 					"Accept":     "application/json",
-					"User-Agent": "cheaprouter/2.4.0",
+					"User-Agent": "cheaprouter/" + appVersion,
 				},
 				"blockedHeaders": []string{"Authorization", "Host", "Content-Length", "Transfer-Encoding"},
 			})

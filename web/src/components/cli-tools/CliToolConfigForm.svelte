@@ -14,6 +14,7 @@
     Wrench,
   } from 'lucide-svelte'
   import { copyToClipboard } from '../../lib/clipboard'
+  import { currentOrigin } from '../../lib/localOrigin'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Skeleton from '../../lib/ui/Skeleton.svelte'
   import {
@@ -72,7 +73,7 @@
   let availableModels = $state<string[]>([])
 
   // SSR origin fallback
-  let localOrigin = $state(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130')
+  let localOrigin = $state(currentOrigin())
 
   onMount(() => {
     if (typeof window !== 'undefined') {

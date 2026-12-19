@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { currentOrigin } from '../lib/localOrigin'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import {
     Search,
@@ -813,7 +814,7 @@
   function envSnippet(u: ResellerUser, keyVal?: string): string {
     const resolvedKey = keyVal || u.apiKey || '<no-key-issued>'
     return [
-      `OPENAI_BASE_URL=${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'}/v1`,
+      `OPENAI_BASE_URL=${currentOrigin()}/v1`,
       `OPENAI_API_KEY=${resolvedKey}`,
       `OPENAI_MODEL=${u.allowedModels || '*'}`,
     ].join('\n')

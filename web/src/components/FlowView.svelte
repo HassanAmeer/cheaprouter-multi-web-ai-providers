@@ -224,8 +224,8 @@
           text: 'Copy ready-made cURL, Python, and JS/TS integration snippets for your endpoint.',
         },
       ],
-      tab: 'endpoint',
-      actionLabel: 'Open API Endpoints',
+      tab: 'api-docs',
+      actionLabel: 'Open API Docs',
     },
     {
       number: '06',
@@ -660,7 +660,7 @@
 
           <button
             type="button"
-            onclick={() => openTabFromDiagram('endpoint')}
+            onclick={() => openTabFromDiagram('api-docs')}
             class="rounded-[10px] border border-border bg-surface-2/60 p-3.5 text-left transition-colors hover:border-brand-500/50 cursor-pointer"
           >
             <div class="font-code text-[11px] font-semibold text-brand-500">STEP 05 · CLIENTS</div>

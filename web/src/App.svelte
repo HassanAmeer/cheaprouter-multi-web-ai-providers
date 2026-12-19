@@ -24,7 +24,6 @@
   import ImportProviderModal from './components/connections/ImportProviderModal.svelte'
   import { parseProviderShareHash, type ProviderShareLink } from './lib/providerShare'
   import OAuthCallbackView from './components/connections/OAuthCallbackView.svelte'
-  import EndpointView from './components/EndpointView.svelte'
   import FlowView from './components/FlowView.svelte'
   import LoginView from './components/LoginView.svelte'
   import MediaKindView from './components/media/MediaKindView.svelte'
@@ -45,7 +44,7 @@
   import JailbreakView from './components/JailbreakView.svelte'
   import PipeModelsView from './components/PipeModelsView.svelte'
   import TopBar from './components/TopBar.svelte'
-  import { parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
+  import { DEFAULT_TAB, parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
   import { PROVIDER_CATALOG, loadProviderCatalog } from './lib/providers'
   import { getIconPath } from './components/connections/types'
   import { isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
@@ -55,7 +54,7 @@
   import { applyAnimationLevel } from './lib/displayPrefs'
 
   let activeTab = $state<ActiveTab>(
-    typeof window !== 'undefined' ? pathToTab(window.location.pathname) : 'endpoint'
+    typeof window !== 'undefined' ? pathToTab(window.location.pathname) : DEFAULT_TAB
   )
   let connections = $state<ProviderConnection[]>([])
   let providerNodes = $state<ProviderNode[]>([])
@@ -82,7 +81,7 @@
 
   // A hidden tab must not stay reachable by its own URL: the panel promises the
   // entry is gone, and a bookmark or a back navigation would otherwise reopen
-  // it. Endpoint & Key is never hideable, so the redirect always terminates.
+  // it. Settings is never hideable, so the redirect always terminates.
   //
   // The guard waits for the boot fetch: until it resolves `settings` is empty,
   // so the fallback list would bounce a deep link to an entry the operator has
@@ -90,7 +89,7 @@
   $effect(() => {
     if (!settingsLoaded) return
     if (isNavHidden(activeTab, hiddenNav)) {
-      navigate('endpoint', true)
+      navigate('settings', true)
     }
   })
 
@@ -309,7 +308,7 @@
         }
       } else {
         if (activeTab === 'login') {
-          navigate('endpoint', true)
+          navigate(DEFAULT_TAB, true)
         }
         loadData()
       }
@@ -340,7 +339,6 @@
     // nothing from these lists, so the poll below would be re-fetching 28 KB
     // every ten seconds for a page that cannot change.
     const READS_CONNECTIONS: ActiveTab[] = [
-      'endpoint',
       'connections',
       'combos',
       'proxy-ip',
@@ -388,7 +386,6 @@
     'connections',
     'proxy-ip',
     'database',
-    'media-providers',
     'media-embedding',
     'media-image',
     'media-tts',
@@ -403,6 +400,7 @@
   ])
 
   $effect(() => {
+    if (activeTab === 'login') return
     if (!websiteScope.isLoading && websiteScope.activeWebsite === null && !GLOBAL_TABS.has(activeTab)) {
       navigate('projects', true)
     }
@@ -493,7 +491,6 @@
     login: { title: 'Login', description: 'Authenticate to access cheaprouter-go' },
     home: { title: 'Analytics', description: 'Gateway overview — providers, combos, keys and traffic' },
     flow: { title: 'Flow', description: 'Step-by-step setup and request routing flow' },
-    endpoint: { title: 'API Endpoints', description: 'API endpoint and key configuration' },
     'manage-models': { title: 'Pipe Models', description: 'Activate, alias and test models across providers' },
     'api-keys': { title: 'API Keys', description: 'Manage API keys and access' },
     'api-docs': { title: 'API Docs', description: 'Interactive developer documentation' },
@@ -515,6 +512,11 @@
     'media-systemone': { title: 'System One', description: 'Structured state evaluation models' },
     'media-web': { title: 'Web Fetch & Search', description: 'Configure web search and scrape tools' },
     'proxy-ip': { title: 'Proxy IP', description: 'Route providers through Proxy or Cloudflare WARP' },
+    'pipe-models': { title: 'Pipe Models', description: 'Reseller and models studio' },
+    'media-video': { title: 'Text to Video', description: 'Video generation models' },
+    users: { title: 'Users', description: 'Manage users, plans and access' },
+    projects: { title: 'Projects', description: 'Projects, scopes and websites' },
+    keys: { title: 'API Keys', description: 'Manage API keys and access' },
     database: { title: 'Database', description: 'SQLite + WAL backup, import, seed, and format' },
     'console-log': { title: 'Console Log', description: 'Live server console output' },
     terminal: { title: 'Console Log', description: 'Live server console output' },
@@ -545,7 +547,7 @@
       isAuthenticatedState = true
       loadData()
       if (activeTab === 'login') {
-        navigate('endpoint')
+        navigate(DEFAULT_TAB)
       }
     }}
   />
@@ -650,6 +652,7 @@
           window.history.pushState({}, '', route)
           activeTab = pathToTab(route)
           selectedProviderId = parseProviderId(route)
+          selectedUserId = parseUserId(route)
           selectedMedia = parseMediaProvider(route)
         }}
       />
@@ -690,8 +693,6 @@
           {:else}
             {#if activeTab === 'flow'}
               <FlowView {navigate} />
-            {:else if activeTab === 'endpoint'}
-              <EndpointView apiKeys={scopedApiKeys} {settings} onRefresh={loadData} navigate={(tab) => navigate(tab)} />
             {:else if activeTab === 'connections'}
               <ConnectionsView
                 connections={scopedConnections}

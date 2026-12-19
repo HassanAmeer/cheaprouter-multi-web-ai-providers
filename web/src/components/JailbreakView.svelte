@@ -3,7 +3,7 @@
   import { onMount } from 'svelte'
   import { api, type JailbreakDoc, type JailbreakImportEntry, type JailbreakImportResult, type JailbreakMatch, type JailbreakKeyword, type JailbreakModelConfig } from '../api/client'
   import { matchesAnyJailbreakKeyword } from '../lib/jailbreakKeywords'
-  import { marked } from 'marked'
+  import { renderSafeMarkdown } from '../lib/safeMarkdown'
   import KeywordRules from './KeywordRules.svelte'
   import Pagination from './Pagination.svelte'
   import Button from '../lib/ui/Button.svelte'
@@ -1664,7 +1664,7 @@
         {#if promptPreviewOpen && presetForm.prompt.trim()}
           <div class="mt-1 p-3 rounded-[10px] bg-surface-2 border border-border-subtle max-h-60 overflow-y-auto">
             <div class="prose-jailbreak text-xs text-text-main leading-relaxed">
-              {@html marked.parse(presetForm.prompt, { async: false }) as string}
+              {@html renderSafeMarkdown(presetForm.prompt)}
             </div>
           </div>
         {/if}

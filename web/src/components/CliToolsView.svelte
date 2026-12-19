@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
+  import { currentOrigin } from '../lib/localOrigin'
   import {
     AlertCircle,
     Check,
@@ -53,7 +54,7 @@
   let autoCompactWindow = $state<'default' | '100k' | '150k' | '180k'>('default')
   let enable1mContext = $state(false)
   // SSR fallback uses the Go default port 20130; live origin wins on mount.
-  let localOrigin = $state(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130')
+  let localOrigin = $state(currentOrigin())
   const ADAPTER_SUPPORTED_TOOLS = new Set([
     'claude',
     'codex',

@@ -2,7 +2,6 @@ export type ActiveTab =
   | 'login'
   | 'home'
   | 'flow'
-  | 'endpoint'
   | 'connections'
   | 'combos'
   | 'analytics'
@@ -31,18 +30,22 @@ export type ActiveTab =
   | 'pipe-models'
   | 'users'
   | 'projects'
-  | 'keys' // legacy alias for the endpoint tab; see ROUTE_TO_TAB below
+  | 'keys' // legacy alias for the Users & Keys page; see ROUTE_TO_TAB below
   | 'manage-models'
   | 'api-keys'
   | 'api-docs'
   | 'logs'
   | 'playground'
 
+/** Where the dashboard lands when a path matches nothing more specific. */
+export const DEFAULT_TAB: ActiveTab = 'projects'
+
 export const TAB_ROUTES: Record<ActiveTab, string> = {
   login: '/login',
-  home: '/dashboard',
+  // Legacy alias for Usage. /dashboard itself belongs to Projects now, so the
+  // alias keeps its own path instead of colliding with the landing route.
+  home: '/dashboard/home',
   flow: '/dashboard/flow',
-  endpoint: '/dashboard/endpoint',
   connections: '/dashboard/providers',
   combos: '/dashboard/combos',
   analytics: '/dashboard/usage',
@@ -68,14 +71,15 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   'pipe-models': '/dashboard/pipe-models',
   users: '/dashboard/users',
   projects: '/dashboard/projects',
-  // Legacy alias: keys are managed on the endpoint tab (issue #199), so both
-  // tabs resolve to the same route rather than leaving one unreachable.
-  keys: '/dashboard/endpoint',
+  // Legacy alias: keys are managed on the Users & Keys page, so the old tab
+  // points where the view it renders actually lives.
+  keys: '/dashboard/user',
   // Cheaprouter sidebar parity: Pipe Models, the standalone API Keys page,
   // the in-dashboard API reference, the request log view and the chat
   // playground.
   'manage-models': '/dashboard/manage-models',
-  'api-keys': '/dashboard/api-keys',
+  // API keys are created inside the users page, so the route points there.
+  'api-keys': '/dashboard/user',
   'api-docs': '/dashboard/api-reference',
   logs: '/dashboard/logs',
   playground: '/dashboard/playground',
@@ -91,14 +95,12 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/dashboard/limits': 'pipe-models',
   '/limits': 'pipe-models',
 
-  // endpoint
-  '/': 'analytics',
-  '/dashboard': 'analytics',
-  '/dashboard/endpoint': 'endpoint',
-  '/endpoint': 'endpoint',
+  // landing
+  '/': DEFAULT_TAB,
+  '/dashboard': DEFAULT_TAB,
 
   // home redirects to Usage / analytics
-  '/dashboard/home': 'analytics',
+  '/dashboard/home': 'home',
   '/home': 'analytics',
 
   // connections / providers
@@ -124,8 +126,7 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/dashboard/usage/compression': 'usage-compression',
 
   // The pre-move paths stay resolvable so an old bookmark or a tab left open
-  // across the upgrade lands on the Usage section instead of the endpoint view
-  // the substring fallback would otherwise pick.
+  // across the upgrade lands on the Usage section.
   '/dashboard/cache': 'usage-cache',
   '/dashboard/analytics/compression': 'usage-compression',
   '/cache': 'usage-cache',
@@ -139,9 +140,8 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/dashboard/cli-tools': 'cli-tools',
   '/cli-tools': 'cli-tools',
 
-  // The old key URLs now land on the standalone API Keys page (cheaprouter
-  // sidebar parity); the page hosts the same ApiKeysTable the endpoint tab
-  // renders inline.
+  // The old key URLs now land on the Users & Keys page, where keys are
+  // created and managed.
   '/dashboard/keys': 'users',
   '/keys': 'users',
 
@@ -196,6 +196,8 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   // cheaprouter sidebar parity
   // cheaprouter parity: the reseller users page (Websites & Scopes).
   '/dashboard/users': 'users',
+  '/dashboard/user': 'users',
+  '/user': 'users',
   '/dashboard/projects': 'projects',
   '/users': 'users',
   '/dashboard/manage-models': 'manage-models',
@@ -251,7 +253,7 @@ export const USAGE_SECTION_BY_TAB: Partial<Record<ActiveTab, UsageSection>> = {
 }
 
 export function pathToTab(pathname: string): ActiveTab {
-  if (!pathname) return 'endpoint'
+  if (!pathname) return DEFAULT_TAB
   const clean = pathname.trim().split('?')[0].split('#')[0]
   const normalized = (clean.replace(/\/+$/, '') || '/').toLowerCase()
   if (ROUTE_TO_TAB[normalized]) {
@@ -260,7 +262,6 @@ export function pathToTab(pathname: string): ActiveTab {
   if (normalized.includes('login')) return 'login'
   if (normalized.includes('flow')) return 'flow'
   if (normalized.includes('home')) return 'home'
-  if (normalized.includes('endpoint')) return 'endpoint'
   if (normalized.includes('embedding')) return 'media-embedding'
   if (normalized.includes('image')) return 'media-image'
   if (normalized.includes('tts')) return 'media-tts'
@@ -276,7 +277,7 @@ export function pathToTab(pathname: string): ActiveTab {
     return 'console-log'
   }
   if (normalized.includes('manage-models')) return 'manage-models'
-  if (normalized.startsWith('/dashboard/users') || normalized.startsWith('/users')) return 'users'
+  if (normalized.startsWith('/dashboard/user') || normalized.startsWith('/users') || normalized === '/user') return 'users'
   if (normalized.includes('api-keys')) return 'users'
   if (normalized.includes('api-reference') || normalized.includes('api-docs')) return 'api-docs'
   if (normalized.includes('playground')) return 'playground'
@@ -287,7 +288,7 @@ export function pathToTab(pathname: string): ActiveTab {
   if (normalized.includes('keys')) return 'users'
   if (normalized.includes('plans')) return 'plans'
   if (normalized.includes('profile') || normalized.includes('settings') || normalized.includes('appearance')) return 'settings'
-  return 'analytics'
+  return DEFAULT_TAB
 }
 
 export function parseProviderId(pathname: string): string | null {

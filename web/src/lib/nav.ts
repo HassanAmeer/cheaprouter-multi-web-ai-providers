@@ -89,8 +89,8 @@ export const NAV_GROUPS: NavGroup[] = [
     entries: [
       { kind: 'link', id: 'combos', label: 'Combos', icon: 'layers' },
       { kind: 'link', id: 'pipe-models', label: 'Pipe Models', icon: 'alt_route' },
+      { kind: 'link', id: 'plans', label: 'Limits Bank', icon: 'wallet' },
       { kind: 'link', id: 'users', label: 'Users & Keys', icon: 'group' },
-      { kind: 'link', id: 'endpoint', label: 'API Endpoints', icon: 'api' },
       { kind: 'link', id: 'analytics', label: 'Usage', icon: 'bar_chart' },
     ],
   },
@@ -224,8 +224,8 @@ export const NAV_PRESETS: NavPresetDef[] = [
   {
     id: 'super-lite',
     label: 'Super Lite',
-    hint: 'Analytics, API Endpoints, Providers, Combos, Usage, Settings',
-    visible: ['home', 'endpoint', 'connections', 'combos', 'analytics', 'settings'],
+    hint: 'Analytics, Providers, Combos, Usage, Settings',
+    visible: ['home', 'connections', 'combos', 'analytics', 'settings'],
   },
 ]
 
@@ -274,7 +274,11 @@ function buildTabOwners(): Record<string, string[]> {
   // Aliases the sidebar keeps lit for another path: /dashboard/keys is the
   // legacy API Keys route, Terminal lives inside Console Logs, and the
   // Cache/Compression sections live inside Usage.
-  own('keys', 'api-keys')
+  // The legacy key routes render the Users & Keys page, so that entry governs
+  // them (and is the id a hide list can actually store).
+  own('keys', 'users')
+  own('api-keys', 'users')
+  own('home', 'analytics')
   own('terminal', 'console-log')
   own('usage-cache', 'analytics')
   own('usage-compression', 'analytics')
@@ -482,10 +486,16 @@ export function isNavHidden(tab: ActiveTab, hidden: unknown): boolean {
  */
 export function isNavLinkActive(id: ActiveTab, activeTab: ActiveTab): boolean {
   if (id === 'api-keys') return activeTab === 'api-keys' || activeTab === 'keys'
+  if (id === 'users') {
+    return activeTab === 'users' || activeTab === 'api-keys' || activeTab === 'keys'
+  }
   if (id === 'console-log') return activeTab === 'console-log' || activeTab === 'terminal'
   if (id === 'analytics') {
     return (
-      activeTab === 'analytics' || activeTab === 'usage-cache' || activeTab === 'usage-compression'
+      activeTab === 'analytics' ||
+      activeTab === 'home' ||
+      activeTab === 'usage-cache' ||
+      activeTab === 'usage-compression'
     )
   }
   return activeTab === id

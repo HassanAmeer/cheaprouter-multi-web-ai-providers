@@ -1,9 +1,12 @@
 package mockapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,23 +32,89 @@ type usageRecord struct {
 	Error            string
 }
 
+// modelPricing is per-1M-token USD pricing for one model family.
+type modelPricing struct {
+	InputPerMillion  float64
+	OutputPerMillion float64
+}
+
+var defaultModelPricing = modelPricing{
+	InputPerMillion:  envFloat("MODEL_PRICE_INPUT_PER_M", 0.50),
+	OutputPerMillion: envFloat("MODEL_PRICE_OUTPUT_PER_M", 1.50),
+}
+
+// Ordered from most to least specific; the first matching family wins.
+// `exclude` keeps e.g. gpt-4o-mini out of the gpt-4o tier.
+var modelPricingFamilies = []struct {
+	match   string
+	exclude string
+	pricing modelPricing
+}{
+	{match: "opus", pricing: modelPricing{InputPerMillion: 15.0, OutputPerMillion: 75.0}},
+	{match: "sonnet", pricing: modelPricing{InputPerMillion: 2.5, OutputPerMillion: 10.0}},
+	{match: "gpt-4o", exclude: "mini", pricing: modelPricing{InputPerMillion: 2.5, OutputPerMillion: 10.0}},
+	{match: "mini", pricing: modelPricing{InputPerMillion: 0.15, OutputPerMillion: 0.60}},
+	{match: "flash", pricing: modelPricing{InputPerMillion: 0.15, OutputPerMillion: 0.60}},
+}
+
+func envFloat(name string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || value < 0 {
+		return fallback
+	}
+	return value
+}
+
 func estimateRequestCost(model string, promptTokens, completionTokens int) float64 {
-	// Approximate per-1M token pricing when upstream does not return cost
-	inRate := 0.50
-	outRate := 1.50
+	// Approximate per-1M token pricing when upstream does not return cost.
 	lower := strings.ToLower(model)
 	if strings.Contains(lower, "free") {
 		return 0
 	}
-	if strings.Contains(lower, "opus") {
-		inRate, outRate = 15.0, 75.0
-	} else if strings.Contains(lower, "sonnet") || strings.Contains(lower, "gpt-4o") && !strings.Contains(lower, "mini") {
-		inRate, outRate = 2.5, 10.0
-	} else if strings.Contains(lower, "mini") || strings.Contains(lower, "flash") {
-		inRate, outRate = 0.15, 0.60
+	pricing := defaultModelPricing
+	for _, family := range modelPricingFamilies {
+		if !strings.Contains(lower, family.match) {
+			continue
+		}
+		if family.exclude != "" && strings.Contains(lower, family.exclude) {
+			continue
+		}
+		pricing = family.pricing
+		break
 	}
-	cost := (float64(promptTokens)*inRate + float64(completionTokens)*outRate) / 1_000_000.0
+	cost := (float64(promptTokens)*pricing.InputPerMillion + float64(completionTokens)*pricing.OutputPerMillion) / 1_000_000.0
 	return math.Round(cost*1_000_000) / 1_000_000
+}
+
+// databaseStats reports what the in-memory store actually holds instead of
+// fixed numbers, so the dashboard does not display fiction.
+func (s *mockStore) databaseStats() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	estimatedBytes := 0
+	oldest := ""
+	for i, rec := range s.usageLogs {
+		if i == 0 {
+			oldest = rec.Timestamp.UTC().Format(time.RFC3339)
+		}
+		estimatedBytes += 512 // per-row overhead plus indexes
+		if body, err := json.Marshal(rec); err == nil {
+			estimatedBytes += len(body)
+		}
+	}
+	return map[string]any{
+		"databaseSizeBytes":           estimatedBytes,
+		"reclaimableBytes":            0,
+		"requestDetailsCount":         len(s.usageLogs),
+		"usageHistoryCount":           len(s.usageLogs),
+		"usageHistoryOldestTimestamp": oldest,
+		"usageHistoryNewestTimestamp": time.Now().UTC().Format(time.RFC3339),
+	}
 }
 
 func (s *mockStore) subscribeUsageStream() (chan struct{}, func()) {

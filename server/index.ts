@@ -5,11 +5,92 @@ import net from 'node:net'
 import path from 'node:path'
 import { applyTokenSaverToChatRequest, compressRtkText, loadRtkFilters, testCaveman } from './tokensaver'
 
-const PORT = Number(process.env.SQLITE_PORT || 20131)
+const DEFAULT_PORT = 20131
+const PORT = Number(process.env.SQLITE_PORT || DEFAULT_PORT)
 const DB_DIR = path.resolve(process.cwd(), 'data')
 const DB_PATH = path.join(DB_DIR, 'finalrouter.db')
+const WEB_DIST = path.resolve(import.meta.dir, '..', 'web', 'dist')
+const APP_VERSION = (() => {
+  try {
+    return readFileSync(path.join(import.meta.dir, '..', 'VERSION'), 'utf8').trim() || '1.0'
+  } catch {
+    return '1.0'
+  }
+})()
 
 mkdirSync(DB_DIR, { recursive: true })
+
+// The dashboard bundle is served by this backend too, so a deployment runs one
+// process: the Bun + SQLite server. `web/scripts/precompress.ts` writes `.br`
+// and `.gz` siblings at build time; we pick the best variant the client accepts.
+const STATIC_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+}
+
+function staticFileResponse(req: Request, filePath: string): Response {
+  const ext = path.extname(filePath).toLowerCase()
+  const headers = new Headers({ 'content-type': STATIC_MIME[ext] || 'application/octet-stream' })
+  const isEntry = filePath.endsWith(`${path.sep}index.html`)
+  headers.set('cache-control', isEntry ? 'no-cache' : 'public, max-age=31536000, immutable')
+
+  const acceptEncoding = req.headers.get('accept-encoding') || ''
+  let servedPath = filePath
+  if (acceptEncoding.includes('br') && existsSync(`${filePath}.br`)) {
+    servedPath = `${filePath}.br`
+    headers.set('content-encoding', 'br')
+  } else if (acceptEncoding.includes('gzip') && existsSync(`${filePath}.gz`)) {
+    servedPath = `${filePath}.gz`
+    headers.set('content-encoding', 'gzip')
+  }
+  if (servedPath !== filePath) headers.set('vary', 'accept-encoding')
+
+  return new Response(Bun.file(servedPath), { headers })
+}
+
+function serveWebAsset(req: Request, pathname: string): Response | null {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return null
+  // API prefixes are owned by the routes above: an unmatched one is a JSON
+  // 404, never the SPA entry document.
+  if (/^\/(api|v1|usage|admin|health)(\/|$)/.test(pathname)) return null
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
+
+  const filePath = path.resolve(WEB_DIST, decoded.replace(/^\/+/, '') || 'index.html')
+  if (filePath !== WEB_DIST && !filePath.startsWith(`${WEB_DIST}${path.sep}`)) return null
+  if (existsSync(filePath) && statSync(filePath).isFile()) return staticFileResponse(req, filePath)
+
+  // Extensionless paths belong to the client-side router: answer with the
+  // entry document. A missing asset with an extension stays a 404.
+  if (!path.extname(decoded)) {
+    const indexPath = path.join(WEB_DIST, 'index.html')
+    if (existsSync(indexPath)) return staticFileResponse(req, indexPath)
+  }
+  return null
+}
 
 const db = new Database(DB_PATH, { create: true })
 
@@ -3511,7 +3592,7 @@ Bun.serve({
 
     // Pure SQLite / local endpoints (no mock upstream fallback)
     if (pathname === '/api/version') {
-      return json({ version: '2.4.0', backend: 'bun-sqlite' })
+      return json({ version: APP_VERSION, backend: 'bun-sqlite' })
     }
     if (pathname === '/api/changelog') {
       return json({ changelog: '# FinalRouter\n\n- SQLite + WAL persistence enabled for all routes.\n' })
@@ -4255,6 +4336,9 @@ Bun.serve({
         .get() as Record<string, number>
       return json({ ok: true, data: [], entries: [], stats: agg })
     }
+
+    const webAsset = serveWebAsset(req, pathname)
+    if (webAsset) return webAsset
 
     return json({ error: `Route not found: ${method} ${pathname}` }, 404)
   },

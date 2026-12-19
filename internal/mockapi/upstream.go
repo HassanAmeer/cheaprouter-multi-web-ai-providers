@@ -7,12 +7,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
 
+var upstreamTimeout = func() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("UPSTREAM_TIMEOUT")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return 25 * time.Second
+}()
+
 var upstreamHTTPClient = &http.Client{
-	Timeout: 25 * time.Second,
+	Timeout: upstreamTimeout,
 }
 
 func stringVal(v any) string {

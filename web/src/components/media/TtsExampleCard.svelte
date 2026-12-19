@@ -3,6 +3,7 @@
   import { api, getStoredAPIKey, type APIKey, type ProviderConnection } from '../../api/client'
   import { copyToClipboard } from '../../lib/clipboard'
   import { getModelKind, getModelsByProviderId } from '../../lib/models'
+  import { currentOrigin } from '../../lib/localOrigin'
   import { TTS_PROVIDER_CONFIG } from '../../lib/ttsProviders'
   import Card from '../../lib/ui/Card.svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
@@ -50,7 +51,7 @@
   let modalError = $state('')
   let byLang = $state<Record<string, any>>({})
 
-  let endpoint = $state(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130')
+  let endpoint = $state(currentOrigin())
   let tunnelEndpoint = $state('')
   let useTunnel = $state(false)
 

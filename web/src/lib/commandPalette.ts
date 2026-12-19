@@ -13,7 +13,7 @@
 import { PROVIDER_ID_TO_ALIAS, PROVIDER_MODELS, type ProviderModel } from './models'
 import { PROVIDER_CATALOG, type ProviderCatalogItem } from './providers'
 import { NAV_GROUPS, type NavEntry, type NavLink } from './nav'
-import { TAB_ROUTES, type ActiveTab } from './router'
+import { DEFAULT_TAB, TAB_ROUTES, type ActiveTab } from './router'
 
 export type PaletteGroup = 'nav' | 'provider' | 'model' | 'settings'
 
@@ -46,7 +46,7 @@ function navRows(): PaletteRow[] {
     group: 'nav' as const,
     label: entry.label,
     hint: 'Sidebar',
-    route: TAB_ROUTES[entry.id as ActiveTab] ?? '/dashboard/endpoint',
+    route: TAB_ROUTES[entry.id as ActiveTab] ?? TAB_ROUTES[DEFAULT_TAB],
     icon: entry.icon,
     search: `${entry.label} sidebar ${entry.id}`.toLowerCase(),
   }))
@@ -78,7 +78,7 @@ function modelRows(): PaletteRow[] {
         group: 'model' as const,
         label: id,
         hint: `${alias} · ${model.name ?? providerId}`,
-        route: '/dashboard/endpoint',
+        route: '/dashboard/providers',
         icon: 'bolt',
         search: `${id} ${model.name ?? ''} ${providerId} ${alias} model`.toLowerCase(),
       })

@@ -3,6 +3,7 @@
   import ApiKeysTable from './keys/ApiKeysTable.svelte'
   import { notifications } from '../lib/notifications'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
+  import { currentOrigin } from '../lib/localOrigin'
 
   interface Props {
     apiKeys?: APIKey[]
@@ -33,7 +34,7 @@
   let copiedSnippet = $state(false)
   let creatingAdminKey = $state(false)
 
-  const baseUrl = $derived(typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:20130')
+  const baseUrl = $derived(currentOrigin())
   const snippetAdminKey = $derived(createdKey || '<YOUR_ADMIN_API_KEY>')
 
   const backendSnippet = $derived.by(() => {

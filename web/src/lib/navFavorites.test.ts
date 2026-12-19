@@ -8,15 +8,15 @@ import {
 
 describe('pinned nav entries', () => {
   it('drops an id this build no longer draws', () => {
-    expect(normalizePinnedNav(['quota', 'not-an-entry', 'analytics'], NAV_ORDER)).toEqual([
-      'quota',
+    expect(normalizePinnedNav(['plans', 'not-an-entry', 'analytics'], NAV_ORDER)).toEqual([
+      'plans',
       'analytics',
     ])
   })
 
   it('keeps the order the ids arrived in and refuses a duplicate', () => {
-    expect(normalizePinnedNav(['quota', 'quota', 'analytics'], NAV_ORDER)).toEqual([
-      'quota',
+    expect(normalizePinnedNav(['plans', 'plans', 'analytics'], NAV_ORDER)).toEqual([
+      'plans',
       'analytics',
     ])
   })
@@ -29,33 +29,34 @@ describe('pinned nav entries', () => {
   })
 
   it('reads a non-array as nothing pinned', () => {
-    expect(normalizePinnedNav('quota', NAV_ORDER)).toEqual([])
+    expect(normalizePinnedNav('plans', NAV_ORDER)).toEqual([])
     expect(normalizePinnedNav(null, NAV_ORDER)).toEqual([])
     expect(normalizePinnedNav(undefined, NAV_ORDER)).toEqual([])
   })
 
   it('pins an entry that is not pinned yet', () => {
-    const next = togglePinnedNav([], 'quota', NAV_ORDER)
+    const next = togglePinnedNav([], 'plans', NAV_ORDER)
     expect(next.pinned).toBe(true)
-    expect(next.ids).toEqual(['quota'])
+    expect(next.ids).toEqual(['plans'])
   })
 
   it('unpins an entry that is already pinned', () => {
-    const next = togglePinnedNav(['quota', 'analytics'], 'quota', NAV_ORDER)
+    const next = togglePinnedNav(['plans', 'analytics'], 'plans', NAV_ORDER)
     expect(next.pinned).toBe(false)
     expect(next.ids).toEqual(['analytics'])
   })
 
   it('refuses a new pin at the cap rather than dropping the oldest', () => {
     const full = NAV_ORDER.slice(0, MAX_PINNED_NAV_ENTRIES)
-    const next = togglePinnedNav(full, 'skills', NAV_ORDER)
+    const extra = NAV_ORDER[NAV_ORDER.length - 1]
+    const next = togglePinnedNav(full, extra, NAV_ORDER)
     expect(next.pinned).toBe(false)
     // Nothing was lost: the operator sees the star stay unlit and unpins first.
     expect(next.ids).toEqual(full)
   })
 
   it('normalizes whatever it was handed before toggling', () => {
-    const next = togglePinnedNav(['quota', 'not-an-entry'], 'analytics', NAV_ORDER)
-    expect(next.ids).toEqual(['quota', 'analytics'])
+    const next = togglePinnedNav(['plans', 'not-an-entry'], 'analytics', NAV_ORDER)
+    expect(next.ids).toEqual(['plans', 'analytics'])
   })
 })

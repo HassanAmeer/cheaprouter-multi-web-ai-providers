@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { api, getStoredAPIKey, type APIKey, type ProviderConnection, type Settings } from '../../api/client'
   import { emailPrivacy, formatEmailLabel } from '../../lib/privacy'
+  import { currentOrigin } from '../../lib/localOrigin'
   import { copyToClipboard } from '../../lib/clipboard'
   import { getModelKind, getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from '../../lib/models'
   import { parseCustomModelsResponse, subscribeCustomModelsChanged } from '../../lib/customModels'
@@ -434,7 +435,7 @@
   })
 
   let exampleEndpoint = $derived.by(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'
+    const origin = currentOrigin()
     if (kind === 'video') return `${origin}/v1/videos/generations`
     if (kind === 'image') return `${origin}/v1/images/generations`
     if (kind === 'tts') return `${origin}/v1/audio/speech`
@@ -446,7 +447,7 @@
   })
 
   let exampleCurl = $derived.by(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130'
+    const origin = currentOrigin()
     const key = activeApiKey || 'YOUR_KEY'
     const defaultModel = selectedModelId || mediaModels[0]?.id || ''
     const qualifiedModel = resolveQualifiedModel(defaultModel)

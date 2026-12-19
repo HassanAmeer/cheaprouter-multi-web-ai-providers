@@ -4,6 +4,7 @@
   import { copyToClipboard } from '../../lib/clipboard'
   import { getModelKind, getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from '../../lib/models'
   import { parseCustomModelsResponse, subscribeCustomModelsChanged } from '../../lib/customModels'
+  import { currentOrigin } from '../../lib/localOrigin'
   import Card from '../../lib/ui/Card.svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
 
@@ -39,7 +40,7 @@
   let diarize = $state(false)
   let numSpeakers = $state('')
   let useTunnel = $state(false)
-  let localEndpoint = $state(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20130')
+  let localEndpoint = $state(currentOrigin())
   let tunnelEndpoint = $state('')
   let result = $state<any>(null)
   let latency = $state<number | null>(null)

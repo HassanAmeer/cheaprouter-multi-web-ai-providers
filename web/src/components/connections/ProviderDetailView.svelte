@@ -13,6 +13,7 @@
     type Settings
   } from '../../api/client'
   import { PROVIDER_CATALOG, PROVIDER_CATALOG_MAP, type ProviderCatalogItem } from '../../lib/providers'
+  import { LOCAL_ORIGIN } from '../../lib/localOrigin'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import ClaudeCacheTtl from '../quota/ClaudeCacheTtl.svelte'
   import {
@@ -2207,7 +2208,7 @@
 
   function dashboardOrigin(): string {
     if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin
-    return 'http://localhost:20130'
+    return LOCAL_ORIGIN
   }
 
   function openGenericOAuth() {

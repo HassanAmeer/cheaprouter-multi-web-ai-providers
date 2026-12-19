@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { TAB_ROUTES, type ActiveTab } from '../lib/router'
+  import { DEFAULT_TAB, TAB_ROUTES, type ActiveTab } from '../lib/router'
   import { isNavLinkActive, NAV_GROUPS, orderedNavGroups } from '../lib/nav'
   import { navBadgeFor } from '../lib/navBadges'
   import {
@@ -24,7 +24,7 @@
 
   export type { ActiveTab }
   let {
-    activeTab = $bindable('endpoint'),
+    activeTab = $bindable(DEFAULT_TAB),
     navigate = (tab: ActiveTab) => {
       activeTab = tab
     },
@@ -188,8 +188,8 @@
   <!-- Brand header: cheaprouter-go with official favicon.svg logo -->
   <div class="p-2 flex flex-col shrink-0">
     <a
-      href={TAB_ROUTES.endpoint}
-      onclick={(e) => handleNav('endpoint', e)}
+      href={TAB_ROUTES[DEFAULT_TAB]}
+      onclick={(e) => handleNav(DEFAULT_TAB, e)}
       class="flex items-center {iconRail ? 'justify-center' : 'gap-2'} cursor-pointer group"
       title={iconRail ? displayBrandName : undefined}
     >
@@ -320,7 +320,7 @@
         {/if}
 
         {#if groupOpen || group.label?.toLowerCase() === 'cheapproxy'}
-          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'console-log' && e.id !== 'logs' && e.id !== 'endpoint')) as entry (entry.id)}
+          {#each group.entries.filter((e) => scope.activeWebsite === null || (e.id !== 'settings' && e.id !== 'console-log' && e.id !== 'logs')) as entry (entry.id)}
             {#if entry.id === 'cli-tools' && !iconRail}
               <div class="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/60">
                 Outgoing Data
@@ -429,7 +429,7 @@
                 : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
             >
               <span
-                class="material-symbols-outlined text-[18px] {activeTab === 'users'
+                class="material-symbols-outlined text-[18px] {activeTab === 'projects'
                   ? 'fill-1'
                   : 'group-hover:text-primary transition-colors'}"
               >

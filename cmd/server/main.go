@@ -16,8 +16,14 @@ import (
 	"finalrouter/web"
 )
 
+const (
+	defaultListenPort        = "20130"
+	defaultReadHeaderTimeout = 10 * time.Second
+	defaultShutdownTimeout   = 5 * time.Second
+)
+
 func main() {
-	defaultAddr := ":20130"
+	defaultAddr := ":" + defaultListenPort
 	if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
 		if strings.HasPrefix(port, ":") {
 			defaultAddr = port
@@ -46,7 +52,7 @@ func main() {
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: durationFromEnv("READ_HEADER_TIMEOUT", defaultReadHeaderTimeout),
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -62,12 +68,23 @@ func main() {
 	<-ctx.Done()
 	log.Println("shutting down server...")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), durationFromEnv("SHUTDOWN_TIMEOUT", defaultShutdownTimeout))
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
+}
+
+// durationFromEnv lets an operator tune a timeout without a rebuild; an
+// unparseable or non-positive value keeps the documented default.
+func durationFromEnv(name string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
 }
 
 func displayURL(addr string) string {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../api/client'
-  import { marked } from 'marked'
+  import { renderSafeMarkdown } from '../lib/safeMarkdown'
 
   let {
     isOpen = false,
@@ -14,14 +14,12 @@
   let loading = $state(false)
   let error = $state('')
 
-  marked.setOptions({ gfm: true, breaks: true })
-
   async function fetchChangelog() {
     loading = true
     error = ''
     try {
       const md = await api.getChangelog()
-      html = await marked.parse(md)
+      html = renderSafeMarkdown(md)
     } catch (err: any) {
       error = err?.message || 'Failed to load change log'
     } finally {
