@@ -267,7 +267,6 @@ export interface APIKey {
   keyDisplay?: string
   /** Rate limits. 0 means unlimited. */
   rateLimitRpm?: number
-  rateLimitTpm?: number
   rateLimitConcurrency?: number
   /** Lifetime prompt+completion token budget. 0 means unlimited. */
   tokenQuota?: number
@@ -300,7 +299,6 @@ export interface APIKey {
 
 export interface APIKeyPolicy {
   rateLimitRpm?: number
-  rateLimitTpm?: number
   rateLimitConcurrency?: number
   /** Lifetime token budget. 0 means unlimited. */
   tokenQuota?: number

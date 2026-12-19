@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto'
 import http from 'node:http'
@@ -180,7 +181,6 @@ db.exec(`
     machineId TEXT,
     isActive INTEGER NOT NULL DEFAULT 1,
     rateLimitRpm INTEGER NOT NULL DEFAULT 60,
-    rateLimitTpm INTEGER NOT NULL DEFAULT 100000,
     rateLimitConcurrency INTEGER NOT NULL DEFAULT 8,
     tokenQuota INTEGER NOT NULL DEFAULT 0,
     contextLimit INTEGER NOT NULL DEFAULT 0,
@@ -603,19 +603,19 @@ function isEncryptedApiKey(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(API_KEY_ENC_PREFIX)
 }
 
-function encryptApiKey(raw: string): string {
+function encryptApiKeyWithSecret(raw: string, secret: Buffer): string {
   const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', getApiKeySecret(), iv)
+  const cipher = createCipheriv('aes-256-gcm', secret, iv)
   const encrypted = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()])
   return `${API_KEY_ENC_PREFIX}${iv.toString('base64url')}:${cipher.getAuthTag().toString('base64url')}:${encrypted.toString('base64url')}`
 }
 
-function decryptApiKey(value: unknown): string {
+function decryptApiKeyWithSecret(value: unknown, secret: Buffer): string {
   const stored = String(value || '')
   if (!stored.startsWith(API_KEY_ENC_PREFIX)) return stored
   try {
     const [ivB64, tagB64, dataB64] = stored.slice(API_KEY_ENC_PREFIX.length).split(':')
-    const decipher = createDecipheriv('aes-256-gcm', getApiKeySecret(), Buffer.from(ivB64, 'base64url'))
+    const decipher = createDecipheriv('aes-256-gcm', secret, Buffer.from(ivB64, 'base64url'))
     decipher.setAuthTag(Buffer.from(tagB64, 'base64url'))
     return Buffer.concat([
       decipher.update(Buffer.from(dataB64, 'base64url')),
@@ -624,6 +624,14 @@ function decryptApiKey(value: unknown): string {
   } catch {
     return ''
   }
+}
+
+function encryptApiKey(raw: string): string {
+  return encryptApiKeyWithSecret(raw, getApiKeySecret())
+}
+
+function decryptApiKey(value: unknown): string {
+  return decryptApiKeyWithSecret(value, getApiKeySecret())
 }
 
 function newApiKeyId(): string {
@@ -643,7 +651,7 @@ function findApiKeyRow(rawKey: string): Record<string, unknown> | null {
 /** Decrypts a key row for the authenticated dashboard UI. */
 function hydrateApiKeyRow(row: Record<string, unknown>): Record<string, unknown> {
   const key = decryptApiKey(row.key)
-  const { keyHash: _keyHash, ...rest } = row
+  const { keyHash: _keyHash, rateLimitTpm: _rateLimitTpm, ...rest } = row
   return {
     ...rest,
     key,
@@ -748,6 +756,109 @@ function getAllSettings(): Record<string, unknown> {
     }
   }
   return out
+}
+
+function putSetting(key: string, value: unknown): void {
+  db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(key, JSON.stringify(value))
+}
+
+function managedPid(key: string): number {
+  const stored = getAllSettings()[key]
+  const pid = Number(stored)
+  return Number.isInteger(pid) && pid > 0 ? pid : 0
+}
+
+function pidAlive(pid: number): boolean {
+  if (!(pid > 0)) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function stopManagedProcess(pidKey: string): { stopped: boolean; pid: number } {
+  const pid = managedPid(pidKey)
+  if (!pid || !pidAlive(pid)) {
+    putSetting(pidKey, 0)
+    return { stopped: false, pid: 0 }
+  }
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // Process disappeared between the checks.
+    }
+  }
+  putSetting(pidKey, 0)
+  return { stopped: true, pid }
+}
+
+function startManagedProcess(
+  pidKey: string,
+  command: string,
+  args: string[],
+  cwd?: string,
+): { started: boolean; pid: number; error?: string } {
+  const existing = managedPid(pidKey)
+  if (existing && pidAlive(existing)) return { started: false, pid: existing, error: 'already_running' }
+  const binary = String(command || '').trim()
+  if (!binary) return { started: false, pid: 0, error: 'command_not_configured' }
+  try {
+    const child = spawn(binary, args, {
+      cwd: cwd && existsSync(cwd) ? cwd : undefined,
+      detached: true,
+      stdio: 'ignore',
+      env: process.env,
+    })
+    const pid = Number(child.pid || 0)
+    child.on('error', () => {
+      putSetting(pidKey, 0)
+    })
+    child.unref()
+    putSetting(pidKey, pid)
+    return { started: true, pid }
+  } catch (error) {
+    return {
+      started: false,
+      pid: 0,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+function commandAvailable(command: string): boolean {
+  const value = String(command || '').trim()
+  if (!value) return false
+  if (value.includes('/')) return existsSync(value)
+  try {
+    execFileSync('which', [value], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function settingArgs(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String)
+  if (typeof value === 'string' && value.trim()) return value.trim().split(/\s+/)
+  return []
+}
+
+async function isHttpReachable(url: string, timeoutMs = 1500): Promise<boolean> {
+  const target = String(url || '').trim()
+  if (!/^https?:\/\//i.test(target)) return false
+  try {
+    await fetch(target, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) })
+    return true
+  } catch {
+    return false
+  }
 }
 
 function ensureSecurityDefaults(): void {
@@ -1042,6 +1153,489 @@ function planModelPolicy(plan: Record<string, unknown> | null | undefined): {
   for (const rule of rules) add(rule?.model)
   return { allowAll, allowed }
 }
+
+function normalizeModelKey(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^models\//, '')
+}
+
+function parseStringSet(value: unknown): { present: boolean; allowAll: boolean; values: Set<string> } {
+  const values = new Set<string>()
+  let allowAll = false
+  let present = value !== undefined && value !== null
+  const add = (entry: unknown) => {
+    const normalized = normalizeModelKey(entry)
+    if (!normalized) return
+    if (normalized === '*') {
+      allowAll = true
+      return
+    }
+    values.add(normalized)
+  }
+  if (Array.isArray(value)) {
+    value.forEach(add)
+  } else if (typeof value === 'string' && value.trim()) {
+    const raw = value.trim()
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed)) parsed.forEach(add)
+      else if (typeof parsed === 'string') add(parsed)
+      else raw.split(',').forEach(add)
+    } catch {
+      raw.split(',').forEach(add)
+    }
+  } else if (value !== undefined && value !== null) {
+    add(value)
+  } else {
+    present = false
+  }
+  return { present, allowAll, values }
+}
+
+/** Follows model alias chains, with a small cycle guard. */
+function resolveModelAlias(raw: string, aliases: Record<string, unknown> | undefined): string {
+  let current = String(raw || '').trim()
+  if (!current || !aliases) return current
+  const byLower = new Map<string, string>()
+  for (const [alias, model] of Object.entries(aliases)) {
+    const a = normalizeModelKey(alias)
+    const m = String(model || '').trim()
+    if (a && m) byLower.set(a, m)
+  }
+  const seen = new Set<string>()
+  for (let i = 0; i < 8; i++) {
+    const key = normalizeModelKey(current)
+    if (!key || seen.has(key)) break
+    seen.add(key)
+    const next = byLower.get(key)
+    if (!next || next === current) break
+    current = next
+  }
+  return current
+}
+
+function modelTargetKeys(
+  providerKeys: Iterable<string>,
+  modelIds: Iterable<string>,
+  extra: Iterable<string> = [],
+): Set<string> {
+  const providers = new Set<string>()
+  for (const p of providerKeys) {
+    const key = normalizeModelKey(p)
+    if (key) providers.add(key)
+  }
+  const models = new Set<string>()
+  for (const m of modelIds) {
+    const key = normalizeModelKey(m)
+    if (!key) continue
+    models.add(key)
+    if (key.includes('/')) models.add(key.slice(key.indexOf('/') + 1))
+  }
+  for (const e of extra) {
+    const key = normalizeModelKey(e)
+    if (key) models.add(key)
+  }
+  const out = new Set<string>(models)
+  for (const p of providers) {
+    for (const m of models) out.add(`${p}/${m}`)
+  }
+  return out
+}
+
+function disabledModelFor(
+  settings: Record<string, unknown>,
+  providerKeys: Iterable<string>,
+  targetKeys: Iterable<string>,
+): string | null {
+  const raw = settings.disabledModels
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const map = raw as Record<string, unknown>
+  const providers = new Set(Array.from(providerKeys, normalizeModelKey).filter(Boolean))
+  providers.add('*')
+  const targets = new Set(Array.from(targetKeys, normalizeModelKey).filter(Boolean))
+  for (const provider of providers) {
+    const entry = map[provider] ?? map[Object.keys(map).find((k) => normalizeModelKey(k) === provider) || '']
+    if (!Array.isArray(entry)) continue
+    for (const candidate of entry) {
+      const key = normalizeModelKey(candidate)
+      if (key === '*' || targets.has(key)) return `${provider}/${key}`
+    }
+  }
+  return null
+}
+
+function unhealthyModelFor(
+  settings: Record<string, unknown>,
+  providerKeys: Iterable<string>,
+  targetKeys: Iterable<string>,
+): string | null {
+  const targets = new Set(Array.from(targetKeys, normalizeModelKey).filter(Boolean))
+  const providers = new Set(Array.from(providerKeys, normalizeModelKey).filter(Boolean))
+  const isBad = (entry: unknown): boolean => {
+    if (entry === false) return true
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+    const rec = entry as Record<string, unknown>
+    if (rec.disabled === true || rec.enabled === false || rec.available === false) return true
+    const status = String(rec.status || rec.state || '').toLowerCase()
+    return ['disabled', 'unhealthy', 'error', 'failed', 'unavailable', 'banned', 'blocked'].includes(status)
+  }
+  for (const settingKey of ['modelsHealth', 'modelsMeta']) {
+    const raw = settings[settingKey]
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const map = raw as Record<string, unknown>
+    for (const [key, entry] of Object.entries(map)) {
+      const normalized = normalizeModelKey(key)
+      if (
+        (targets.has(normalized) || providers.has(normalized)) &&
+        isBad(entry)
+      ) {
+        return `${settingKey}:${key}`
+      }
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const nested = entry as Record<string, unknown>
+        for (const [model, modelEntry] of Object.entries(nested)) {
+          const full = `${normalized}/${normalizeModelKey(model)}`
+          if (isBad(modelEntry) && (targets.has(full) || targets.has(normalizeModelKey(model)))) {
+            return `${settingKey}:${full}`
+          }
+        }
+      }
+    }
+  }
+  return null
+}
+
+interface UserModelLimit {
+  targetId: string
+  targetName?: string
+  providerId?: string
+  limitMode?: 'limited' | 'unlimited' | string
+  tokenLimit?: number
+  rpmLimit?: number
+}
+
+function parseUserModelLimits(value: unknown): UserModelLimit[] {
+  let rows: unknown = value
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      rows = JSON.parse(value)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(rows)) return []
+  return rows
+    .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object'))
+    .map((row) => ({
+      targetId: String(row.targetId || ''),
+      targetName: row.targetName ? String(row.targetName) : undefined,
+      providerId: row.providerId ? String(row.providerId) : undefined,
+      limitMode: row.limitMode ? String(row.limitMode) : undefined,
+      tokenLimit: Math.max(0, Number(row.tokenLimit) || 0),
+      rpmLimit: Math.max(0, Number(row.rpmLimit) || 0),
+    }))
+    .filter((row) => row.targetId)
+}
+
+function matchingUserModelLimit(
+  limits: UserModelLimit[],
+  targetKeys: Set<string>,
+): UserModelLimit | null {
+  return (
+    limits.find((limit) => targetKeys.has(normalizeModelKey(limit.targetId))) ||
+    null
+  )
+}
+
+interface GuardrailContext {
+  projectId: string
+  userId: string
+  keyId: string
+  providerKeys: Set<string>
+  modelKeys: Set<string>
+}
+
+interface GuardrailResult {
+  payload: Record<string, unknown>
+  blocked: { detector: string; reason: string; policy: string } | null
+  findings: string[]
+}
+
+function parseGuardrailConfig(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>
+  const text = String(raw || '').trim()
+  if (!text) return {}
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    // Plain keyword list below.
+  }
+  return { blockedKeywords: text.split(',').map((s) => s.trim()).filter(Boolean) }
+}
+
+function guardrailPolicyApplies(policy: Record<string, unknown>, ctx: GuardrailContext): boolean {
+  const scope = String(policy.scope || 'global').trim().toLowerCase()
+  const scopeId = normalizeModelKey(policy.scopeId)
+  if (!scopeId) return true
+  if (['global', 'system', 'all'].includes(scope)) return true
+  if (['project', 'website', 'tenant'].includes(scope)) return scopeId === normalizeModelKey(ctx.projectId)
+  if (['user', 'member', 'customer'].includes(scope)) return scopeId === normalizeModelKey(ctx.userId)
+  if (['api_key', 'apikey', 'key'].includes(scope)) return scopeId === normalizeModelKey(ctx.keyId)
+  if (['provider', 'node'].includes(scope)) return ctx.providerKeys.has(scopeId)
+  if (['model', 'pipe_model', 'pipemodel'].includes(scope)) return ctx.modelKeys.has(scopeId)
+  return (
+    scopeId === normalizeModelKey(ctx.projectId) ||
+    scopeId === normalizeModelKey(ctx.userId) ||
+    scopeId === normalizeModelKey(ctx.keyId) ||
+    ctx.providerKeys.has(scopeId) ||
+    ctx.modelKeys.has(scopeId)
+  )
+}
+
+function collectStringLeaves(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') {
+    out.push(value)
+  } else if (Array.isArray(value)) {
+    value.forEach((entry) => collectStringLeaves(entry, out))
+  } else if (value && typeof value === 'object') {
+    Object.values(value as Record<string, unknown>).forEach((entry) => collectStringLeaves(entry, out))
+  }
+  return out
+}
+
+function transformStringLeaves(value: unknown, transform: (text: string) => string): unknown {
+  if (typeof value === 'string') return transform(value)
+  if (Array.isArray(value)) return value.map((entry) => transformStringLeaves(entry, transform))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+        key,
+        transformStringLeaves(entry, transform),
+      ]),
+    )
+  }
+  return value
+}
+
+const GUARDRAIL_PII: Record<string, RegExp> = {
+  email: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+  phone: /(?<!\d)(?:\+?\d[\s().-]?){8,15}(?!\d)/g,
+  credit_card: /\b(?:\d[ -]*?){13,19}\b/g,
+  ssn: /\b\d{3}-\d{2}-\d{4}\b/g,
+  api_key: /\b(?:sk|cr|ak|pk)-[A-Za-z0-9_-]{12,}\b/g,
+}
+
+function redactPii(text: string, kinds: string[]): { text: string; findings: string[] } {
+  let next = text
+  const findings: string[] = []
+  for (const kind of kinds) {
+    const pattern = GUARDRAIL_PII[kind]
+    if (!pattern) continue
+    pattern.lastIndex = 0
+    if (!pattern.test(next)) continue
+    findings.push(`pii:${kind}`)
+    pattern.lastIndex = 0
+    next = next.replace(pattern, `[REDACTED:${kind.toUpperCase()}]`)
+  }
+  return { text: next, findings }
+}
+
+function recordGuardrailLog(
+  policy: Record<string, unknown>,
+  ctx: GuardrailContext,
+  detector: string,
+  action: string,
+  reason: string,
+): void {
+  const now = new Date().toISOString()
+  const id = `glog_${randomUUID()}`
+  const entry = {
+    id,
+    tenantId: String(policy.tenantId || ''),
+    apiKeyId: ctx.keyId || undefined,
+    provider: Array.from(ctx.providerKeys)[0] || undefined,
+    model: Array.from(ctx.modelKeys)[0] || undefined,
+    detector,
+    direction: 'request',
+    action,
+    severity: action === 'block' ? 'high' : 'medium',
+    reason,
+    findings: reason,
+    createdAt: now,
+  }
+  try {
+    db.prepare(
+      'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+    ).run('guardrail-logs', id, JSON.stringify(entry), 0, now)
+    db.exec(
+      "DELETE FROM resources WHERE collection = 'guardrail-logs' AND id NOT IN (SELECT id FROM resources WHERE collection = 'guardrail-logs' ORDER BY updatedAt DESC LIMIT 1000)",
+    )
+  } catch {
+    // Logging must never break the request path.
+  }
+}
+
+function applyGuardrailPolicies(
+  payload: Record<string, unknown>,
+  policies: Array<Record<string, unknown>>,
+  ctx: GuardrailContext,
+): GuardrailResult {
+  let nextPayload = payload
+  const findings: string[] = []
+  for (const policy of policies) {
+    if (policy.enabled === false || policy.enabled === 0) continue
+    if (!guardrailPolicyApplies(policy, ctx)) continue
+    const config = parseGuardrailConfig(policy.config)
+    const configuredAction = String(config.action || policy.action || 'block').toLowerCase()
+    const keywordGroups = [
+      config.blockedKeywords,
+      config.keywords,
+      config.deny,
+      config.blocklist,
+      config.blocked,
+      config.terms,
+    ]
+    const keywords = keywordGroups
+      .flatMap((group) => {
+        if (Array.isArray(group)) return group
+        if (typeof group === 'string') return group.split(',')
+        return []
+      })
+      .map((entry) => String(entry).trim())
+      .filter(Boolean)
+    const patternGroups = [
+      config.patterns,
+      config.regex,
+      config.blockedPatterns,
+      config.regexPatterns,
+    ]
+    const patterns = patternGroups
+      .flatMap((group) => (Array.isArray(group) ? group : typeof group === 'string' ? [group] : []))
+      .map((entry) => String(entry).trim())
+      .filter(Boolean)
+    const rules = Array.isArray(config.rules)
+      ? (config.rules as Array<Record<string, unknown>>)
+      : []
+    for (const rule of rules) {
+      const type = String(rule.type || rule.detector || '').toLowerCase()
+      if (rule.value !== undefined) {
+        if (type.includes('regex') || type.includes('pattern')) patterns.push(String(rule.value))
+        else keywords.push(String(rule.value))
+      }
+      if (rule.pattern) patterns.push(String(rule.pattern))
+      if (Array.isArray(rule.values)) {
+        for (const value of rule.values) {
+          if (type.includes('regex') || type.includes('pattern')) patterns.push(String(value))
+          else keywords.push(String(value))
+        }
+      }
+    }
+
+    const texts = collectStringLeaves(nextPayload)
+    const joined = texts.join('\n')
+    let matchedDetector = ''
+    let matchedReason = ''
+    for (const keyword of keywords) {
+      if (keyword && joined.toLowerCase().includes(keyword.toLowerCase())) {
+        matchedDetector = 'keyword'
+        matchedReason = `matched keyword "${keyword}"`
+        break
+      }
+    }
+    if (!matchedDetector) {
+      for (const pattern of patterns) {
+        try {
+          const re = new RegExp(pattern, 'i')
+          if (re.test(joined)) {
+            matchedDetector = 'regex'
+            matchedReason = `matched pattern "${pattern}"`
+            break
+          }
+        } catch {
+          // An invalid operator pattern is ignored; it must not crash traffic.
+        }
+      }
+    }
+    const piiKinds = config.pii === true
+      ? Object.keys(GUARDRAIL_PII)
+      : Array.isArray(config.pii)
+        ? config.pii.map(String)
+        : typeof config.pii === 'string'
+          ? config.pii.split(',').map((s) => s.trim()).filter(Boolean)
+          : []
+    let piiFindings: string[] = []
+    let redactedText = joined
+    if (piiKinds.length > 0) {
+      const redacted = redactPii(joined, piiKinds)
+      piiFindings = redacted.findings
+      redactedText = redacted.text
+    }
+    if (!matchedDetector && piiFindings.length > 0) {
+      matchedDetector = 'pii'
+      matchedReason = piiFindings.join(', ')
+    }
+    const maxChars = Math.max(0, Number(config.maxInputChars) || 0)
+    if (!matchedDetector && maxChars > 0 && joined.length > maxChars) {
+      matchedDetector = 'max_input_chars'
+      matchedReason = `input has ${joined.length} characters, limit is ${maxChars}`
+    }
+    const maxTokens = Math.max(0, Number(config.maxInputTokens) || 0)
+    if (!matchedDetector && maxTokens > 0) {
+      const estimated = Math.ceil(joined.length / 4)
+      if (estimated > maxTokens) {
+        matchedDetector = 'max_input_tokens'
+        matchedReason = `estimated ${estimated} input tokens, limit is ${maxTokens}`
+      }
+    }
+    if (!matchedDetector) continue
+
+    const policyName = String(policy.name || policy.id || 'guardrail')
+    const ruleAction = String(
+      rules.find((rule) => String(rule.action || '').trim())?.action || configuredAction,
+    ).toLowerCase()
+    const action =
+      ['redact', 'mask', 'sanitize'].includes(ruleAction)
+        ? 'redact'
+        : ['log', 'warn', 'monitor'].includes(ruleAction)
+          ? 'log'
+          : 'block'
+    findings.push(`${matchedDetector}:${policyName}`)
+    recordGuardrailLog(policy, ctx, matchedDetector, action, matchedReason)
+    if (action === 'block') {
+      return {
+        payload: nextPayload,
+        blocked: { detector: matchedDetector, reason: matchedReason, policy: policyName },
+        findings,
+      }
+    }
+    if (action === 'redact') {
+      nextPayload = transformStringLeaves(nextPayload, (text) => {
+        let out = text
+        for (const keyword of keywords) {
+          if (!keyword) continue
+          out = out.replace(new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[REDACTED]')
+        }
+        for (const pattern of patterns) {
+          try {
+            out = out.replace(new RegExp(pattern, 'gi'), '[REDACTED]')
+          } catch {
+            // Invalid patterns are ignored, same as detection.
+          }
+        }
+        if (piiKinds.length > 0) out = redactPii(out, piiKinds).text
+        return out
+      }) as Record<string, unknown>
+    }
+  }
+  return { payload: nextPayload, blocked: null, findings }
+}
+
+
 
 /**
  * Resolves the model catalog visible to this caller. Shared by the list and
@@ -1452,9 +2046,10 @@ Bun.serve({
           body.provider ||
           '',
       ).trim()
-      const requestedModel = nativeLane === 'gemini'
+      let requestedModel = nativeLane === 'gemini'
         ? decodeURIComponent(geminiPathMatch?.[1] || '')
         : String(body.model || '').trim()
+      const originalRequestedModel = requestedModel
       if (!requestedModel && !isWebToolLane) {
         return json({ error: { message: 'model is required', type: 'invalid_request_error' } }, 400)
       }
@@ -1464,6 +2059,13 @@ Bun.serve({
       // OpenAI-compatible, so normalize the request once here.
       if (nativeLane === 'gemini') body = geminiToOpenAIRequest(body)
       if (nativeLane === 'ollama') body = ollamaToOpenAIRequest(body)
+      const gatewaySettings = getAllSettings()
+      requestedModel = resolveModelAlias(
+        requestedModel,
+        gatewaySettings.modelAliases && typeof gatewaySettings.modelAliases === 'object'
+          ? (gatewaySettings.modelAliases as Record<string, unknown>)
+          : undefined,
+      )
 
       const keyRow = rawKey
         ? findApiKeyRow(rawKey)
@@ -1521,15 +2123,21 @@ Bun.serve({
         (userRow?.planTier
           ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
           : null)
+      const projectId = String(matchedPlan?.websiteId || userRow?.subdomain || userRow?.id || '').trim()
 
       const curation = await ensureSeeded('curation-models')
       const curationMatch = curation.find((m) => {
         const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
         const reqLow = requestedModel.toLowerCase()
+        const originalLow = originalRequestedModel.toLowerCase()
         return (
           full === reqLow ||
           String(m.originalModelId || '').toLowerCase() === reqLow ||
-          (m.customAlias && String(m.customAlias).toLowerCase() === reqLow)
+          (m.customAlias && String(m.customAlias).toLowerCase() === reqLow) ||
+          (originalLow !== reqLow &&
+            (full === originalLow ||
+              String(m.originalModelId || '').toLowerCase() === originalLow ||
+              (m.customAlias && String(m.customAlias).toLowerCase() === originalLow)))
         )
       })
 
@@ -1543,6 +2151,67 @@ Bun.serve({
         : requestedModel.includes('/')
           ? requestedModel.slice(requestedModel.indexOf('/') + 1)
           : requestedModel
+      const providerKeys = new Set<string>(
+        [resolvedProviderId, curationMatch?.providerId]
+          .map((value) => normalizeModelKey(value))
+          .filter(Boolean),
+      )
+      const targetKeys = modelTargetKeys(
+        providerKeys,
+        [resolvedModelId, requestedModel, originalRequestedModel, curationMatch?.customAlias],
+      )
+      const projectProvidersRaw = projectId ? gatewaySettings[`projectProviders_${projectId}`] : undefined
+      const projectProviderPolicy = Array.isArray(projectProvidersRaw)
+        ? new Set(projectProvidersRaw.map((entry) => normalizeModelKey(entry)).filter(Boolean))
+        : null
+      const projectAllowsProvider = (keys: Iterable<string>): boolean => {
+        if (!projectProviderPolicy) return true
+        for (const key of keys) {
+          if (projectProviderPolicy.has(normalizeModelKey(key))) return true
+        }
+        return false
+      }
+      if (resolvedProviderId && !projectAllowsProvider(providerKeys)) {
+        return json(
+          {
+            error: {
+              message: `Provider "${resolvedProviderId}" is not enabled for this project`,
+              type: 'permission_error',
+            },
+          },
+          403,
+          {
+            'X-Status': 'provider_not_in_project',
+            'X-Project-Id': projectId,
+            'X-User-Id': String(userRow?.id || 'guest'),
+            'X-Key-Id': String(keyRow?.id || 'none'),
+          },
+        )
+      }
+      const disabledTarget = disabledModelFor(gatewaySettings, providerKeys, targetKeys)
+      if (disabledTarget) {
+        return json(
+          { error: { message: `Model "${requestedModel}" is disabled`, type: 'permission_error' } },
+          403,
+          {
+            'X-Status': 'model_disabled',
+            'X-Model': requestedModel,
+            'X-Provider': resolvedProviderId || 'direct',
+          },
+        )
+      }
+      const unhealthyTarget = unhealthyModelFor(gatewaySettings, providerKeys, targetKeys)
+      if (unhealthyTarget) {
+        return json(
+          { error: { message: `Model "${requestedModel}" is currently unavailable`, type: 'permission_error' } },
+          503,
+          {
+            'X-Status': 'model_unhealthy',
+            'X-Model': requestedModel,
+            'X-Provider': resolvedProviderId || 'direct',
+          },
+        )
+      }
       // Search/scrape/fetch calls often have no model; the provider then comes
       // from an explicit header/query so they still reach the right upstream.
       if (!requestedModel && providerHint) resolvedProviderId = providerHint
@@ -1600,10 +2269,12 @@ Bun.serve({
           const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
           const isAllowed =
             policy.allowed.size > 0 &&
-            (policy.allowed.has(requestedModel.toLowerCase()) ||
-              policy.allowed.has(fullTarget) ||
-              policy.allowed.has(resolvedModelId.toLowerCase()) ||
-              (aliasLower !== '' && policy.allowed.has(aliasLower)))
+            Array.from(targetKeys).some(
+              (key) =>
+                policy.allowed.has(key) ||
+                policy.allowed.has(fullTarget) ||
+                (aliasLower !== '' && policy.allowed.has(aliasLower)),
+            )
           if (!isAllowed) {
             return json(
               {
@@ -1624,8 +2295,69 @@ Bun.serve({
         }
       }
 
+      // User-level model access is independent from the plan allow-list: a
+      // reseller can narrow one member without cloning the whole plan.
+      const userAllowed = parseStringSet(userRow?.allowedModels)
+      if (userAllowed.present && !userAllowed.allowAll) {
+        const isAllowed =
+          userAllowed.values.size > 0 &&
+          Array.from(targetKeys).some((key) => userAllowed.values.has(key))
+        if (!isAllowed) {
+          return json(
+            { error: { message: `Model "${requestedModel}" is not allowed for this user`, type: 'permission_error' } },
+            403,
+            {
+              'X-Status': 'model_not_in_user_allowlist',
+              'X-User-Id': String(userRow?.id || 'guest'),
+              'X-Key-Id': String(keyRow?.id || 'none'),
+            },
+          )
+        }
+      }
+      const userModelLimits = parseUserModelLimits(userRow?.modelLimits)
+      const userModelLimit = matchingUserModelLimit(userModelLimits, targetKeys)
+      if (userModelLimit) {
+        const uid = String(userRow?.id || '')
+        if (uid && (userModelLimit.rpmLimit || 0) > 0) {
+          if (!consumeRpmLimit(`user-model:${uid}:${normalizeModelKey(userModelLimit.targetId)}`, Number(userModelLimit.rpmLimit))) {
+            return json(
+              { error: { message: `Per-model RPM limit exceeded for "${requestedModel}"`, type: 'rate_limit_error' } },
+              429,
+              { 'X-Status': 'model_rate_limited', 'X-User-Id': uid },
+            )
+          }
+        }
+        const tokenLimit = Number(userModelLimit.tokenLimit || 0)
+        if (uid && userModelLimit.limitMode === 'limited' && tokenLimit > 0) {
+          const activatedAt = String(userRow?.planActivatedAt || '').trim()
+          const since = activatedAt && Number.isFinite(Date.parse(activatedAt)) ? activatedAt : ''
+          const usedRow = (
+            since
+              ? db
+                  .query(
+                    'SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ? AND createdAt >= ?',
+                  )
+                  .get(uid, since)
+              : db
+                  .query('SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ?')
+                  .get(uid)
+          ) as { used?: number } | null
+          if (Number(usedRow?.used || 0) >= tokenLimit) {
+            return json(
+              {
+                error: {
+                  message: `Per-model token limit exhausted for "${requestedModel}"`,
+                  type: 'quota_exceeded',
+                },
+              },
+              403,
+              { 'X-Status': 'model_quota_exhausted', 'X-User-Id': uid },
+            )
+          }
+        }
+      }
+
       // Enforce per-plan / per-key RPM limit (0 = unlimited)
-      const projectId = String(matchedPlan?.websiteId || userRow?.subdomain || userRow?.id || '').trim()
       const resolveCustomStatusError = async (statusCode: number): Promise<string | null> => {
         if (!projectId) return null
         const limits = await ensureSeeded('limits', '/api/limits', 'limits')
@@ -1650,9 +2382,12 @@ Bun.serve({
         return null
       }
 
-      const effectiveRpm = Number(matchedPlan?.rpmLimit ?? keyRow?.rateLimitRpm ?? 0)
+      const rpmCandidates = [keyRow?.rateLimitRpm, matchedPlan?.rpmLimit, userRow?.rpmLimit]
+        .map((value) => Number(value || 0))
+        .filter((value) => value > 0)
+      const effectiveRpm = rpmCandidates.length > 0 ? Math.min(...rpmCandidates) : 0
       if (effectiveRpm > 0 && (keyRow || userRow)) {
-        const bucketKey = `${String(keyRow?.id || userRow?.id || 'guest')}::${String(matchedPlan?.id || 'default')}`
+        const bucketKey = `key-rpm:${String(keyRow?.id || userRow?.id || 'guest')}`
         if (!consumeRpmLimit(bucketKey, effectiveRpm)) {
           const custom429 = await resolveCustomStatusError(429)
           return json(
@@ -1807,6 +2542,28 @@ Bun.serve({
           if (typeof full !== 'string' || !full.includes('/')) continue
           const pid = full.split('/')[0]
           const mid = full.slice(full.indexOf('/') + 1)
+          const memberProviderKeys = new Set<string>([normalizeModelKey(pid)])
+          const memberTargetKeys = modelTargetKeys(memberProviderKeys, [mid, full])
+          if (!projectAllowsProvider(memberProviderKeys)) continue
+          if (disabledModelFor(gatewaySettings, memberProviderKeys, memberTargetKeys)) continue
+          if (unhealthyModelFor(gatewaySettings, memberProviderKeys, memberTargetKeys)) continue
+          if (userAllowed.present && !userAllowed.allowAll) {
+            if (!Array.from(memberTargetKeys).some((key) => userAllowed.values.has(key))) continue
+          }
+          const memberUserLimit = matchingUserModelLimit(userModelLimits, memberTargetKeys)
+          if (
+            memberUserLimit &&
+            memberUserLimit.limitMode === 'limited' &&
+            Number(memberUserLimit.tokenLimit || 0) > 0
+          ) {
+            const uid = String(userRow?.id || '')
+            const usedRow = uid
+              ? (db
+                  .query('SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ?')
+                  .get(uid) as { used?: number } | null)
+              : null
+            if (Number(usedRow?.used || 0) >= Number(memberUserLimit.tokenLimit || 0)) continue
+          }
           // A combo must never fail over onto a model the plan excludes.
           if (!comboPolicy.allowAll) {
             const memberFull = `${pid}/${mid}`.toLowerCase()
@@ -1863,6 +2620,29 @@ Bun.serve({
       conn = connCandidates[0] ?? null
       if (conn?.__node && typeof conn.__node === 'object') {
         node = conn.__node as Record<string, unknown>
+      }
+      for (const value of [node?.id, node?.prefix, node?.name, conn?.provider, conn?.name]) {
+        const key = normalizeModelKey(value)
+        if (key) providerKeys.add(key)
+      }
+      for (const provider of providerKeys) {
+        targetKeys.add(`${provider}/${normalizeModelKey(resolvedModelId || requestedModel)}`)
+      }
+      const disabledAfterResolve = disabledModelFor(gatewaySettings, providerKeys, targetKeys)
+      if (disabledAfterResolve) {
+        return json(
+          { error: { message: `Model "${requestedModel}" is disabled`, type: 'permission_error' } },
+          403,
+          { 'X-Status': 'model_disabled', 'X-Provider': resolvedProviderId || 'direct' },
+        )
+      }
+      const unhealthyAfterResolve = unhealthyModelFor(gatewaySettings, providerKeys, targetKeys)
+      if (unhealthyAfterResolve) {
+        return json(
+          { error: { message: `Model "${requestedModel}" is currently unavailable`, type: 'permission_error' } },
+          503,
+          { 'X-Status': 'model_unhealthy', 'X-Provider': resolvedProviderId || 'direct' },
+        )
       }
 
       const isPlaygroundDebug = isDebugRequest
@@ -1980,7 +2760,7 @@ Bun.serve({
       // Web-tool payloads (search/scrape/fetch) have no model field at all; do
       // not invent one or the upstream rejects the request.
       const includeModel = Boolean(resolvedModelId || requestedModel)
-      const rawUpstreamPayload: Record<string, unknown> = includeModel
+      let rawUpstreamPayload: Record<string, unknown> = includeModel
         ? { ...cleanBody, model: resolvedModelId || requestedModel }
         : cleanBody
       const allSettings = getAllSettings()
@@ -2008,6 +2788,24 @@ Bun.serve({
           .query("SELECT id FROM users WHERE id = ? AND (email IS NULL OR email NOT LIKE '%@%')")
           .get(kUid) as { id?: string } | null
         if (proj?.id) resolvedProjectId = String(proj.id).trim()
+      }
+      if (resolvedProjectId && resolvedProjectId !== projectId) {
+        const resolvedProviders = allSettings[`projectProviders_${resolvedProjectId}`]
+        if (Array.isArray(resolvedProviders)) {
+          const allowed = new Set(resolvedProviders.map((entry) => normalizeModelKey(entry)).filter(Boolean))
+          if (resolvedProviderId && !Array.from(providerKeys).some((key) => allowed.has(key))) {
+            return json(
+              {
+                error: {
+                  message: `Provider "${resolvedProviderId}" is not enabled for this project`,
+                  type: 'permission_error',
+                },
+              },
+              403,
+              { 'X-Status': 'provider_not_in_project', 'X-Project-Id': resolvedProjectId },
+            )
+          }
+        }
       }
 
       const isChatLane =
@@ -2041,6 +2839,40 @@ Bun.serve({
                 : sysText
           }
           verifyHeaders['X-Project-System-Message'] = 'applied'
+        }
+      }
+
+      // Guardrails run on the client payload before protocol translation, so a
+      // policy sees the same text the caller sent regardless of upstream shape.
+      const guardrailPolicies = await ensureSeeded('guardrail-policies')
+      if (guardrailPolicies.length > 0) {
+        const guardResult = applyGuardrailPolicies(rawUpstreamPayload, guardrailPolicies, {
+          projectId: resolvedProjectId || projectId,
+          userId: String(userRow?.id || ''),
+          keyId: String(keyRow?.id || ''),
+          providerKeys,
+          modelKeys: targetKeys,
+        })
+        rawUpstreamPayload = guardResult.payload
+        if (guardResult.findings.length > 0) {
+          verifyHeaders['X-Guardrail-Findings'] = guardResult.findings.join(',')
+        }
+        if (guardResult.blocked) {
+          return json(
+            {
+              error: {
+                message: `Request blocked by guardrail "${guardResult.blocked.policy}": ${guardResult.blocked.reason}`,
+                type: 'guardrail_blocked',
+              },
+            },
+            403,
+            {
+              ...publicHeaders,
+              'X-Status': 'guardrail_blocked',
+              'X-Guardrail': guardResult.blocked.policy,
+              'X-Guardrail-Detector': guardResult.blocked.detector,
+            },
+          )
         }
       }
 
@@ -2637,9 +3469,9 @@ Bun.serve({
           const insKey = db.prepare(`
             INSERT OR REPLACE INTO api_keys (
               id, key, keyDisplay, name, userId, machineId, isActive,
-              rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
+              rateLimitRpm, rateLimitConcurrency,
               tokenQuota, contextLimit, usedTokens, usedCount, expiresAt, createdAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
           for (const raw of body.api_keys) {
             if (!raw || typeof raw !== 'object') continue
@@ -2654,7 +3486,6 @@ Bun.serve({
               k.machineId ? String(k.machineId) : null,
               k.isActive === 0 || k.isActive === false ? 0 : 1,
               Number(k.rateLimitRpm || 60),
-              Number(k.rateLimitTpm || 100000),
               Number(k.rateLimitConcurrency || 8),
               Number(k.tokenQuota || 0),
               Number(k.contextLimit || 0),
@@ -3393,9 +4224,9 @@ Bun.serve({
       db.prepare(`
         INSERT INTO api_keys (
           id, key, keyHash, keyDisplay, name, userId, machineId, isActive,
-          rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
+          rateLimitRpm, rateLimitConcurrency,
           tokenQuota, contextLimit, usedTokens, usedCount, expiresAt, createdAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 0, ?, 0, 0, 0, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, 0, 0, 0, ?, ?)
       `).run(
         id,
         encryptApiKey(rawKey),
@@ -3438,9 +4269,9 @@ Bun.serve({
         db.prepare(`
           INSERT INTO api_keys (
             id, key, keyHash, keyDisplay, name, userId, machineId, isActive,
-            rateLimitRpm, rateLimitTpm, rateLimitConcurrency,
+            rateLimitRpm, rateLimitConcurrency,
             tokenQuota, contextLimit, usedTokens, usedCount, createdAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 60, 100000, 8, ?, ?, 0, 0, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 60, 8, ?, ?, 0, 0, ?)
         `).run(
           id,
           encryptApiKey(rawKey),
@@ -4106,6 +4937,51 @@ Bun.serve({
       }
       if (method === 'POST' || method === 'PUT') {
         const body = await readBody(req)
+        const provider = String(body.provider || '').trim()
+        const requestedModels = Array.isArray(body.models)
+          ? body.models.map((model) => String(model).trim()).filter(Boolean)
+          : []
+        if (provider && requestedModels.length > 0) {
+          const dryRun = body.dryRun === true
+          const disabled = { ...((all.disabledModels as Record<string, string[]>) || {}) }
+          const current = new Set(disabled[provider] || [])
+          const alreadyDisabled = requestedModels.filter((model) => current.has(model))
+          const newlyDisabled = requestedModels.filter((model) => !current.has(model))
+          if (!dryRun) {
+            for (const model of newlyDisabled) current.add(model)
+            disabled[provider] = Array.from(current)
+            db.prepare(
+              'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+            ).run('disabledModels', JSON.stringify(disabled))
+            const now = new Date().toISOString()
+            const insertAudit = db.prepare(
+              'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+            )
+            for (const model of newlyDisabled) {
+              insertAudit.run(
+                'model-health-audit',
+                `mha_${randomUUID()}`,
+                JSON.stringify({
+                  provider,
+                  model,
+                  action: 'disabled',
+                  reason: 'Failed model probe',
+                  actor: 'scheduler',
+                  at: now,
+                }),
+                0,
+                now,
+              )
+            }
+          }
+          return json({
+            provider,
+            disabled: dryRun ? newlyDisabled : Array.from(current),
+            alreadyDisabled,
+            total: requestedModels.length,
+            dryRun,
+          })
+        }
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
           'autoDisableModels',
           JSON.stringify(body),
@@ -5278,7 +6154,29 @@ Bun.serve({
     }
     if (pathname === '/api/models/health') {
       const all = getAllSettings()
-      return json({ ok: true, models: all.modelsHealth || {} })
+      const storedConfig = (all.modelHealthConfig as Record<string, unknown>) || {}
+      const config = {
+        enabled: storedConfig.enabled === true,
+        intervalMin: Math.max(1, Number(storedConfig.intervalMin) || 60),
+        threshold: Math.max(1, Number(storedConfig.threshold) || 3),
+        scope: storedConfig.scope === 'failed' ? 'failed' : 'history',
+        autoEnable: storedConfig.autoEnable === true,
+      }
+      if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+        const body = await readBody(req)
+        const next = { ...config, ...body }
+        db.prepare(
+          'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        ).run('modelHealthConfig', JSON.stringify(next))
+        return json({ status: 'ok', config: next })
+      }
+      const failures = (all.modelsHealthFailures as Record<string, unknown>) || {}
+      const audit = (
+        db
+          .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT 200')
+          .all('model-health-audit') as Array<{ data: string }>
+      ).map((row) => JSON.parse(row.data))
+      return json({ config, audit, failures })
     }
     if (pathname === '/api/models/meta') {
       const all = getAllSettings()
@@ -5636,19 +6534,43 @@ Bun.serve({
       )
     }
     if (pathname === '/api/headroom/start' && method === 'POST') {
-      const status = { status: 'running', running: true, enabled: true, updatedAt: new Date().toISOString() }
-      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomStatus', JSON.stringify(status))
-      return json({ success: true, ...status })
+      const all = getAllSettings()
+      const engine = all.headroomEngine === 'external' ? 'external' : 'builtin'
+      if (engine !== 'external') {
+        return json({ success: false, error: 'Built-in engine runs in-process; there is no proxy process to start.' }, 400)
+      }
+      const command = String(all.headroomCommand || process.env.HEADROOM_COMMAND || '').trim()
+      const result = startManagedProcess('headroomPid', command, settingArgs(all.headroomArgs), String(all.headroomCwd || ''))
+      if (result.error && result.error !== 'already_running') {
+        const message =
+          result.error === 'command_not_configured'
+            ? 'Set headroomCommand (or HEADROOM_COMMAND) to the headroom-ai proxy executable first.'
+            : result.error
+        return json({ success: false, error: message }, 400)
+      }
+      return json({ success: true, pid: result.pid })
     }
     if (pathname === '/api/headroom/stop' && method === 'POST') {
-      const status = { status: 'stopped', running: false, enabled: false, updatedAt: new Date().toISOString() }
-      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomStatus', JSON.stringify(status))
-      return json({ success: true, ...status })
+      const result = stopManagedProcess('headroomPid')
+      return json({ success: true, stopped: result.stopped, pid: result.pid })
     }
     if (pathname === '/api/headroom/restart' && method === 'POST') {
-      const status = { status: 'running', running: true, enabled: true, updatedAt: new Date().toISOString() }
-      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomStatus', JSON.stringify(status))
-      return json({ success: true, ...status })
+      const all = getAllSettings()
+      const engine = all.headroomEngine === 'external' ? 'external' : 'builtin'
+      if (engine !== 'external') {
+        return json({ success: false, error: 'Built-in engine runs in-process; there is no proxy process to restart.' }, 400)
+      }
+      stopManagedProcess('headroomPid')
+      const command = String(all.headroomCommand || process.env.HEADROOM_COMMAND || '').trim()
+      const result = startManagedProcess('headroomPid', command, settingArgs(all.headroomArgs), String(all.headroomCwd || ''))
+      if (result.error) {
+        const message =
+          result.error === 'command_not_configured'
+            ? 'Set headroomCommand (or HEADROOM_COMMAND) to the headroom-ai proxy executable first.'
+            : result.error
+        return json({ success: false, error: message }, 400)
+      }
+      return json({ success: true, pid: result.pid })
     }
     if (pathname === '/api/headroom/extras') {
       const all = getAllSettings()
@@ -5662,17 +6584,279 @@ Bun.serve({
       db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('headroomExtras', JSON.stringify(next))
       return json({ ok: true, installed: next, available: ['llmlingua', 'tiktoken', 'redis'], log: '' })
     }
-    if (pathname === '/api/headroom/status' || pathname === '/api/tunnel/status' || pathname === '/api/vault/status') {
+    if (pathname === '/api/headroom/status') {
       const all = getAllSettings()
-      const key =
-        pathname === '/api/headroom/status'
-          ? 'headroomStatus'
-          : pathname === '/api/tunnel/status'
-            ? 'tunnelStatus'
-            : 'vaultStatus'
-      const fallback = { status: 'stopped', running: false, enabled: false }
-      const val = all[key]
-      return json(val && typeof val === 'object' ? val : fallback)
+      const engine = all.headroomEngine === 'external' ? 'external' : 'builtin'
+      const url = String(all.headroomUrl || 'http://localhost:8787')
+      const command = String(all.headroomCommand || process.env.HEADROOM_COMMAND || '').trim()
+      const managed = managedPid('headroomPid')
+      const pidRunning = managed > 0 && pidAlive(managed)
+      const reachable = await isHttpReachable(url)
+      const installed = commandAvailable(command)
+      const python = commandAvailable('python3') ? 'python3' : commandAvailable('python') ? 'python' : null
+      const localUrl = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url)
+      return json({
+        installed,
+        running: engine === 'external' ? pidRunning || reachable : false,
+        python,
+        localUrl,
+        canStart: engine === 'external' && installed && localUrl && !pidRunning && !reachable,
+        managedPid: managed || null,
+        path: command || null,
+        version: typeof all.headroomVersion === 'string' ? all.headroomVersion : null,
+        extras: { code: Boolean(all.headroomCodeAware), ml: Boolean(all.headroomKompress) },
+        url,
+        engine,
+        error: engine === 'external' && !installed ? 'headroom_command_not_configured' : undefined,
+      })
+    }
+    if (pathname === '/api/tunnel/status') {
+      const all = getAllSettings()
+      const tunnelPid = managedPid('tunnelPid')
+      const tunnelRunning = tunnelPid > 0 && pidAlive(tunnelPid)
+      const tailscaleInstalled = commandAvailable('tailscale')
+      let tailscaleUrl = typeof all.tailscaleTunnelUrl === 'string' ? all.tailscaleTunnelUrl : ''
+      let tailscaleLoggedIn = Boolean(all.tailscaleLoggedIn)
+      let tailscaleRunning = false
+      if (tailscaleInstalled) {
+        try {
+          const raw = execFileSync('tailscale', ['status', '--json'], {
+            encoding: 'utf8',
+            timeout: 2000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          })
+          const parsed = JSON.parse(raw) as { BackendState?: string; Self?: { DNSName?: string } }
+          tailscaleRunning = parsed.BackendState === 'Running'
+          tailscaleLoggedIn = tailscaleRunning
+          if (parsed.Self?.DNSName) tailscaleUrl = `https://${String(parsed.Self.DNSName).replace(/\.$/, '')}`
+        } catch {
+          // Tailscale may be installed but stopped; report what we know.
+        }
+      }
+      const publicUrl = String(all.tunnelPublicUrl || all.publicUrl || tailscaleUrl || '')
+      const tunnelUrl = String(all.tunnelUrl || publicUrl || '')
+      return json({
+        tunnel: {
+          enabled: Boolean(all.tunnelEnabled) && tunnelRunning,
+          settingsEnabled: Boolean(all.tunnelEnabled),
+          tunnelUrl,
+          publicUrl,
+          running: tunnelRunning,
+          state: tunnelRunning ? 'running' : 'stopped',
+          mode: String(all.tunnelMode || 'cloudflare'),
+          shortId: all.tunnelShortId,
+          customDomain: all.tunnelCustomDomain,
+          workerUrl: all.tunnelWorkerUrl,
+          reachable: publicUrl ? await isHttpReachable(publicUrl) : false,
+        },
+        tailscale: {
+          enabled: Boolean(all.tailscaleEnabled) && tailscaleRunning,
+          settingsEnabled: Boolean(all.tailscaleEnabled),
+          tunnelUrl: tailscaleUrl,
+          running: tailscaleRunning,
+          loggedIn: tailscaleLoggedIn,
+          installed: tailscaleInstalled,
+          reachable: tailscaleUrl ? await isHttpReachable(tailscaleUrl) : false,
+          repairTunnelOrigin: Boolean(all.tailscaleRepairOrigin),
+        },
+      })
+    }
+    if (pathname === '/api/vault/status') {
+      const rows = db.query('SELECT key FROM api_keys').all() as Array<{ key: string }>
+      const sealedCount = rows.filter((r) => isEncryptedApiKey(r.key)).length
+      const plaintextCount = rows.filter((r) => !isEncryptedApiKey(r.key) && String(r.key || '')).length
+      const enabled = Boolean(String(process.env.FINALROUTER_KEY_SECRET || '').trim()) || existsSync(API_KEY_SECRET_FILE)
+      return json({ enabled, sealedCount, plaintextCount })
+    }
+    if (pathname === '/api/vault/rotate' && method === 'POST') {
+      const body = await readBody(req)
+      const masterKey = String(body.masterKey || '')
+      if (masterKey.length < 8) return json({ error: 'masterKey must be at least 8 characters' }, 400)
+      if (String(process.env.FINALROUTER_KEY_SECRET || '').trim()) {
+        return json({ error: 'Vault secret is controlled by FINALROUTER_KEY_SECRET; rotate it in the environment.' }, 409)
+      }
+      const oldSecret = getApiKeySecret()
+      const newSecret = createHash('sha256').update(masterKey, 'utf8').digest()
+      const rows = db.query('SELECT id, key FROM api_keys').all() as Array<{ id: string; key: string }>
+      const update = db.prepare('UPDATE api_keys SET key = ? WHERE id = ?')
+      const failures: string[] = []
+      let rewrapped = 0
+      for (const row of rows) {
+        const raw = decryptApiKeyWithSecret(row.key, oldSecret)
+        if (!raw) {
+          failures.push(row.id)
+          continue
+        }
+        update.run(encryptApiKeyWithSecret(raw, newSecret), row.id)
+        rewrapped += 1
+      }
+      mkdirSync(path.dirname(API_KEY_SECRET_FILE), { recursive: true })
+      writeFileSync(API_KEY_SECRET_FILE, masterKey, { mode: 0o600 })
+      try {
+        chmodSync(API_KEY_SECRET_FILE, 0o600)
+      } catch {
+        // Best effort on filesystems without POSIX modes.
+      }
+      cachedApiKeySecret = newSecret
+      return json({ status: failures.length ? 'partial' : 'ok', rewrapped, failures })
+    }
+    if (pathname === '/api/tunnel/enable' && method === 'POST') {
+      const body = await readBody(req).catch(() => ({}))
+      const all = getAllSettings()
+      for (const key of ['mode', 'shortId', 'customDomain', 'token', 'cfApiToken', 'cfAccountId', 'cfZone', 'workerUrl']) {
+        if (body[key] !== undefined) putSetting(`tunnel${key.charAt(0).toUpperCase()}${key.slice(1)}`, body[key])
+      }
+      putSetting('tunnelEnabled', true)
+      const command = String(all.tunnelCommand || process.env.TUNNEL_COMMAND || '').trim()
+      const result = startManagedProcess('tunnelPid', command, settingArgs(all.tunnelArgs), String(all.tunnelCwd || ''))
+      if (result.error && result.error !== 'already_running') {
+        const message =
+          result.error === 'command_not_configured'
+            ? 'Set tunnelCommand (or TUNNEL_COMMAND) to cloudflared/another tunnel executable first.'
+            : result.error
+        return json({ success: false, error: message }, 400)
+      }
+      const publicUrl = String(all.tunnelPublicUrl || all.publicUrl || '')
+      return json({ success: true, pid: result.pid, tunnelUrl: publicUrl, publicUrl, mode: body.mode || all.tunnelMode })
+    }
+    if (pathname === '/api/tunnel/disable' && method === 'POST') {
+      const result = stopManagedProcess('tunnelPid')
+      putSetting('tunnelEnabled', false)
+      return json({ success: true, stopped: result.stopped, pid: result.pid })
+    }
+    if (pathname === '/api/tunnel/repair-origin' && method === 'POST') {
+      const all = getAllSettings()
+      const publicUrl = String(all.tunnelPublicUrl || all.publicUrl || all.tunnelUrl || '')
+      const hostHeader = String(req.headers.get('host') || '')
+      let hostname = hostHeader.split(':')[0] || 'localhost'
+      if (publicUrl) {
+        try {
+          hostname = new URL(publicUrl).hostname
+        } catch {
+          // Keep the request host.
+        }
+      }
+      const origin = `http://127.0.0.1:${PORT}`
+      putSetting('tunnelOrigin', origin)
+      putSetting('tunnelOriginHostname', hostname)
+      return json({ success: true, hostname, port: PORT, origin })
+    }
+    if (pathname === '/api/tunnel/tailscale-check') {
+      const installed = commandAvailable('tailscale')
+      let loggedIn = false
+      let tunnelUrl = ''
+      if (installed) {
+        try {
+          const raw = execFileSync('tailscale', ['status', '--json'], {
+            encoding: 'utf8',
+            timeout: 2000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          })
+          const parsed = JSON.parse(raw) as { BackendState?: string; Self?: { DNSName?: string } }
+          loggedIn = parsed.BackendState === 'Running'
+          if (parsed.Self?.DNSName) tunnelUrl = `https://${String(parsed.Self.DNSName).replace(/\.$/, '')}`
+        } catch {
+          // Installed but not logged in / not running.
+        }
+      }
+      return json({ installed, loggedIn, tunnelUrl })
+    }
+    if (pathname === '/api/tunnel/tailscale-enable' && method === 'POST') {
+      if (!commandAvailable('tailscale')) return json({ success: false, error: 'tailscale_not_installed' }, 400)
+      const body = await readBody(req).catch(() => ({}))
+      try {
+        if (body.authKey) {
+          execFileSync('tailscale', ['up', '--authkey', String(body.authKey)], { timeout: 30000, stdio: 'ignore' })
+        }
+        execFileSync('tailscale', ['funnel', '--bg', String(PORT)], { timeout: 30000, stdio: 'ignore' })
+        putSetting('tailscaleEnabled', true)
+        let tunnelUrl = ''
+        try {
+          const raw = execFileSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 2000 })
+          const parsed = JSON.parse(raw) as { Self?: { DNSName?: string } }
+          if (parsed.Self?.DNSName) tunnelUrl = `https://${String(parsed.Self.DNSName).replace(/\.$/, '')}`
+        } catch {
+          // URL is optional in the response.
+        }
+        if (tunnelUrl) putSetting('tailscaleTunnelUrl', tunnelUrl)
+        return json({ success: true, tunnelUrl })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const needsLogin = /not logged in|login|auth/i.test(message)
+        return json({ success: false, needsLogin, error: message }, 400)
+      }
+    }
+    if (pathname === '/api/tunnel/tailscale-disable' && method === 'POST') {
+      putSetting('tailscaleEnabled', false)
+      if (!commandAvailable('tailscale')) return json({ success: true })
+      try {
+        execFileSync('tailscale', ['funnel', 'reset'], { timeout: 15000, stdio: 'ignore' })
+        return json({ success: true })
+      } catch (error) {
+        return json({ success: false, error: error instanceof Error ? error.message : String(error) }, 400)
+      }
+    }
+    if (
+      (pathname === '/api/freebuff/ad' || pathname === '/api/free-pi/ad') &&
+      method === 'GET'
+    ) {
+      const kind = pathname.startsWith('/api/freebuff') ? 'freebuff' : 'free-pi'
+      const connectionId = String(url.searchParams.get('connectionId') || '').trim()
+      const all = getAllSettings()
+      const raw = all[`${kind}AdCreative`] ?? all[`${kind}Ad`]
+      const creative =
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? ({ ...(raw as Record<string, unknown>) } as Record<string, unknown>)
+          : null
+      if (!connectionId || !creative) return json({ ad: null })
+      const adId = `${kind}_${createHash('sha256')
+        .update(`${connectionId}:${JSON.stringify(creative)}`)
+        .digest('hex')
+        .slice(0, 16)}`
+      const now = new Date().toISOString()
+      db.prepare(
+        'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+      ).run(
+        'served-ads',
+        adId,
+        JSON.stringify({ adId, kind, connectionId, creative, servedAt: now }),
+        0,
+        now,
+      )
+      return json({
+        ad: {
+          adId,
+          clickUrl: typeof creative.clickUrl === 'string' ? creative.clickUrl : undefined,
+          source: kind,
+          creative,
+        },
+      })
+    }
+    if (
+      (pathname === '/api/freebuff/ad/impression' || pathname === '/api/free-pi/ad/impression') &&
+      method === 'POST'
+    ) {
+      const body = await readBody(req)
+      const adId = String(body.adId || '').trim()
+      const connectionId = String(body.connectionId || '').trim()
+      if (!adId || !connectionId) return json({ recorded: false }, 400)
+      const served = db
+        .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+        .get('served-ads', adId) as { data: string } | null
+      if (!served) return json({ recorded: false }, 404)
+      const servedData = JSON.parse(served.data) as Record<string, unknown>
+      if (String(servedData.connectionId || '') !== connectionId) return json({ recorded: false }, 403)
+      const now = new Date().toISOString()
+      db.prepare(
+        'INSERT OR IGNORE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+      ).run(
+        'ad-impressions',
+        `${adId}:${connectionId}`,
+        JSON.stringify({ adId, connectionId, recordedAt: now }),
+        0,
+        now,
+      )
+      return json({ recorded: true })
     }
     const getPeriodCutoff = (p: string | null): string | null => {
       const norm = (p || '').toLowerCase()
@@ -6067,6 +7251,168 @@ Bun.serve({
         keys,
         totals,
       })
+    }
+    if (pathname === '/api/usage/stream' && method === 'GET') {
+      const encoder = new TextEncoder()
+      const buildSnapshot = () => {
+        const recent = db
+          .query('SELECT * FROM usage_logs ORDER BY createdAt DESC LIMIT 20')
+          .all() as Array<Record<string, unknown>>
+        const latestError = recent.find((row) => Number(row.status || 200) >= 400)
+        return {
+          recentRequests: recent.map((row) => ({
+            id: String(row.id || ''),
+            timestamp: String(row.createdAt || ''),
+            provider: String(row.provider || 'direct'),
+            model: String(row.model || ''),
+            status: Number(row.status || 200),
+            latencyMs: Number(row.latencyMs || 0),
+            promptTokens: Number(row.promptTokens || 0),
+            completionTokens: Number(row.completionTokens || 0),
+          })),
+          activeRequests: [],
+          errorProvider: latestError ? String(latestError.provider || '') : '',
+        }
+      }
+      let timer: ReturnType<typeof setInterval> | null = null
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (payload: unknown) => {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`))
+          }
+          send(buildSnapshot())
+          timer = setInterval(() => {
+            try {
+              send(buildSnapshot())
+            } catch {
+              if (timer) clearInterval(timer)
+              timer = null
+              try {
+                controller.close()
+              } catch {}
+            }
+          }, 5000)
+        },
+        cancel() {
+          if (timer) clearInterval(timer)
+          timer = null
+        },
+      })
+      return new Response(stream, {
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+          ...corsHeaders(corsOriginStore.getStore() ?? null),
+        },
+      })
+    }
+    if (pathname.startsWith('/api/usage/')) {
+      const usageRest = pathname.slice('/api/usage/'.length)
+      const [rawConnectionId, action, actionId] = usageRest.split('/')
+      const connectionId = decodeURIComponent(rawConnectionId || '')
+      if (connectionId && !['stats', 'dashboard', 'chart', 'api-keys', 'stream'].includes(connectionId)) {
+        const connection = (await ensureSeeded('connections')).find(
+          (entry) => String(entry.id || '') === connectionId,
+        )
+        if (!connection) return json({ error: 'Connection not found' }, 404)
+        const provider = String(connection.provider || connection.name || connectionId)
+        const providerAlias = String(connection.name || provider)
+        if (!action && method === 'GET') {
+          const agg = db
+            .query(
+              'SELECT COUNT(*) AS requests, COALESCE(SUM(promptTokens + completionTokens), 0) AS tokens, COALESCE(SUM(costMicros), 0) AS costMicros FROM usage_logs WHERE provider = ? OR provider = ?',
+            )
+            .get(provider, providerAlias) as { requests?: number; tokens?: number; costMicros?: number } | null
+          return json({
+            plan: provider,
+            quotas: [
+              {
+                name: 'Local gateway usage',
+                displayName: providerAlias,
+                used: Number(agg?.tokens || 0),
+                total: 0,
+                unlimited: true,
+                remaining: 0,
+                remainingPercentage: 100,
+                resetAt: '',
+              },
+            ],
+            requests: Number(agg?.requests || 0),
+            costMicros: Number(agg?.costMicros || 0),
+          })
+        }
+        if (
+          (action === 'reset-credits' || action === 'claude-reset-credits') &&
+          method === 'GET'
+        ) {
+          const rows = db
+            .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt ASC')
+            .all(`connection-reset-credits:${connectionId}`) as Array<{ data: string }>
+          const credits = rows.map((row) => JSON.parse(row.data))
+          return json({ credits, availableCount: credits.length })
+        }
+        if (
+          (action === 'reset-credits' && actionId === 'consume') ||
+          (action === 'claude-reset-credits' && actionId === 'consume')
+        ) {
+          if (method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+          const body = await readBody(req)
+          const selectionToken = String(body.selectionToken || '').trim()
+          const idempotencyKey = String(body.idempotencyKey || '').trim()
+          if (!selectionToken) {
+            return json({ outcome: 'error', error: 'selectionToken is required', code: 'invalid_selection' })
+          }
+          if (idempotencyKey) {
+            const prior = db
+              .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+              .get('connection-reset-redemptions', idempotencyKey) as { data: string } | null
+            if (prior) {
+              return json({ ...(JSON.parse(prior.data) as Record<string, unknown>), outcome: 'alreadyRedeemed' })
+            }
+          }
+          const row = db
+            .query('SELECT id, data FROM resources WHERE collection = ? AND id = ?')
+            .get(`connection-reset-credits:${connectionId}`, selectionToken) as
+            | { id: string; data: string }
+            | null
+          if (!row) {
+            return json({ outcome: 'error', error: 'Reset credit not found', code: 'no_credit' })
+          }
+          const now = new Date().toISOString()
+          const credit = JSON.parse(row.data) as Record<string, unknown>
+          db.transaction(() => {
+            db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(
+              `connection-reset-credits:${connectionId}`,
+              selectionToken,
+            )
+            if (idempotencyKey) {
+              db.prepare(
+                'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+              ).run(
+                'connection-reset-redemptions',
+                idempotencyKey,
+                JSON.stringify({
+                  outcome: 'reset',
+                  selectionToken,
+                  idempotencyKey,
+                  connectionId,
+                  redeemedAt: now,
+                }),
+                0,
+                now,
+              )
+            }
+          })()
+          return json({
+            outcome: 'reset',
+            selectionToken,
+            idempotencyKey,
+            credit,
+          })
+        }
+      }
     }
     if (pathname === '/api/analytics/compression') {
       const agg = db
