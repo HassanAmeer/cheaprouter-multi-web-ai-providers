@@ -1,0 +1,12 @@
+{
+  "name": "reseller-web2",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone AI reseller website with its own SQLite database, admin panel, user dashboard and documentation.",
+  "scripts": {
+    "start": "bun server/index.ts",
+    "dev": "bun --watch server/index.ts",
+    "check": "bun build server/index.ts --target bun --outdir /tmp/reseller-web2-build"
+  }
+}
