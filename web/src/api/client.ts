@@ -95,6 +95,7 @@ export interface ResellerUser {
   rpmLimit: number
   isBanned: boolean
   apiLink?: string
+  projectId?: string | null
   allowedModels?: string
   modelLimits?: UserModelLimit[]
   apiKey?: string

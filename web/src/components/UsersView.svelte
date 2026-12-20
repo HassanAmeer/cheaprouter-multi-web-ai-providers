@@ -325,6 +325,7 @@
       list = list.filter(
         (u) =>
           u.apiLink === scope.selectedWebsiteId ||
+          u.projectId === scope.selectedWebsiteId ||
           (projSub && u.apiLink === projSub),
       )
     }
@@ -343,7 +344,7 @@
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
-        [u.id, u.name, u.email, u.apiLink, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+        [u.id, u.name, u.email, u.apiLink, u.projectId, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
       )
     }
     if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
@@ -875,7 +876,7 @@
         <thead>
           <tr class="border-b border-border-subtle text-[11px] uppercase tracking-wide text-text-muted">
             <th class="px-4 py-3 font-semibold">User</th>
-            <th class="px-4 py-3 font-semibold">Web ID</th>
+            <th class="px-4 py-3 font-semibold">Project Link / ID</th>
             <th class="px-4 py-3 font-semibold">Current Plan</th>
             <th class="px-4 py-3 font-semibold">Used</th>
             <th class="px-4 py-3 font-semibold">API Keys</th>
@@ -977,6 +978,11 @@
                   >{webLink}</a>
                 {:else}
                   <p class="mt-0.5 text-[11px] text-text-subtle">—</p>
+                {/if}
+                {#if u.projectId}
+                  <p class="mt-0.5 text-[10px] text-text-subtle">
+                    ID: <span class="font-code text-text-muted">{u.projectId}</span>
+                  </p>
                 {/if}
               </td>
               <td class="px-4 py-3">
@@ -1168,6 +1174,11 @@
             <div class="font-code text-[11px] text-brand-400 truncate">
               {scope.activeWebsite?.apiLink || scope.activeWebsite?.email || 'No project link selected'}
             </div>
+            {#if scope.activeWebsite?.id}
+              <div class="font-code text-[10px] text-text-subtle truncate">
+                ID: {scope.activeWebsite.id}
+              </div>
+            {/if}
           </div>
         </div>
 

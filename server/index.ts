@@ -1454,6 +1454,19 @@ function listUsersWithStats() {
 
   const countMap = new Map(keyCounts.map((r) => [r.userId, r]))
 
+  // Resolve the owning project for every row so the users list can show the
+  // project id next to the API link instead of leaving it hidden.
+  const projectIdByKey = new Map<string, string>()
+  for (const row of rows) {
+    const email = String(row.email || '')
+    if (email.includes('@')) continue
+    const id = String(row.id || '')
+    if (!id) continue
+    projectIdByKey.set(normalizeWebsiteKey(id), id)
+    const link = String(row.apiLink || '').trim()
+    if (link) projectIdByKey.set(normalizeWebsiteKey(link), id)
+  }
+
   const customProviderRows = db
     .query("SELECT collection, data FROM resources WHERE collection LIKE 'user-custom-providers:%'")
     .all() as Array<{ collection: string; data: string }>
@@ -1478,8 +1491,12 @@ function listUsersWithStats() {
   const users = rows.map((u) => {
     const counts = countMap.get(String(u.id))
     const cpCounts = customProvCountMap.get(String(u.id))
+    const projectId = isProjectIdentity(u.email, u.apiLink)
+      ? String(u.id)
+      : projectIdByKey.get(normalizeWebsiteKey(u.apiLink)) || null
     return {
       ...u,
+      projectId,
       isBanned: Boolean(u.isBanned),
       allowedModels: typeof u.allowedModels === 'string' && u.allowedModels ? JSON.parse(u.allowedModels) : undefined,
       modelLimits: typeof u.modelLimits === 'string' && u.modelLimits ? JSON.parse(u.modelLimits) : undefined,
@@ -2016,9 +2033,47 @@ function publicApiKeyRows(rows: unknown[]): Record<string, unknown>[] {
     .map(publicApiKeyRow)
 }
 
+/**
+ * `apiLink` is the project's public API link, never its row id. Older rows and
+ * external provisioning stored the id there; rewrite those to the project's
+ * real link (or its domain email) so scoping and the users list stay correct.
+ */
+function normalizeProjectApiLinks(): void {
+  const rows = db.query('SELECT id, apiLink, email FROM users').all() as Array<{
+    id: string
+    apiLink?: string | null
+    email?: string | null
+  }>
+  const byId = new Map(rows.map((row) => [String(row.id), row]))
+  const updates: Array<{ id: string; link: string }> = []
+  for (const row of rows) {
+    const current = String(row.apiLink || '').trim()
+    if (!current) continue
+    const project = byId.get(current)
+    if (!project) continue
+    const projectId = String(project.id || '')
+    const projectLink = String(project.apiLink || '').trim()
+    const projectEmail = String(project.email || '').trim()
+    const next =
+      projectLink && projectLink !== projectId
+        ? projectLink
+        : projectEmail && !projectEmail.includes('@')
+          ? projectEmail
+          : ''
+    if (next && next !== current) updates.push({ id: String(row.id), link: next })
+  }
+  if (updates.length === 0) return
+  db.transaction(() => {
+    for (const update of updates) {
+      db.prepare('UPDATE users SET apiLink = ? WHERE id = ?').run(update.link, update.id)
+    }
+  })()
+}
+
 migrateApiKeyStorage()
 syncApiKeyAllowedModelsFromResources()
 migrateProjectIds()
+normalizeProjectApiLinks()
 // Seal provider credentials and settings secrets that were stored as
 // plaintext by earlier builds. Reads unseal transparently.
 sealStoredSecrets()
@@ -2557,6 +2612,40 @@ function userInWebsiteScope(user: Record<string, unknown> | null | undefined, sc
   if (!user) return false
   if (scope.userIds.has(String(user.id || ''))) return true
   return scope.keys.has(normalizeWebsiteKey(user.apiLink))
+}
+
+/**
+ * The public API link a project sells to its users. Never the project row id:
+ * fall back to the project's domain email when no explicit link is stored.
+ */
+function projectApiLinkFor(websiteId: string): string {
+  const row = db.query('SELECT id, apiLink, email FROM users WHERE id = ?').get(websiteId) as
+    | { id?: string; apiLink?: string | null; email?: string | null }
+    | null
+  if (!row) return websiteId
+  const id = String(row.id || '')
+  const link = String(row.apiLink || '').trim()
+  if (link && link !== id) return link
+  const email = String(row.email || '').trim()
+  if (email && !email.includes('@')) return email
+  return websiteId
+}
+
+/**
+ * The owning project row id for a user. `apiLink` is a link, so it must be
+ * resolved back to the project instead of being used as `projectProviders_*`
+ * settings key.
+ */
+function projectIdForUser(user: Record<string, unknown> | null | undefined): string {
+  if (!user) return ''
+  const id = String(user.id || '').trim()
+  if (isProjectIdentity(user.email, user.apiLink)) return id
+  const link = String(user.apiLink || '').trim()
+  if (!link) return id
+  const project = db.query('SELECT id FROM users WHERE id = ? OR apiLink = ?').get(link, link) as
+    | { id?: string }
+    | null
+  return String(project?.id || id)
 }
 
 function resolveExternalApiSecret(websiteId: string): { secret: string; scoped: boolean } {
@@ -4071,7 +4160,7 @@ Bun.serve({
         (userRow?.planTier
           ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
           : null)
-      const projectId = String(matchedPlan?.websiteId || userRow?.apiLink || userRow?.id || '').trim()
+      const projectId = String(matchedPlan?.websiteId || projectIdForUser(userRow) || '').trim()
 
       const curation = await ensureSeeded('curation-models')
       const curationMatch = curation.find((m) => {
@@ -6360,7 +6449,7 @@ Bun.serve({
             expiresAt,
             Number(matchedPlan.limitTokens || 0),
             Number(matchedPlan.rpmLimit || 0),
-            scope.websiteId,
+            projectApiLinkFor(scope.websiteId),
             nowIso,
             nowIso,
           )
@@ -6429,7 +6518,7 @@ Bun.serve({
           String(body.planTier || 'Free'),
           Number(body.tokenBudget || 0),
           Number(body.rpmLimit || 0),
-          scope.websiteId,
+          projectApiLinkFor(scope.websiteId),
           now,
           now,
         )
@@ -14274,7 +14363,7 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
     [explicitModel, providerId ? `${providerId}/${explicitModel}` : ''],
   )
   const passthroughProjectId = String(
-    matchedPlan?.websiteId || userRow?.apiLink || userRow?.id || '',
+    matchedPlan?.websiteId || projectIdForUser(userRow),
   ).trim()
   const projectProvidersRaw = passthroughProjectId
     ? getAllSettings()[`projectProviders_${passthroughProjectId}`]

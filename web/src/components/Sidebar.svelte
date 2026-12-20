@@ -272,7 +272,10 @@
       <div class="flex items-center gap-1.5">
         <button
           type="button"
-          onclick={() => (scope.selectedWebsiteId = 'all')}
+          onclick={(e) => {
+            scope.selectedWebsiteId = 'all'
+            handleNav('projects', e)
+          }}
           title="Back to Providers & Projects"
           class="p-1 text-text-muted hover:text-text-main transition-colors cursor-pointer shrink-0"
         >

@@ -1081,6 +1081,19 @@
             class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
           />
         </label>
+
+        <label class="block space-y-1.5 sm:col-span-2">
+          <span class="text-xs font-medium text-text-muted">Project API Link</span>
+          <input
+            type="text"
+            bind:value={formApiLink}
+            placeholder="api.yourdomain.com/v1"
+            class="w-full rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
+          />
+          <span class="text-[10px] text-text-subtle">
+            The public API link this user's requests are scoped to - not the project row id.
+          </span>
+        </label>
       </div>
       {/if}
     </div>

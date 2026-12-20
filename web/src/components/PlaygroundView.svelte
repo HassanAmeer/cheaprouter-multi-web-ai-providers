@@ -209,6 +209,7 @@
         const uWebsiteId = (u as unknown as { websiteId?: string | null }).websiteId
         return (
           u.apiLink === scope.selectedWebsiteId ||
+          u.projectId === scope.selectedWebsiteId ||
           (projSub && u.apiLink === projSub) ||
           uWebsiteId === scope.selectedWebsiteId
         )

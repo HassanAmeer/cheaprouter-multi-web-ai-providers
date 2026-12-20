@@ -923,8 +923,7 @@
     {
       title: 'Project Connecting',
       icon: 'link',
-      intro:
-        'For every request, the API key will be needed as authentication. Send it as `Authorization: Bearer <key>`. Keep the key on your server and never expose it in client-side code.',
+      intro: '',
       endpoints: [],
     },
     {
@@ -953,8 +952,7 @@
           method: 'GET',
           path: '/api/users',
           label: 'List users',
-          description:
-            'Returns users with plan, quota, usage counters and key counts. End users are rows whose email contains @; project rows have no @. The example below shows only the latest 10 users from real syncing data, newest first.',
+          description: '',
           sample: `curl ${base}/api/users`,
         },
       ],
@@ -1373,7 +1371,9 @@
             <span class="material-symbols-outlined text-[20px] text-primary">{currentGroup.icon}</span>
             <span>{currentGroup.title}</span>
           </h2>
-          <p class="text-xs text-text-muted mt-0.5">{currentGroup.intro}</p>
+          {#if currentGroup.intro}
+            <p class="text-xs text-text-muted mt-0.5">{currentGroup.intro}</p>
+          {/if}
         </div>
 
         {#if activeTopTab === 'web' && currentGroup.title === 'Project Connecting'}
@@ -1421,12 +1421,6 @@
               </button>
             </div>
             <p class="text-[11px] text-text-muted">
-              {#if primaryKey?.name}
-                Key: {primaryKey.name} ·
-              {/if}
-              Click the eye to reveal the key, or copy it directly.
-            </p>
-            <p class="text-[11px] text-text-muted">
               For every request, the API key is required as authentication:
               <code class="font-code text-brand-300">Authorization: Bearer &lt;key&gt;</code>
             </p>
@@ -1434,8 +1428,9 @@
         {/if}
 
         <div class="space-y-3">
-          {#each visibleEndpoints as ep (ep.path + ep.method)}
-            {@const exampleId = ep.method + ep.path}
+          {#each visibleEndpoints as ep (ep.method + ep.path + ep.label)}
+            {@const endpointId = ep.method + ep.path + ep.label}
+            {@const exampleId = endpointId}
             {@const payloadExample = !['GET', 'DELETE'].includes(ep.method) ? realExample(sampleBody(ep.sample)) : ''}
             {@const responseExample =
               ep.method === 'GET' && ep.path === '/api/users' && latestUsersExample
@@ -1457,7 +1452,9 @@
                 </div>
                 <span class="text-[11px] font-medium text-text-muted">{ep.label}</span>
               </div>
-              <p class="text-xs text-text-muted">{ep.description}</p>
+              {#if ep.description}
+                <p class="text-xs text-text-muted">{ep.description}</p>
+              {/if}
               <div class="relative">
                 <pre class="overflow-x-auto rounded-lg border border-border-subtle bg-black/30 p-3 font-code text-[11px] leading-relaxed text-text-muted">{requestJson(
                   ep,
@@ -1465,10 +1462,10 @@
                 <div class="absolute top-2 right-2 flex items-center gap-1">
                   <button
                     type="button"
-                    onclick={() => copy(requestJson(ep), ep.path + ep.method)}
+                    onclick={() => copy(requestJson(ep), endpointId)}
                     class="px-2 py-1 rounded text-[10px] font-medium bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
                   >
-                    {copied === ep.path + ep.method ? 'Copied' : 'Copy'}
+                    {copied === endpointId ? 'Copied' : 'Copy'}
                   </button>
                 </div>
               </div>
@@ -1509,6 +1506,11 @@
                           <p class="text-[10px] uppercase tracking-wide font-semibold text-text-muted">
                             Response
                           </p>
+                          {#if ep.method === 'GET' && ep.path === '/api/users'}
+                            <p class="text-[11px] leading-relaxed text-text-muted">
+                              Returns users with plan, quota, usage counters and key counts. End users are rows whose email contains @; project rows have no @. The example below shows only the latest 10 users from real syncing data, newest first.
+                            </p>
+                          {/if}
                           <pre
                             class="overflow-x-auto rounded-md bg-black/30 p-2 font-code text-[11px] leading-relaxed text-text-muted">{prettyJson(
                               responseExample,
