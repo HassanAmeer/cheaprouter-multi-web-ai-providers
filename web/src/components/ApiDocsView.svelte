@@ -4,7 +4,7 @@
   // internal/handlers/router.go, grouped by what a client uses it for so a
   // website integrating with the gateway can see the whole a-to-z surface.
   import { onMount } from 'svelte'
-  import { Check, Copy, Eye, EyeOff, KeyRound } from 'lucide-svelte'
+  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Play, X } from 'lucide-svelte'
   import { api, type APIKey } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
 
@@ -63,6 +63,388 @@
   }
 
   const key = 'sk-...'
+
+  // Complete response examples for GET/DELETE endpoints. POST/PUT payloads are
+  // extracted from the curl sample instead, so they can never drift.
+  const RESPONSE_EXAMPLES: Record<string, string> = {
+    'GET /v1/models': `{
+  "object": "list",
+  "data": [
+    {
+      "id": "glm-flash",
+      "object": "model",
+      "owned_by": "howtofix",
+      "providerId": "howtofix",
+      "customName": "glm flash",
+      "customAlias": "glm-flash",
+      "contextWindow": 1000000,
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 1000000,
+      "inputPrice": 2,
+      "cachePrice": 1,
+      "outputPrice": 2,
+      "isFree": false
+    }
+  ]
+}`,
+    'GET /v1/models/{model_id}': `{
+  "id": "glm-flash",
+  "object": "model",
+  "owned_by": "howtofix",
+  "providerId": "howtofix",
+  "customName": "glm flash",
+  "customAlias": "glm-flash",
+  "contextWindow": 1000000,
+  "maxInputTokens": 1000000,
+  "maxOutputTokens": 1000000,
+  "inputPrice": 2,
+  "cachePrice": 1,
+  "outputPrice": 2,
+  "isFree": false
+}`,
+    'GET /v1beta/models': `{
+  "models": [
+    {
+      "name": "models/glm-flash",
+      "displayName": "glm-flash",
+      "description": "",
+      "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"]
+    }
+  ]
+}`,
+    'GET /api/tags': `{
+  "models": [
+    {
+      "name": "glm-flash",
+      "model": "glm-flash",
+      "modified_at": "1970-01-01T00:00:00.000Z",
+      "size": 0,
+      "digest": "",
+      "details": {
+        "format": "gateway",
+        "family": "gateway",
+        "parameter_size": "",
+        "quantization_level": ""
+      }
+    }
+  ],
+  "tags": []
+}`,
+    'GET /v1/audio/voices': `{
+  "object": "list",
+  "data": [
+    {
+      "id": "alloy",
+      "object": "voice",
+      "name": "Alloy"
+    }
+  ]
+}`,
+    'GET /v1/videos/{id}': `{
+  "id": "video_abc123",
+  "object": "video",
+  "model": "sora-2",
+  "status": "completed",
+  "created_at": 1735689600,
+  "completed_at": 1735693200,
+  "url": "https://cdn.example.com/video.mp4",
+  "error": null
+}`,
+    'GET /v1/files': `{
+  "object": "list",
+  "data": [
+    {
+      "id": "file_abc123",
+      "object": "file",
+      "bytes": 120000,
+      "created_at": 1735689600,
+      "filename": "batch-input.jsonl",
+      "purpose": "batch"
+    }
+  ]
+}`,
+    'GET /v1/files/{file_id}/content': `{
+  "status": 200,
+  "contentType": "application/octet-stream",
+  "bytes": 120000,
+  "note": "Binary file content - the body is the raw file, not JSON"
+}`,
+    'GET /v1/batches/{batch_id}': `{
+  "id": "batch_abc123",
+  "object": "batch",
+  "endpoint": "/v1/chat/completions",
+  "input_file_id": "file_abc123",
+  "completion_window": "24h",
+  "status": "completed",
+  "output_file_id": "file_out123",
+  "error_file_id": null,
+  "created_at": 1735689600,
+  "completed_at": 1735693200,
+  "failed_at": null,
+  "expired_at": null,
+  "request_counts": {
+    "total": 100,
+    "completed": 98,
+    "failed": 2
+  }
+}`,
+    'GET /api/external/plans': `{
+  "ok": true,
+  "websiteId": "usr-1797596634902",
+  "plans": [
+    {
+      "id": "plan-starter",
+      "websiteId": "usr-1797596634902",
+      "name": "Starter",
+      "description": "For small apps",
+      "period": "monthly",
+      "limitMicros": 9000000,
+      "oldLimitMicros": 15000000,
+      "limitTokens": 5000000,
+      "rpmLimit": 60,
+      "concurrencyLimit": 5,
+      "allowedModels": ["gpt-4o-mini"],
+      "coupons": [
+        {
+          "code": "LAUNCH20",
+          "maxUses": 100,
+          "usedCount": 0,
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}`,
+    'GET /api/projects/{project_id}/analytics': `{
+  "ok": true,
+  "period": "30d",
+  "project": {
+    "id": "usr-1797596634902",
+    "name": "Token Deal",
+    "subdomain": "https://api.tokendeal.cloud/v1",
+    "plan": "pro",
+    "planExpiresAt": null,
+    "tokenBudget": 50000000,
+    "tokensUsed": 0,
+    "rpmLimit": 60
+  },
+  "totals": {
+    "requests": 7,
+    "errors": 2,
+    "promptTokens": 464,
+    "completionTokens": 581,
+    "cost": 0
+  },
+  "byApiKey": [
+    {
+      "keyId": "ak_90e42b10-d134-4198-b8d9-fd1dee28f1cc",
+      "name": "Code Work",
+      "keyDisplay": "cr-••••••••••••ae11",
+      "active": true,
+      "requests": 6,
+      "errors": 1,
+      "promptTokens": 464,
+      "completionTokens": 581,
+      "cost": 0
+    }
+  ]
+}`,
+    'GET /api/users': `{
+  "users": [
+    {
+      "id": "usr-1797580134095",
+      "email": "ayesha@example.com",
+      "name": "Ayesha Khan",
+      "planTier": "starter",
+      "planExpiresAt": "2027-01-01T00:00:00.000Z",
+      "tokenBudget": 5000000,
+      "tokensUsed": 120000,
+      "rpmLimit": 60,
+      "isBanned": false,
+      "subdomain": "https://api.example.com/v1",
+      "keysCount": 2,
+      "activeKeysCount": 2,
+      "inactiveKeysCount": 0
+    }
+  ],
+  "stats": {
+    "totalUsers": 1,
+    "activeUsers": 1,
+    "bannedUsers": 0,
+    "totalBudget": 5000000,
+    "totalTokensUsed": 120000
+  }
+}`,
+    'GET /api/users?id={user_id}': `{
+  "ok": true,
+  "user": {
+    "id": "usr-1",
+    "email": "api.freemodel.com",
+    "name": "justfree",
+    "planTier": "pro",
+    "planActivatedAt": "2026-12-01T00:00:00Z",
+    "planExpiresAt": "2027-01-01T00:00:00Z",
+    "tokenBudget": 8000000,
+    "tokensUsed": 3120000,
+    "rpmLimit": 120,
+    "isBanned": false,
+    "subdomain": "api.freemodel.com/v1",
+    "keysCount": 1,
+    "activeKeysCount": 1,
+    "inactiveKeysCount": 0
+  }
+}`,
+    'GET /api/usage/stats': `{
+  "ok": true,
+  "totalRequests": 120,
+  "totalPromptTokens": 84000,
+  "totalCompletionTokens": 21000,
+  "totalCachedTokens": 12000,
+  "totalSavedTokens": 3000,
+  "totalCost": 0.42,
+  "totalErrors": 3,
+  "successRate": 97.5,
+  "byProvider": {
+    "openai": {
+      "requests": 100,
+      "errors": 2,
+      "promptTokens": 70000,
+      "completionTokens": 18000,
+      "cachedTokens": 10000,
+      "cost": 0.35
+    }
+  },
+  "byModel": {
+    "openai/gpt-4o-mini": {
+      "requests": 100,
+      "errors": 2,
+      "promptTokens": 70000,
+      "completionTokens": 18000,
+      "cachedTokens": 10000,
+      "cost": 0.35,
+      "provider": "openai"
+    }
+  },
+  "byApiKey": {
+    "ak_123": {
+      "requests": 100,
+      "errors": 2,
+      "promptTokens": 70000,
+      "completionTokens": 18000,
+      "cachedTokens": 10000,
+      "cost": 0.35
+    }
+  },
+  "recentRequests": [
+    {
+      "id": "req_1",
+      "timestamp": "2026-12-20T10:00:00.000Z",
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "status": 200,
+      "latencyMs": 640,
+      "promptTokens": 120,
+      "completionTokens": 40
+    }
+  ],
+  "activeRequests": [],
+  "errorProvider": "openai"
+}`,
+    'GET /api/usage/request-details': `{
+  "ok": true,
+  "details": [
+    {
+      "id": "req_1",
+      "timestamp": "2026-12-20T10:00:00.000Z",
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "status": "ok",
+      "statusCode": 200,
+      "latency": { "total": 640, "ttft": null },
+      "latencyMs": 640,
+      "tokens": {
+        "prompt_tokens": 120,
+        "completion_tokens": 40,
+        "cached_tokens": 0,
+        "saved_tokens": 0
+      },
+      "promptTokens": 120,
+      "completionTokens": 40,
+      "cachedTokens": 0,
+      "savedTokens": 0,
+      "cost": 0.0002,
+      "apiKey": "ak_123",
+      "apiKeyId": "ak_123",
+      "userId": "usr-1"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}`,
+    'GET /api/users/{user_id}/grants': `{
+  "grants": [
+    {
+      "id": "grant-1735689600-ab12",
+      "userId": "usr-1",
+      "model": "*",
+      "rpmLimit": 30,
+      "bonusTokens": 1000000,
+      "usedTokens": 0,
+      "duration": "30d",
+      "expiresAt": "2027-01-19T00:00:00.000Z",
+      "note": "",
+      "createdAt": "2026-12-20T10:00:00.000Z",
+      "updatedAt": "2026-12-20T10:00:00.000Z"
+    }
+  ]
+}`,
+    'GET /api/plans': `{
+  "plans": [
+    {
+      "id": "plan-starter",
+      "websiteId": "usr-1797596634902",
+      "name": "Starter",
+      "description": "For small apps",
+      "period": "monthly",
+      "limitMicros": 9000000,
+      "oldLimitMicros": 15000000,
+      "limitTokens": 5000000,
+      "rpmLimit": 60,
+      "concurrencyLimit": 5,
+      "allowedModels": ["gpt-4o-mini"],
+      "coupons": []
+    }
+  ]
+}`,
+    'GET /api/plans/{plan_id}/keys': `{
+  "keys": [
+    {
+      "id": "ak_123",
+      "name": "prod-key",
+      "keyDisplay": "cr-••••••••••••ae11",
+      "userId": "usr-1",
+      "planId": "plan-starter",
+      "isActive": 1,
+      "rateLimitRpm": 60,
+      "tokenQuota": 5000000,
+      "usedTokens": 120000,
+      "usedCount": 40
+    }
+  ]
+}`,
+    'DELETE /api/users?id={user_id}': `{
+  "success": true
+}`,
+    'DELETE /api/plans/{plan_id}': `{
+  "success": true
+}`,
+    'DELETE /v1/files/{file_id}': `{
+  "id": "file_abc123",
+  "object": "file",
+  "deleted": true
+}`,
+  }
 
   const groups: Group[] = $derived([
     {
@@ -746,6 +1128,98 @@
       // clipboard unavailable — leave the snippet selectable
     }
   }
+
+  // ── Inline API tester ────────────────────────────────────────────────
+  // Every docs card gets a Test button. The response is always rendered as
+  // JSON: real JSON bodies are pretty-printed, anything else is wrapped in a
+  // small JSON envelope so binary/text responses stay readable too.
+  let testKey = $state<string | null>(null)
+  let testUrl = $state('')
+  let testBody = $state('')
+  let testStatus = $state<number | null>(null)
+  let testResponse = $state('')
+  let testError = $state('')
+  let testLoading = $state(false)
+  let examplesOpen = $state<Record<string, boolean>>({})
+
+  function prettyJson(text: string): string {
+    try {
+      return JSON.stringify(JSON.parse(text), null, 2)
+    } catch {
+      return text
+    }
+  }
+
+  function sampleBody(sample: string): string {
+    const idx = sample.indexOf("-d '")
+    if (idx === -1) return ''
+    const start = idx + 4
+    const end = sample.lastIndexOf("'")
+    if (end <= start) return ''
+    return sample
+      .slice(start, end)
+      .replace(/\\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\\'/g, "'")
+  }
+
+  function openTest(ep: Endpoint) {
+    const id = ep.method + ep.path
+    if (testKey === id) {
+      testKey = null
+      return
+    }
+    testKey = id
+    testUrl = `${base}${ep.path}`
+    testBody = sampleBody(ep.sample)
+    testStatus = null
+    testResponse = ''
+    testError = ''
+  }
+
+  async function sendTest(ep: Endpoint) {
+    testLoading = true
+    testError = ''
+    testStatus = null
+    testResponse = ''
+    try {
+      const sendsBody = !['GET', 'DELETE'].includes(ep.method) && testBody.trim() !== ''
+      const res = await fetch(testUrl, {
+        method: ep.method,
+        credentials: 'include',
+        headers: sendsBody ? { 'Content-Type': 'application/json' } : undefined,
+        body: sendsBody ? testBody : undefined,
+      })
+      testStatus = res.status
+      const contentType = res.headers.get('content-type') || ''
+      if (contentType.includes('json')) {
+        testResponse = JSON.stringify(await res.json(), null, 2)
+      } else if (contentType.startsWith('text/') || contentType.includes('xml')) {
+        const text = await res.text()
+        testResponse = JSON.stringify(
+          { status: res.status, contentType, body: text.slice(0, 4000) },
+          null,
+          2,
+        )
+      } else {
+        const bytes = (await res.arrayBuffer()).byteLength
+        testResponse = JSON.stringify(
+          {
+            status: res.status,
+            contentType: contentType || 'unknown',
+            bytes,
+            note: 'Binary response - body not shown',
+          },
+          null,
+          2,
+        )
+      }
+    } catch (error) {
+      testError = error instanceof Error ? error.message : String(error)
+    } finally {
+      testLoading = false
+    }
+  }
 </script>
 
 <div class="space-y-5">
@@ -854,6 +1328,9 @@
 
         <div class="space-y-3">
           {#each visibleEndpoints as ep (ep.path + ep.method)}
+            {@const exampleId = ep.method + ep.path}
+            {@const payloadExample = !['GET', 'DELETE'].includes(ep.method) ? sampleBody(ep.sample) : ''}
+            {@const responseExample = RESPONSE_EXAMPLES[`${ep.method} ${ep.path}`] || ''}
             <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 min-w-0">
@@ -873,14 +1350,121 @@
               <p class="text-xs text-text-muted">{ep.description}</p>
               <div class="relative">
                 <pre class="overflow-x-auto rounded-lg border border-border-subtle bg-black/30 p-3 font-code text-[11px] leading-relaxed text-text-muted">{ep.sample}</pre>
-                <button
-                  type="button"
-                  onclick={() => copy(ep.sample, ep.path + ep.method)}
-                  class="absolute top-2 right-2 px-2 py-1 rounded text-[10px] font-medium bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
-                >
-                  {copied === ep.path + ep.method ? 'Copied' : 'Copy'}
-                </button>
+                <div class="absolute top-2 right-2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onclick={() => openTest(ep)}
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
+                  >
+                    {#if testKey === ep.method + ep.path}
+                      <X class="h-3 w-3" /> Close
+                    {:else}
+                      <Play class="h-3 w-3" /> Test
+                    {/if}
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => copy(ep.sample, ep.path + ep.method)}
+                    class="px-2 py-1 rounded text-[10px] font-medium bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
+                  >
+                    {copied === ep.path + ep.method ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
               </div>
+              {#if payloadExample || responseExample}
+                <div class="rounded-lg border border-border-subtle overflow-hidden">
+                  <button
+                    type="button"
+                    onclick={() => (examplesOpen[exampleId] = !examplesOpen[exampleId])}
+                    class="w-full flex items-center justify-between gap-2 px-3 py-2 bg-surface-2/50 hover:bg-surface-2 text-left cursor-pointer"
+                  >
+                    <span class="flex items-center gap-1.5 text-[11px] font-semibold text-text-main">
+                      <ChevronRight
+                        class="h-3.5 w-3.5 transition-transform {examplesOpen[exampleId] ? 'rotate-90' : ''}"
+                      />
+                      Example
+                    </span>
+                    <span class="text-[10px] font-medium text-text-muted">
+                      {[payloadExample ? 'Payload' : '', responseExample ? 'Response' : '']
+                        .filter(Boolean)
+                        .join(' + ')}
+                    </span>
+                  </button>
+                  {#if examplesOpen[exampleId]}
+                    <div class="divide-y divide-border-subtle border-t border-border-subtle">
+                      {#if payloadExample}
+                        <div class="p-3 space-y-1.5">
+                          <p class="text-[10px] uppercase tracking-wide font-semibold text-text-muted">
+                            Request payload
+                          </p>
+                          <pre
+                            class="overflow-x-auto rounded-md bg-black/30 p-2 font-code text-[11px] leading-relaxed text-text-muted">{prettyJson(
+                              payloadExample,
+                            )}</pre>
+                        </div>
+                      {/if}
+                      {#if responseExample}
+                        <div class="p-3 space-y-1.5">
+                          <p class="text-[10px] uppercase tracking-wide font-semibold text-text-muted">
+                            Response
+                          </p>
+                          <pre
+                            class="overflow-x-auto rounded-md bg-black/30 p-2 font-code text-[11px] leading-relaxed text-text-muted">{prettyJson(
+                              responseExample,
+                            )}</pre>
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+              {#if testKey === ep.method + ep.path}
+                <div class="rounded-lg border border-border-subtle bg-black/20 p-3 space-y-2">
+                  <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {ep.method === 'GET'
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : ep.method === 'DELETE'
+                        ? 'bg-red-500/15 text-red-400'
+                        : 'bg-blue-500/15 text-blue-400'}">{ep.method}</span>
+                    <input
+                      bind:value={testUrl}
+                      class="min-w-0 flex-1 rounded-md border border-border-subtle bg-surface px-2 py-1 font-code text-[11px] text-text-main outline-none focus:border-primary"
+                      spellcheck="false"
+                    />
+                  </div>
+                  {#if !['GET', 'DELETE'].includes(ep.method)}
+                    <textarea
+                      bind:value={testBody}
+                      rows="4"
+                      placeholder="JSON request body"
+                      class="w-full rounded-md border border-border-subtle bg-surface px-2 py-1 font-code text-[11px] text-text-main outline-none focus:border-primary"
+                      spellcheck="false"
+                    ></textarea>
+                  {/if}
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={testLoading}
+                      onclick={() => sendTest(ep)}
+                      class="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[10px] font-semibold bg-primary/15 text-primary hover:bg-primary/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Play class="h-3 w-3" /> {testLoading ? 'Sending…' : 'Send'}
+                    </button>
+                    {#if testStatus !== null}
+                      <span class="text-[10px] font-semibold {testStatus < 400 ? 'text-emerald-400' : 'text-red-400'}">
+                        HTTP {testStatus}
+                      </span>
+                    {/if}
+                    <span class="text-[10px] text-text-muted">Replace {"{placeholders}"} in the URL first.</span>
+                  </div>
+                  {#if testError}
+                    <p class="text-[11px] text-red-400">{testError}</p>
+                  {/if}
+                  {#if testResponse}
+                    <pre class="max-h-72 overflow-auto rounded-md border border-border-subtle bg-black/40 p-2 font-code text-[11px] leading-relaxed text-text-muted">{testResponse}</pre>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/each}
         </div>
