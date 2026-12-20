@@ -38,7 +38,7 @@
   import { DEFAULT_TAB, parseMediaProvider, parseProviderId, parseUserId, pathToTab, providerPath, userPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
   import { PROVIDER_CATALOG, loadProviderCatalog } from './lib/providers'
   import { getIconPath } from './components/connections/types'
-  import { GLOBAL_TABS, isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
+  import { isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
   import { setHiddenNavEntries } from './lib/navVisibility.svelte'
   import { loadPinnedNavEntries } from './lib/navFavorites.svelte'
   import { setDisplayCurrency } from './lib/currency.svelte'
@@ -372,12 +372,12 @@
 
   const websiteScope = getWebsiteScope()
 
-  $effect(() => {
-    if (activeTab === 'login') return
-    if (!websiteScope.isLoading && websiteScope.activeWebsite === null && !GLOBAL_TABS.has(activeTab)) {
-      navigate('projects', true)
-    }
-  })
+  // Deep links must survive a refresh: every project-scoped view already
+  // handles the "all projects" scope (selectedWebsiteId === 'all'), so a
+  // missing active project is not a reason to rewrite the URL. Redirecting
+  // here used to replace the history entry before the stored project had
+  // loaded, which also made the browser Back button skip the page the
+  // operator came from.
   let scopedApiKeys = $derived(
     websiteScope.selectedWebsiteId === 'all'
       ? apiKeys

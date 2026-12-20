@@ -4,6 +4,8 @@
   // internal/handlers/router.go, grouped by what a client uses it for so a
   // website integrating with the gateway can see the whole a-to-z surface.
   import { onMount } from 'svelte'
+  import { Check, Copy, Eye, EyeOff, KeyRound } from 'lucide-svelte'
+  import { api, type APIKey } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
 
   const scope = getWebsiteScope()
@@ -12,6 +14,12 @@
     if (scope.websites.length === 0) {
       void scope.loadWebsites()
     }
+    void api
+      .getApiKeys()
+      .then((keys) => (projectKeys = keys))
+      .catch(() => {
+        // Key list is optional for the docs; the card shows a fallback.
+      })
   })
 
   function resolveProjectBase(site: typeof scope.activeWebsite): string | null {
@@ -40,11 +48,13 @@
   })
 
   interface Endpoint {
-    method: 'GET' | 'POST' | 'DELETE'
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
     path: string
     label: string
     description: string
     sample: string
+    /** Optional second-level tab inside a group (Users → Details, Usage, …). */
+    category?: string
   }
 
   interface Group {
@@ -57,6 +67,28 @@
   const key = 'sk-...'
 
   const groups: Group[] = $derived([
+    {
+      title: 'Models Catalog',
+      icon: 'inventory_2',
+      intro: 'Discover what the gateway exposes before a call. No API key is needed to list models.',
+      endpoints: [
+        {
+          method: 'GET',
+          path: '/v1/models',
+          label: 'List models',
+          description:
+            'Use this to populate a model picker. Returns active Pipe Models with their custom `id` (customAlias), `customName`, and `contextWindow`. Public: no key required. If you do send a key, the list is scoped to that key\'s assigned plan.',
+          sample: `curl ${base}/v1/models`,
+        },
+        {
+          method: 'GET',
+          path: '/v1/models/{model_id}',
+          label: 'Model details',
+          description: 'Use this to fetch one model\'s metadata (context, pricing, lanes). Public, like the list.',
+          sample: `curl ${base}/v1/models/gpt-4o`,
+        },
+      ],
+    },
     {
       title: 'Chat & Text',
       icon: 'chat',
@@ -410,28 +442,6 @@
         },
       ],
     },
-    {
-      title: 'Models Catalog',
-      icon: 'inventory_2',
-      intro: 'Discover what the gateway exposes before a call.',
-      endpoints: [
-        {
-          method: 'GET',
-          path: '/v1/models',
-          label: 'List models',
-          description:
-            'Use this to populate a model picker. Returns active Pipe Models with their custom `id` (customAlias), `customName`, and `contextWindow`, automatically scoped to the API key\'s assigned plan.',
-          sample: `curl ${base}/v1/models -H "Authorization: Bearer ${key}"`,
-        },
-        {
-          method: 'GET',
-          path: '/v1/models/{model_id}',
-          label: 'Model details',
-          description: 'Use this to fetch one model\'s metadata (context, pricing, lanes).',
-          sample: `curl ${base}/v1/models/gpt-4o -H "Authorization: Bearer ${key}"`,
-        },
-      ],
-    },
   ])
 
   let activeTopTab = $state<'endpoints' | 'web'>('endpoints')
@@ -439,44 +449,271 @@
 
   const webApiGroups: Group[] = $derived([
     {
-      title: 'Projects & Users',
+      title: 'Project Connecting',
+      icon: 'link',
+      intro:
+        'To call these APIs you must send your API key. Use `Authorization: Bearer <key>` for gateway routes, and the project secret as `X-Api-Secret` with `X-Website-Id` for the website external API. Keep the key on your server and never expose it in client-side code.',
+      endpoints: [
+        {
+          method: 'GET',
+          path: '/api/external/plans',
+          label: 'Verify project connection',
+          description:
+            'Call this with your project id and project secret to confirm the website is connected before using the rest of the API.',
+          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
+        },
+      ],
+    },
+    {
+      title: 'Project Details',
       icon: 'domain',
-      intro: 'Manage project/website tenants and their limits.',
+      intro:
+        'Inspect one project: its profile, API keys, plans, limits and usage. Project rows are the users whose email has no @ (website/domain rows).',
       endpoints: [
         {
           method: 'GET',
           path: '/api/users',
           label: 'List projects',
-          description: 'Returns all configured projects/websites.',
+          description: 'Returns every project/website with its plan, limits and usage counters.',
           sample: `curl ${base}/api/users`,
         },
         {
           method: 'POST',
           path: '/api/users',
           label: 'Create project',
-          description: 'Creates a new project/website tenant.',
-          sample: `curl -X POST ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-site.com","email":"admin@my-site.com"}'`,
+          description: 'Creates a project/website tenant and its initial limits.',
+          sample: `curl -X POST ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-site.com","email":"admin@my-site.com","subdomain":"api.my-site.com","planTier":"free","rpmLimit":60}'`,
+        },
+        {
+          method: 'PUT',
+          path: '/api/users',
+          label: 'Edit project',
+          description:
+            'Updates a project by id: name, email, subdomain, plan, expiry, token budget, RPM, allowed models and model limits.',
+          sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"PROJECT_ID","name":"my-site.com","planTier":"starter","rpmLimit":120}'`,
+        },
+        {
+          method: 'DELETE',
+          path: '/api/users?id={project_id}',
+          label: 'Delete project',
+          description: 'Deletes the project and all of its API keys.',
+          sample: `curl -X DELETE "${base}/api/users?id=PROJECT_ID"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/keys',
+          label: 'Project API keys',
+          description:
+            'Returns API key rows with masked secrets. Each row carries userId, so filter by the project id to see that project\'s keys.',
+          sample: `curl ${base}/api/keys`,
+        },
+        {
+          method: 'GET',
+          path: '/api/plans',
+          label: 'Project plans',
+          description: 'Returns the plans available to projects, with their token, RPM and model rules.',
+          sample: `curl ${base}/api/plans`,
+        },
+        {
+          method: 'GET',
+          path: '/api/external/plans',
+          label: 'Website-scoped plans',
+          description:
+            'Returns only the plans for the project behind X-Website-Id. Another website\'s plans are never returned.',
+          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/usage/dashboard',
+          label: 'Project usage',
+          description: 'Returns the usage dashboard: requests, tokens, cost and top models.',
+          sample: `curl ${base}/api/usage/dashboard`,
         },
       ],
     },
     {
-      title: 'API Keys',
-      icon: 'key',
-      intro: 'Create and manage API keys for projects.',
+      title: 'Users',
+      icon: 'group',
+      intro:
+        'Everything about the people who use a project: details, edits, usage, API keys, plans and limits. Use the category tabs to jump between them.',
       endpoints: [
+        {
+          method: 'GET',
+          path: '/api/users',
+          label: 'List users',
+          description:
+            'Returns users with plan, quota and usage. End users are rows whose email contains @; project rows have no @.',
+          sample: `curl ${base}/api/users`,
+          category: 'Details',
+        },
+        {
+          method: 'POST',
+          path: '/api/users',
+          label: 'Create user',
+          description: 'Creates a user with a plan, expiry, token budget, RPM and optional model allow-list.',
+          sample: `curl -X POST ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ali","email":"ali@example.com","planTier":"free","tokenBudget":1000000,"rpmLimit":30}'`,
+          category: 'Details',
+        },
+        {
+          method: 'PUT',
+          path: '/api/users',
+          label: 'Edit user',
+          description:
+            'Updates a user by id: email, name, plan, expiry, quota, RPM, ban state, allowed models and model limits.',
+          sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","planTier":"starter","tokenBudget":5000000,"rpmLimit":60}'`,
+          category: 'Details',
+        },
+        {
+          method: 'DELETE',
+          path: '/api/users?id={user_id}',
+          label: 'Delete user',
+          description: 'Deletes the user and every API key that belongs to them.',
+          sample: `curl -X DELETE "${base}/api/users?id=USER_ID"`,
+          category: 'Details',
+        },
+        {
+          method: 'GET',
+          path: '/api/usage/stats',
+          label: 'Usage stats',
+          description: 'Aggregated requests, tokens and cost for the usage page.',
+          sample: `curl ${base}/api/usage/stats`,
+          category: 'Usage',
+        },
+        {
+          method: 'GET',
+          path: '/api/usage/dashboard',
+          label: 'Usage dashboard',
+          description: 'Dashboard cards: totals, top models, providers and recent activity.',
+          sample: `curl ${base}/api/usage/dashboard`,
+          category: 'Usage',
+        },
+        {
+          method: 'GET',
+          path: '/api/usage/chart',
+          label: 'Usage chart',
+          description: 'Time-series data for the usage chart.',
+          sample: `curl "${base}/api/usage/chart?range=30d"`,
+          category: 'Usage',
+        },
+        {
+          method: 'GET',
+          path: '/api/usage/api-keys',
+          label: 'Usage by API key',
+          description: 'Requests, tokens and cost grouped by API key.',
+          sample: `curl ${base}/api/usage/api-keys`,
+          category: 'Usage',
+        },
+        {
+          method: 'GET',
+          path: '/api/usage/stream',
+          label: 'Live usage (SSE)',
+          description: 'Server-sent events with live request and token updates.',
+          sample: `curl -N ${base}/api/usage/stream`,
+          category: 'Usage',
+        },
         {
           method: 'GET',
           path: '/api/keys',
           label: 'List API keys',
-          description: 'Returns all gateway API keys.',
+          description: 'Returns every key with masked secrets, owner, plan and limits.',
           sample: `curl ${base}/api/keys`,
+          category: 'API Keys',
         },
         {
           method: 'POST',
           path: '/api/keys',
-          label: 'Create API key',
-          description: 'Generates a new API key.',
-          sample: `curl -X POST ${base}/api/keys \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"prod-key"}'`,
+          label: 'Generate API key',
+          description: 'Creates a key for a user. Returns the new secret once, so copy it immediately.',
+          sample: `curl -X POST ${base}/api/keys \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"prod-key","userId":"USER_ID","tokenQuota":5000000}'`,
+          category: 'API Keys',
+        },
+        {
+          method: 'GET',
+          path: '/api/keys/{key_id}/reveal',
+          label: 'Reveal key',
+          description: 'Returns the stored secret for the eye/copy action.',
+          sample: `curl ${base}/api/keys/KEY_ID/reveal`,
+          category: 'API Keys',
+        },
+        {
+          method: 'PUT',
+          path: '/api/keys/{key_id}/toggle',
+          label: 'Enable / disable key',
+          description: 'Flips the active state of a key.',
+          sample: `curl -X PUT ${base}/api/keys/KEY_ID/toggle`,
+          category: 'API Keys',
+        },
+        {
+          method: 'POST',
+          path: '/api/keys/{key_id}/rotate',
+          label: 'Rotate key',
+          description: 'Generates a new secret for the same key row and returns it once.',
+          sample: `curl -X POST ${base}/api/keys/KEY_ID/rotate`,
+          category: 'API Keys',
+        },
+        {
+          method: 'GET',
+          path: '/api/keys/{key_id}/models',
+          label: 'Key model allow-list',
+          description: 'Reads the models this key may use. PUT the same path with {"models":[...]} to change it.',
+          sample: `curl ${base}/api/keys/KEY_ID/models`,
+          category: 'API Keys',
+        },
+        {
+          method: 'PUT',
+          path: '/api/keys/{key_id}/policy',
+          label: 'Key limits',
+          description: 'Updates RPM, concurrency, token quota, context limit, expiry, plan and allowed models.',
+          sample: `curl -X PUT ${base}/api/keys/KEY_ID/policy \\\n  -H "Content-Type: application/json" \\\n  -d '{"rateLimitRpm":60,"tokenQuota":5000000,"planId":"PLAN_ID"}'`,
+          category: 'API Keys',
+        },
+        {
+          method: 'GET',
+          path: '/api/plans',
+          label: 'List plans',
+          description: 'Returns every plan with its token, RPM and model rules.',
+          sample: `curl ${base}/api/plans`,
+          category: 'Plans & Limits',
+        },
+        {
+          method: 'POST',
+          path: '/api/plans',
+          label: 'Create plan',
+          description: 'Creates a plan for a project/website.',
+          sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Starter","websiteId":"PROJECT_ID","limitTokens":5000000,"rpmLimit":5}'`,
+          category: 'Plans & Limits',
+        },
+        {
+          method: 'GET',
+          path: '/api/limits',
+          label: 'List limits',
+          description: 'Returns custom limits and their targets.',
+          sample: `curl ${base}/api/limits`,
+          category: 'Plans & Limits',
+        },
+        {
+          method: 'POST',
+          path: '/api/limits',
+          label: 'Create limit',
+          description: 'Creates a custom limit with its own error message and targets.',
+          sample: `curl -X POST ${base}/api/limits \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"burst","rpm":120,"message":"Too many requests"}'`,
+          category: 'Plans & Limits',
+        },
+        {
+          method: 'GET',
+          path: '/api/users/{user_id}/grants',
+          label: 'List grants',
+          description: 'Temporary model access, bonus tokens and RPM grants for a user.',
+          sample: `curl ${base}/api/users/USER_ID/grants`,
+          category: 'Plans & Limits',
+        },
+        {
+          method: 'POST',
+          path: '/api/users/{user_id}/grants',
+          label: 'Create grant',
+          description: 'Grants a user extra model access, bonus tokens or RPM for a period.',
+          sample: `curl -X POST ${base}/api/users/USER_ID/grants \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"*","bonusTokens":1000000,"rpmLimit":30,"duration":"30d"}'`,
+          category: 'Plans & Limits',
         },
       ],
     },
@@ -497,29 +734,82 @@
     {
       title: 'Plans',
       icon: 'card_membership',
-      intro: 'Project-scoped plans, limits and the models each plan allows.',
+      intro:
+        'Everything a website needs to sell a plan: the plan list and details (price, period, token/RPM limits, allowed models, announcement) plus coupon codes and website-scoped redemption.',
       endpoints: [
         {
           method: 'GET',
           path: '/api/plans',
           label: 'List plans',
-          description: 'Returns every plan with its token, RPM and model rules.',
+          description:
+            'Returns every plan with its full details: websiteId, name, description, period, price (limitMicros), old price, token/RPM/concurrency limits, alert %, hard cutoff, allowedModels, modelRules, offer label, recommended flag, announcement and coupons.',
           sample: `curl ${base}/api/plans`,
         },
         {
           method: 'POST',
           path: '/api/plans',
           label: 'Create plan',
-          description: 'Creates a plan for a project/website.',
-          sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Starter","websiteId":"PROJECT_ID","limitTokens":5000000,"rpmLimit":5}'`,
+          description:
+            'Creates a plan for a project/website, including pricing, limits, allowed models and coupon codes.',
+          sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "websiteId": "PROJECT_ID",
+    "name": "Starter",
+    "description": "For small apps",
+    "period": "monthly",
+    "limitMicros": 9000000,
+    "oldLimitMicros": 15000000,
+    "limitTokens": 5000000,
+    "rpmLimit": 60,
+    "concurrencyLimit": 5,
+    "alertPct": 80,
+    "hardCutoff": true,
+    "allowedModels": ["gpt-4o-mini", "claude-sonnet-4"],
+    "modelRules": [{ "model": "gpt-4o-mini", "rpmLimit": 30, "tokenLimit": 2000000, "period": "monthly" }],
+    "offerLabel": "Launch offer",
+    "isRecommended": true,
+    "couponEnabled": true,
+    "coupons": [{ "code": "LAUNCH20", "maxUses": 100, "usedCount": 0, "enabled": true }],
+    "announcement": "First month discounted",
+    "showAnnouncement": true
+  }'`,
+        },
+        {
+          method: 'PUT',
+          path: '/api/plans/{plan_id}',
+          label: 'Edit plan',
+          description:
+            'Updates any plan field, including enabling/disabling coupons or changing a coupon code, max uses or active state.',
+          sample: `curl -X PUT ${base}/api/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"limitTokens":10000000,"couponEnabled":true,"coupons":[{"code":"LAUNCH20","maxUses":200,"usedCount":3,"enabled":true}]}'`,
+        },
+        {
+          method: 'DELETE',
+          path: '/api/plans/{plan_id}',
+          label: 'Delete plan',
+          description: 'Deletes a plan. Keys that referenced it must be reassigned.',
+          sample: `curl -X DELETE ${base}/api/plans/PLAN_ID`,
+        },
+        {
+          method: 'GET',
+          path: '/api/plans/{plan_id}/keys',
+          label: 'Keys on this plan',
+          description: 'Returns the API keys currently assigned to the plan, with masked secrets.',
+          sample: `curl ${base}/api/plans/PLAN_ID/keys`,
         },
         {
           method: 'GET',
           path: '/api/external/plans',
-          label: 'Project plans for website API',
+          label: 'Website plan list',
           description:
-            'Returns only the plans for the project behind X-Website-Id. Another website\'s plans are never returned.',
-          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: WEBSITE_SECRET"`,
+            'The website-facing plan list. Returns only the plans for the project behind X-Website-Id, including prices, limits, models, announcements and coupon metadata. Another website\'s plans are never returned.',
+          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
+        },
+        {
+          method: 'POST',
+          path: '/api/external/plans/redeem-coupon',
+          label: 'Redeem coupon',
+          description:
+            'Validates a coupon code for the authenticated website, increments its used count and assigns the matching plan to the user. Returns the plan, user, remaining uses and the user\'s API keys. Alias: POST /api/external/coupons/redeem.',
+          sample: `curl -X POST ${base}/api/external/plans/redeem-coupon \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET" \\\n  -H "Content-Type: application/json" \\\n  -d '{"couponCode":"LAUNCH20","email":"ali@example.com","websiteId":"PROJECT_ID"}'`,
         },
       ],
     },
@@ -530,9 +820,70 @@
     activeGroups.find((g) => g.title === selectedCategory) ?? activeGroups[0]
   )
 
+  const USER_API_CATEGORIES = ['Details', 'Usage', 'API Keys', 'Plans & Limits'] as const
+  let userApiCategory = $state<string>('Details')
+  const visibleEndpoints = $derived(
+    currentGroup?.title === 'Users'
+      ? currentGroup.endpoints.filter((ep) => !ep.category || ep.category === userApiCategory)
+      : currentGroup?.endpoints ?? [],
+  )
+
   function switchTopTab(tab: 'endpoints' | 'web') {
     activeTopTab = tab
     selectedCategory = (tab === 'endpoints' ? groups : webApiGroups)[0]?.title ?? ''
+    if (tab === 'web') userApiCategory = 'Details'
+  }
+
+  let projectKeys = $state<APIKey[]>([])
+  let revealedKeyIds = $state<Record<string, string>>({})
+  let visibleKeyIds = $state<Record<string, boolean>>({})
+  let copiedKeyId = $state<string | null>(null)
+
+  const scopedProjectKeys = $derived(
+    scope.selectedWebsiteId === 'all'
+      ? projectKeys
+      : projectKeys.filter((k) => !k.userId || k.userId === scope.selectedWebsiteId),
+  )
+  const primaryKey = $derived(
+    scopedProjectKeys.find((k) => k.isActive === 1) ?? scopedProjectKeys[0] ?? null,
+  )
+  const primaryKeyText = $derived(
+    primaryKey
+      ? visibleKeyIds[primaryKey.id]
+        ? revealedKeyIds[primaryKey.id] || primaryKey.keyDisplay || primaryKey.key || ''
+        : primaryKey.keyDisplay || '••••••••'
+      : 'No API key found',
+  )
+
+  async function revealProjectKey(id: string): Promise<string> {
+    if (revealedKeyIds[id]) return revealedKeyIds[id]
+    const res = await api.revealApiKey(id)
+    revealedKeyIds = { ...revealedKeyIds, [id]: res.key }
+    return res.key
+  }
+
+  async function toggleProjectKey(id: string) {
+    if (visibleKeyIds[id]) {
+      visibleKeyIds = { ...visibleKeyIds, [id]: false }
+      return
+    }
+    try {
+      await revealProjectKey(id)
+      visibleKeyIds = { ...visibleKeyIds, [id]: true }
+    } catch {
+      // The key may be unrecoverable; keep it masked.
+    }
+  }
+
+  async function copyProjectKey(id: string) {
+    try {
+      const text = await revealProjectKey(id)
+      await navigator.clipboard.writeText(text)
+      copiedKeyId = id
+      setTimeout(() => (copiedKeyId = null), 1500)
+    } catch {
+      // Clipboard or reveal unavailable.
+    }
   }
 
   let copied = $state<string | null>(null)
@@ -548,7 +899,7 @@
 </script>
 
 <div class="space-y-5">
-  <!-- Top 2 Tabs: API Endpoints | Reseller Web Project -->
+  <!-- Top 2 Tabs: API Endpoints | project: resell to website -->
   <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
     <button
       type="button"
@@ -566,7 +917,7 @@
         ? 'bg-primary text-white'
         : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
     >
-      Reseller Web Project
+      project: resell to website
     </button>
   </div>
 
@@ -598,8 +949,72 @@
           <p class="text-xs text-text-muted mt-0.5">{currentGroup.intro}</p>
         </div>
 
+        {#if activeTopTab === 'web' && currentGroup.title === 'Project Connecting'}
+          <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2">
+                <KeyRound class="h-4 w-4 text-primary" />
+                <span class="text-xs font-semibold text-text-main">API key</span>
+              </div>
+              <span class="text-[10px] font-medium text-text-muted">
+                {scope.selectedWebsiteId === 'all' ? 'All projects' : 'Selected project'}
+              </span>
+            </div>
+            <div class="flex items-center gap-2">
+              <code
+                class="min-w-0 flex-1 truncate rounded-lg border border-border-subtle bg-black/30 px-3 py-2 font-code text-xs text-brand-300"
+              >{primaryKeyText}</code>
+              <button
+                type="button"
+                disabled={!primaryKey}
+                onclick={() => primaryKey && toggleProjectKey(primaryKey.id)}
+                title={primaryKey && visibleKeyIds[primaryKey.id] ? 'Hide key' : 'Show key'}
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-2 text-text-muted hover:text-text-main disabled:opacity-40 cursor-pointer"
+              >
+                {#if primaryKey && visibleKeyIds[primaryKey.id]}
+                  <EyeOff class="h-4 w-4" />
+                {:else}
+                  <Eye class="h-4 w-4" />
+                {/if}
+              </button>
+              <button
+                type="button"
+                disabled={!primaryKey}
+                onclick={() => primaryKey && copyProjectKey(primaryKey.id)}
+                title="Copy key"
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-2 text-text-muted hover:text-text-main disabled:opacity-40 cursor-pointer"
+              >
+                {#if primaryKey && copiedKeyId === primaryKey.id}
+                  <Check class="h-4 w-4 text-emerald-400" />
+                {:else}
+                  <Copy class="h-4 w-4" />
+                {/if}
+              </button>
+            </div>
+            <p class="text-[11px] text-text-muted">
+              Click the eye to reveal the key, or copy it directly.
+            </p>
+          </div>
+        {/if}
+
+        {#if currentGroup.title === 'Users'}
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#each USER_API_CATEGORIES as category (category)}
+              <button
+                type="button"
+                onclick={() => (userApiCategory = category)}
+                class="px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer {userApiCategory === category
+                  ? 'bg-primary/10 text-primary'
+                  : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
+              >
+                {category}
+              </button>
+            {/each}
+          </div>
+        {/if}
+
         <div class="space-y-3">
-          {#each currentGroup.endpoints as ep (ep.path + ep.method)}
+          {#each visibleEndpoints as ep (ep.path + ep.method)}
             <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 min-w-0">

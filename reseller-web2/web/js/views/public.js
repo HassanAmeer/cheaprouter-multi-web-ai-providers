@@ -280,8 +280,8 @@ console.log(data.choices[0].message.content)`)}
 
       <h2 id="models">Models</h2>
       <div class="endpoint"><span class="method method-get">GET</span><span>${esc(base)}/models</span></div>
-      <p>Returns every model your plan can use. The model id is the value you pass in <code>model</code>.</p>
-      ${codeBlock(`curl ${base}/models -H "Authorization: Bearer rw2_YOUR_KEY"`)}
+      <p>Returns the active model catalog. No API key is required. If you send one, the list is scoped to that key's plan. The model id is the value you pass in <code>model</code>.</p>
+      ${codeBlock(`curl ${base}/models`)}
 
       <h2 id="chat">Chat completions</h2>
       <div class="endpoint"><span class="method method-post">POST</span><span>${esc(base)}/chat/completions</span></div>

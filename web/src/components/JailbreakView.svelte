@@ -8,10 +8,31 @@
   import Pagination from './Pagination.svelte'
   import Button from '../lib/ui/Button.svelte'
   import Card from '../lib/ui/Card.svelte'
+  import Combobox from '../lib/ui/Combobox.svelte'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
+  // Instruction-file conventions a preset can be imported from. The field
+  // stays free text; these are only suggestions.
+  const PRESET_KINDS = [
+    'AGENTS',
+    'CLAUDE',
+    'GEMINI',
+    'CURSORRULES',
+    'WINDSURF',
+    'COPILOT',
+    'SOUL',
+    'PERSONA',
+    'IDENTITY',
+    'CHARACTER',
+    'LOAD',
+    'SYSTEM',
+    'RULES',
+    'POLICY',
+    'MODELFILE',
+    'CONFIG',
+  ] as const
   // Preset library.
   let presets = $state<JailbreakDoc[]>([])
   let loading = $state(true)
@@ -1681,12 +1702,12 @@
         </label>
         <label class="block space-y-1.5">
           <span class="text-xs text-text-muted">Kind</span>
-          <input
-            type="text"
+          <Combobox
             bind:value={presetForm.kind}
-            list="jailbreak-kinds"
+            options={PRESET_KINDS}
+            ariaLabel="Instruction file kind"
             placeholder="SOUL, PERSONA, AGENTS, LOAD…"
-            class="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500/40"
+            inputClass="w-full px-3 py-2 rounded-[10px] bg-surface-2 border border-border-subtle text-text-main text-sm outline-none focus:border-brand-500/40"
           />
         </label>
       </div>
@@ -1694,11 +1715,6 @@
         Kind is the instruction-file convention this preset came from — filled in automatically on import
         from a name such as SOUL.md or AGENTS.md; leave empty for a prompt about a model.
       </p>
-      <datalist id="jailbreak-kinds">
-        {#each ['AGENTS', 'CLAUDE', 'GEMINI', 'CURSORRULES', 'WINDSURF', 'COPILOT', 'SOUL', 'PERSONA', 'IDENTITY', 'CHARACTER', 'LOAD', 'SYSTEM', 'RULES', 'POLICY', 'MODELFILE', 'CONFIG'] as kind (kind)}
-          <option value={kind}></option>
-        {/each}
-      </datalist>
       <label class="flex items-center gap-2 cursor-pointer select-none">
         <input type="checkbox" bind:checked={presetForm.geminiSafety} class="w-4 h-4 accent-brand-500" />
         <span class="text-sm text-text-main">Relax Gemini safety filters</span>

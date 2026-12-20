@@ -465,7 +465,7 @@
           ? `No API key exists yet — open API Keys, create one, then reopen this card. Pasting the line as-is will send "<your-cheaprouter-api-key>" upstream and get 401.`
           : `Run 'pi', then /model to pick the model — models.json is re-read without a restart.`,
         `If the model does not show up, set "api" to "openai-responses"; the gateway serves both lanes.`,
-        `List every routable id with: curl -s ${localOrigin}/v1/models -H "Authorization: Bearer ${snippetApiKey}"`,
+        `List every routable id with: curl -s ${localOrigin}/v1/models (no key needed; send the key as a Bearer header to see only your plan's models)`,
       ],
     },
     {
@@ -500,7 +500,7 @@
         noApiKey
           ? `No API key exists yet — create one in API Keys first, then update "api_key".`
           : `Point your active model to cheaprouter in crush.json or pass --provider cheaprouter on startup.`,
-        `List available models: curl -s ${localOrigin}/v1/models -H "Authorization: Bearer ${snippetApiKey}"`,
+        `List available models: curl -s ${localOrigin}/v1/models (no key needed; add -H "Authorization: Bearer <key>" for your plan's models)`,
       ],
     },
     {

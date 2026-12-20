@@ -249,6 +249,8 @@ Compatible lanes:
 Rules:
 
 - Every documented endpoint must return real JSON, never the SPA HTML.
+- `GET /v1/models` (and its `/api/v1/models` alias) is public: no key or
+  session. A supplied key still narrows the catalog by plan/user/key.
 - Streaming and binary responses must still be counted for usage/quota.
 - Protocol translation must be explicit and tested: OpenAI ↔ Anthropic,
   Responses ↔ Chat. One direction only is a bug.

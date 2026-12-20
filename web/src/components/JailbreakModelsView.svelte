@@ -3,6 +3,7 @@
   import { api, type JailbreakMarkableModel } from '../api/client'
   import Button from '../lib/ui/Button.svelte'
   import Card from '../lib/ui/Card.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
 
@@ -118,15 +119,18 @@
         placeholder="Search models or providers..."
         bind:value={search}
       />
-      <select
-        class="h-9 rounded-[10px] border border-border-subtle bg-bg px-3 text-sm text-text-main focus:outline-none focus:border-brand-500/60"
+      <CustomSelect
         bind:value={providerFilter}
-      >
-        <option value="all">All providers</option>
-        {#each providers as provider (provider)}
-          <option value={provider}>{provider}</option>
-        {/each}
-      </select>
+        ariaLabel="Filter by provider"
+        size="md"
+        minWidth="10rem"
+        class="w-44"
+        triggerClass="h-9 text-sm"
+        options={[
+          { value: 'all', label: 'All providers' },
+          ...providers.map((provider) => ({ value: provider, label: provider })),
+        ]}
+      />
       <Button variant="secondary" size="sm" disabled={filtered.length === 0} onclick={toggleFiltered}>
         {allFilteredMarked ? 'Unmark filtered' : 'Mark filtered'}
       </Button>

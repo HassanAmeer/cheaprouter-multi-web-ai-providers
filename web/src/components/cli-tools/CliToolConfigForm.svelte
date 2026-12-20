@@ -15,6 +15,7 @@
   } from 'lucide-svelte'
   import { copyToClipboard } from '../../lib/clipboard'
   import { currentOrigin } from '../../lib/localOrigin'
+  import Combobox from '../../lib/ui/Combobox.svelte'
   import CustomSelect from '../../lib/ui/CustomSelect.svelte'
   import Skeleton from '../../lib/ui/Skeleton.svelte'
   import {
@@ -287,12 +288,6 @@
   }
 </script>
 
-<datalist id="cli-tool-models-datalist">
-  {#each availableModels as m}
-    <option value={m}></option>
-  {/each}
-</datalist>
-
 <div class="space-y-4">
   <!-- Tabs: Direct Config vs Manual -->
   <div class="flex items-center justify-between border-b border-border/80 pb-2">
@@ -476,12 +471,12 @@
               <span>Primary / Default Model</span>
               <span class="text-[10px] font-mono text-text-subtle">"model" key</span>
             </div>
-            <input
-              type="text"
-              list="cli-tool-models-datalist"
+            <Combobox
               bind:value={model}
+              options={availableModels}
+              ariaLabel="Primary default model"
               placeholder="e.g. sonnet, opus, or custom combo/model ID"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
+              inputClass="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -494,12 +489,12 @@
               </span>
               <span class="text-[10px] font-mono text-text-subtle">ANTHROPIC_DEFAULT_SONNET_MODEL</span>
             </div>
-            <input
-              type="text"
-              list="cli-tool-models-datalist"
+            <Combobox
               bind:value={tierSonnet}
+              options={availableModels}
+              ariaLabel="Sonnet tier override"
               placeholder="e.g. claude-sonnet-5-5[1m], sonnet, or oc/deepseek-v4.1-flash-free"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
+              inputClass="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -512,12 +507,12 @@
               </span>
               <span class="text-[10px] font-mono text-text-subtle">ANTHROPIC_DEFAULT_OPUS_MODEL</span>
             </div>
-            <input
-              type="text"
-              list="cli-tool-models-datalist"
+            <Combobox
               bind:value={tierOpus}
+              options={availableModels}
+              ariaLabel="Opus tier override"
               placeholder="e.g. claude-opus-5-5[1m], opus, or combo-opus"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
+              inputClass="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -530,12 +525,12 @@
               </span>
               <span class="text-[10px] font-mono text-text-subtle">ANTHROPIC_DEFAULT_HAIKU_MODEL</span>
             </div>
-            <input
-              type="text"
-              list="cli-tool-models-datalist"
+            <Combobox
               bind:value={tierHaiku}
+              options={availableModels}
+              ariaLabel="Haiku tier override"
               placeholder="e.g. claude-haiku-5-5, haiku, or oc/deepseek-v4.1-flash-free"
-              class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
+              inputClass="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
             />
           </div>
 
@@ -596,12 +591,12 @@
               {toolId === 'codex' ? 'config.toml' : 'settings file'}
             </span>
           </div>
-          <input
-            type="text"
-            list="cli-tool-models-datalist"
+          <Combobox
             bind:value={model}
+            options={availableModels}
+            ariaLabel="Configured default model"
             placeholder="e.g. codex-combo, gemini-2.5-pro, or gpt-4.5"
-            class="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
+            inputClass="w-full px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text-main font-mono focus:outline-none focus:border-brand-500/40"
           />
           <p class="text-[11px] text-text-muted">
             Select a combo or model ID configured in CheapRouter. Writes to the client's official config file.
