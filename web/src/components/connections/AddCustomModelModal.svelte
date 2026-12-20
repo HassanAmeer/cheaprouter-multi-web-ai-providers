@@ -246,7 +246,7 @@
       )
       testStatus = data.ok ? 'ok' : 'error'
       testError = data.error || ''
-      testResponse = data.ok ? (data.response || data.note || 'Model is reachable') : ''
+      testResponse = data.ok ? (data.response || data.raw || data.note || '(empty response)') : ''
     } catch (err) {
       testStatus = 'error'
       testError = err instanceof Error ? err.message : String(err)

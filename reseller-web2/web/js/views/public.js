@@ -62,7 +62,7 @@ export async function landing(root, ctx) {
       <div class="glow-card">
         <div class="window-dots"><span></span><span></span><span></span></div>
         <div class="row-between mb-2"><span class="badge badge-green"><span class="dot"></span> API online</span><span class="tiny faint mono">POST /v1/chat/completions</span></div>
-        ${codeBlock(`curl https://api.your-domain.com/v1/chat/completions \\
+        ${codeBlock(`curl https://api.tokendeal.cloud/v1/chat/completions \\
   -H "Authorization: Bearer rw2_..." \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -224,7 +224,7 @@ export async function models(root) {
 }
 
 export async function docs(root) {
-  const base = 'https://api.your-domain.com/v1'
+  const base = 'https://api.tokendeal.cloud/v1'
   root.innerHTML = `
   <section class="section-sm"><div class="container docs-layout">
     <nav class="docs-nav">
@@ -243,6 +243,7 @@ export async function docs(root) {
       <a href="#errors">Errors &amp; limits</a>
       <div class="docs-group">Reseller</div>
       <a href="#external-api">Website external API</a>
+      <a href="#plans-api">Plans</a>
       <a href="#usage-webhook">Usage webhook</a>
       <a href="#custom-providers">Custom providers</a>
       <a href="#support">Support</a>
@@ -362,7 +363,7 @@ console.log(data.choices[0].message.content)`)}
       <div class="endpoint"><span class="method method-post">POST</span><span>/api/external/users/:id/keys</span></div>
       <div class="endpoint"><span class="method method-post">POST</span><span>/api/external/users/:id/assign-plan</span></div>
       <div class="endpoint"><span class="method method-get">GET</span><span>/api/external/users/:id/quota</span></div>
-      ${codeBlock(`curl https://router.your-domain.com/api/external/users/sync \\
+      ${codeBlock(`curl https://api.tokendeal.cloud/api/external/users/sync \\
   -H "X-Website-Id: YOUR_PROJECT_ID" \\
   -H "X-Api-Secret: YOUR_WEBSITE_SECRET" \\
   -H "Content-Type: application/json" \\
@@ -372,10 +373,23 @@ console.log(data.choices[0].message.content)`)}
     "plan": "pro"
   }'`)}
 
+      <h2 id="plans-api">Plans</h2>
+      <p>Returns only the plans that belong to the project behind your API key: project-scoped plans plus any global plans the router shares. Another website's plans are never returned.</p>
+      <div class="endpoint"><span class="method method-get">GET</span><span>/api/external/plans</span></div>
+      ${codeBlock(`curl https://api.tokendeal.cloud/api/external/plans \\
+  -H "X-Website-Id: YOUR_PROJECT_ID" \\
+  -H "X-Api-Secret: YOUR_WEBSITE_SECRET"`)}
+      <p class="small muted">Each plan includes <code>id</code>, <code>name</code>, <code>limitTokens</code>, <code>rpmLimit</code>, <code>allowedModels</code>, <code>modelRules</code>, <code>period</code>, and <code>websiteId</code>. Use the plan <code>id</code> or <code>name</code> with <code>/api/external/users/:id/assign-plan</code>.</p>
+      ${codeBlock(`curl https://api.tokendeal.cloud/api/external/users/USER_ID/assign-plan \\
+  -H "X-Website-Id: YOUR_PROJECT_ID" \\
+  -H "X-Api-Secret: YOUR_WEBSITE_SECRET" \\
+  -H "Content-Type: application/json" \\
+  -d '{ "planId": "PLAN_ID" }'`)}
+
       <h2 id="usage-webhook">Usage webhook</h2>
       <p>Send usage from the main router project to this reseller site so the user dashboard shows tokens and cost in real time.</p>
       <div class="endpoint"><span class="method method-post">POST</span><span>/api/webhooks/usage</span></div>
-      ${codeBlock(`curl http://your-reseller-site/api/webhooks/usage \\
+      ${codeBlock(`curl https://web.tokendeal.cloud/api/webhooks/usage \\
   -H "X-Webhook-Secret: YOUR_WEBHOOK_SECRET" \\
   -H "Content-Type: application/json" \\
   -d '{

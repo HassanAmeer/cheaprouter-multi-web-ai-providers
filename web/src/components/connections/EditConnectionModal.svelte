@@ -90,6 +90,7 @@
   let seededPriority = $state<number>(untrack(() => connection.priority ?? 1))
   let testStatus = $state<TestStatus>(null)
   let testError = $state<string | null>(null)
+  let testResponse = $state<string | null>(null)
   let isTesting = $state(false)
   let isSaving = $state(false)
   // A typed replacement key plus the verdict of the last probe against it.
@@ -147,10 +148,17 @@
     isTesting = true
     testStatus = null
     testError = null
+    testResponse = null
     try {
       const res = await api.testConnection(connection.id)
       if (res?.valid) {
         testStatus = 'ok'
+        testResponse =
+          res.response ||
+          [res.statusCode ? `HTTP ${res.statusCode}` : '', res.modelCount ? `${res.modelCount} model(s)` : '']
+            .filter(Boolean)
+            .join(' · ') ||
+          'Connection valid'
       } else {
         testStatus = 'error'
         testError = res?.error || 'Test failed'
@@ -321,7 +329,7 @@
 
       {#if testStatus}
         <div class="text-xs {testStatus === 'ok' ? 'text-green-500' : 'text-red-500'}">
-          {testStatus === 'ok' ? 'Connection valid!' : testError || 'Test failed'}
+          {testStatus === 'ok' ? testResponse || 'Connection valid!' : testError || 'Test failed'}
         </div>
       {/if}
 

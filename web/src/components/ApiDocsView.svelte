@@ -494,6 +494,35 @@
         },
       ],
     },
+    {
+      title: 'Plans',
+      icon: 'card_membership',
+      intro: 'Project-scoped plans, limits and the models each plan allows.',
+      endpoints: [
+        {
+          method: 'GET',
+          path: '/api/plans',
+          label: 'List plans',
+          description: 'Returns every plan with its token, RPM and model rules.',
+          sample: `curl ${base}/api/plans`,
+        },
+        {
+          method: 'POST',
+          path: '/api/plans',
+          label: 'Create plan',
+          description: 'Creates a plan for a project/website.',
+          sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Starter","websiteId":"PROJECT_ID","limitTokens":5000000,"rpmLimit":5}'`,
+        },
+        {
+          method: 'GET',
+          path: '/api/external/plans',
+          label: 'Project plans for website API',
+          description:
+            'Returns only the plans for the project behind X-Website-Id. Another website\'s plans are never returned.',
+          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: WEBSITE_SECRET"`,
+        },
+      ],
+    },
   ])
 
   const activeGroups = $derived(activeTopTab === 'endpoints' ? groups : webApiGroups)
@@ -519,7 +548,7 @@
 </script>
 
 <div class="space-y-5">
-  <!-- Top 2 Tabs: API Endpoints | Web API -->
+  <!-- Top 2 Tabs: API Endpoints | Reseller Web Project -->
   <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
     <button
       type="button"
@@ -537,7 +566,7 @@
         ? 'bg-primary text-white'
         : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
     >
-      Web API
+      Reseller Web Project
     </button>
   </div>
 

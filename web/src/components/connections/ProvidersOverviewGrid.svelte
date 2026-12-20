@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Download, Play, Plus, Search, Server, Upload } from 'lucide-svelte'
-  import type { ProviderConnection, ProviderNode } from '../../api/client'
+  import { api, type ProviderConnection, type ProviderNode } from '../../api/client'
   import Button from '../../lib/ui/Button.svelte'
   import { PROVIDER_CATALOG, isChatProvider } from '../../lib/providers'
   import { encodeShareFile, type ProviderShareLink } from '../../lib/providerShare'
@@ -31,6 +31,18 @@
   let showAllApikey = $state(false)
   let statusDropdownOpen = $state(false)
   let statusDropdownEl: HTMLDivElement | undefined = $state()
+  let bulkTesting = $state<string | null>(null)
+  let bulkGroupLabel = $state('')
+  let bulkResultsOpen = $state(true)
+  let bulkResults = $state<
+    Array<{
+      key: string
+      providerName: string
+      connectionName: string
+      ok: boolean
+      message: string
+    }>
+  >([])
 
   const STATUS_LABELS: Record<'all' | 'connected' | 'error' | 'disabled' | 'not_connected', string> = {
     all: 'All',
@@ -148,6 +160,77 @@
     URL.revokeObjectURL(url)
   }
 
+  /**
+   * Run the same live probe the single-row Test button uses, for every
+   * connection in one catalog group, and keep each real upstream answer.
+   * The old handler only popped an alert, so these buttons never tested
+   * anything.
+   */
+  async function testAllConnections(
+    group: string,
+    label: string,
+    providers: Array<{ id: string; name: string }>,
+  ) {
+    if (bulkTesting) return
+    bulkTesting = group
+    bulkGroupLabel = label
+    bulkResults = []
+    bulkResultsOpen = true
+    try {
+      for (const provider of providers) {
+        const providerConns = connections.filter(
+          (c) => String(c.provider || '').toLowerCase() === provider.id.toLowerCase(),
+        )
+        for (const conn of providerConns) {
+          const key = `${provider.id}:${conn.id}`
+          bulkResults = [
+            ...bulkResults,
+            {
+              key,
+              providerName: provider.name,
+              connectionName: conn.name || conn.email || conn.id,
+              ok: false,
+              message: 'testing…',
+            },
+          ]
+          try {
+            const res = await api.testConnection(conn.id)
+            bulkResults = bulkResults.map((r) =>
+              r.key === key
+                ? {
+                    ...r,
+                    ok: Boolean(res.valid),
+                    message: res.valid
+                      ? res.response || 'Connection valid'
+                      : res.error || 'Test failed',
+                  }
+                : r,
+            )
+          } catch (err) {
+            bulkResults = bulkResults.map((r) =>
+              r.key === key
+                ? { ...r, ok: false, message: err instanceof Error ? err.message : 'Test failed' }
+                : r,
+            )
+          }
+        }
+      }
+      if (bulkResults.length === 0) {
+        bulkResults = [
+          {
+            key: 'none',
+            providerName: label,
+            connectionName: '—',
+            ok: false,
+            message: 'No connections configured in this group',
+          },
+        ]
+      }
+    } finally {
+      bulkTesting = null
+    }
+  }
+
   let visibleApikeyProviders = $derived(
     showAllApikey || searchQuery.trim() !== '' || statusFilter !== 'all'
       ? apikeyProviders
@@ -224,6 +307,63 @@
     </div>
   </div>
 
+  <!-- Real results for the Test All sweep. Every row is the upstream answer
+       (or the upstream error), never a generic "ok". -->
+  {#if bulkResults.length > 0 || bulkTesting}
+    <div class="rounded-xl border border-border bg-surface/60 p-3">
+      <div class="flex items-center justify-between gap-2">
+        <p class="text-xs font-semibold text-text-main">
+          {bulkGroupLabel} test {bulkTesting ? 'running…' : 'results'}
+          <span class="font-normal text-text-muted">
+            ({bulkResults.filter((r) => r.ok).length} passed ·
+            {bulkResults.filter((r) => !r.ok && r.message !== 'testing…').length} failed)
+          </span>
+        </p>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            onclick={() => (bulkResultsOpen = !bulkResultsOpen)}
+            class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text-main cursor-pointer"
+            title={bulkResultsOpen ? 'Collapse results' : 'Expand results'}
+          >
+            <span class="material-symbols-outlined" style="font-size: 16px; line-height: 1;">
+              {bulkResultsOpen ? 'expand_less' : 'expand_more'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onclick={() => (bulkResults = [])}
+            class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text-main cursor-pointer"
+            title="Dismiss results"
+          >
+            <span class="material-symbols-outlined" style="font-size: 16px; line-height: 1;">close</span>
+          </button>
+        </div>
+      </div>
+      {#if bulkResultsOpen}
+        <div class="mt-2 max-h-56 divide-y divide-border/50 overflow-y-auto">
+          {#each bulkResults as r (r.key)}
+            <div class="flex items-start gap-2 py-1.5 text-[11px] font-mono">
+              <span
+                class="material-symbols-outlined shrink-0 {r.ok ? 'text-green-500' : r.message === 'testing…' ? 'animate-spin text-primary' : 'text-red-500'}"
+                style="font-size: 14px; line-height: 1.4;"
+              >
+                {r.ok ? 'check_circle' : r.message === 'testing…' ? 'progress_activity' : 'error'}
+              </span>
+              <div class="min-w-0 flex-1">
+                <span class="text-text-main">{r.providerName}</span>
+                <span class="text-text-muted"> · {r.connectionName}</span>
+                <p class="break-words {r.ok ? 'text-green-600 dark:text-green-400' : r.message === 'testing…' ? 'text-text-muted' : 'text-red-500'}">
+                  {r.message}
+                </p>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <!-- 1. Custom Providers -->
   <div class="flex flex-col gap-4">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -277,8 +417,8 @@
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg sm:text-xl font-semibold leading-tight text-text-main">OAuth Providers</h2>
-        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" onclick={() => alert('Testing OAuth connections...')}>
-          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> Test All
+        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" disabled={!!bulkTesting} onclick={() => testAllConnections('oauth', 'OAuth', oauthProviders)}>
+          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> {bulkTesting === 'oauth' ? 'Testing…' : 'Test All'}
         </Button>
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
@@ -299,8 +439,8 @@
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg sm:text-xl font-semibold leading-tight text-text-main">Free Tier Providers</h2>
-        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" onclick={() => alert('Testing Free Tier connections...')}>
-          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> Test All
+        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" disabled={!!bulkTesting} onclick={() => testAllConnections('free', 'Free Tier', freeTierProviders)}>
+          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> {bulkTesting === 'free' ? 'Testing…' : 'Test All'}
         </Button>
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
@@ -322,8 +462,8 @@
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg sm:text-xl font-semibold leading-tight text-text-main">Web Cookie Providers <span class="text-xs font-normal text-text-muted align-middle">({webCookieProviders.length} — browser-session logins, paste your cookie to connect)</span></h2>
-        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" onclick={() => alert('Testing Web Cookie connections...')}>
-          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> Test All
+        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" disabled={!!bulkTesting} onclick={() => testAllConnections('cookie', 'Web Cookie', webCookieProviders)}>
+          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> {bulkTesting === 'cookie' ? 'Testing…' : 'Test All'}
         </Button>
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
@@ -345,8 +485,8 @@
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg sm:text-xl font-semibold leading-tight text-text-main">API Key Providers</h2>
-        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" onclick={() => alert('Testing API Key connections...')}>
-          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> Test All
+        <Button size="sm" variant="outline" class="text-xs w-full sm:w-auto text-text-muted hover:text-text-main" disabled={!!bulkTesting} onclick={() => testAllConnections('apikey', 'API Key', apikeyProviders)}>
+          <Play class="w-3.5 h-3.5 mr-1 text-text-muted" /> {bulkTesting === 'apikey' ? 'Testing…' : 'Test All'}
         </Button>
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">

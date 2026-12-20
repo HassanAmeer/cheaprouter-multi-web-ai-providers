@@ -121,6 +121,13 @@ export async function gatewayQuota(userId: string): Promise<GatewayResult<unknow
   return call(`/api/external/users/${encodeURIComponent(userId)}/quota`)
 }
 
+/** Plans configured for this project on the main router. */
+export async function gatewayPlans(): Promise<
+  GatewayResult<{ plans?: Array<Record<string, unknown>> }>
+> {
+  return call('/api/external/plans')
+}
+
 /** Live model list from the project gateway, used to import into this site. */
 export async function gatewayModels(): Promise<GatewayResult<{ data?: Array<Record<string, unknown>>; models?: Array<Record<string, unknown>> }>> {
   const config = gatewayConfig()

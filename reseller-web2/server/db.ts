@@ -413,7 +413,7 @@ function seed(): void {
     siteName: 'Reseller Web2',
     siteTagline: 'AI models, one clean API',
     supportEmail: 'support@reseller.local',
-    gatewayBaseUrl: '',
+    gatewayBaseUrl: 'https://api.tokendeal.cloud',
     gatewayWebsiteId: '',
     gatewayProjectKey: '',
     allowedOrigins: [],
@@ -425,6 +425,24 @@ function seed(): void {
   for (const [key, value] of Object.entries(defaults)) {
     if (get('SELECT key FROM settings WHERE key = ?', key)) continue
     setSetting(key, value)
+  }
+  // One canonical gateway endpoint for this deployment. Older installs kept
+  // localhost or the old router host here, which made the docs hand users a
+  // link their keys could not reach.
+  const CANONICAL_GATEWAY = 'https://api.tokendeal.cloud'
+  const gatewayRow = get<{ value: string }>('SELECT value FROM settings WHERE key = ?', 'gatewayBaseUrl')
+  if (gatewayRow) {
+    let current = ''
+    try {
+      current = String(JSON.parse(gatewayRow.value) ?? '').trim()
+    } catch {
+      current = String(gatewayRow.value || '').trim()
+    }
+    const legacyGateway =
+      !current ||
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(current) ||
+      /^https?:\/\/router\.tokendeal\.cloud$/i.test(current)
+    if (legacyGateway) setSetting('gatewayBaseUrl', CANONICAL_GATEWAY)
   }
   if (!get('SELECT key FROM settings WHERE key = ?', 'webhookSecret')) {
     setSetting('webhookSecret', Buffer.from(randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '')).toString('hex'))

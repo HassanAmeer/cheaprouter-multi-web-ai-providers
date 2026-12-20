@@ -747,7 +747,7 @@
                 [key]: {
                   ok: Boolean(res?.ok),
                   latencyMs,
-                  response: res?.response || res?.note || undefined,
+                  response: res?.response || res?.raw || res?.note || undefined,
                   error: res?.error,
                   testing: false,
                 },

@@ -75,7 +75,7 @@ Provider credentials are encrypted at rest with a local vault secret.
 
 Set these in the admin panel under **Settings**:
 
-- `gatewayBaseUrl` — main router URL, e.g. `http://localhost:20131`
+- `gatewayBaseUrl` — main router URL, e.g. `https://api.tokendeal.cloud`
 - `gatewayWebsiteId` — website/project id on the main router
 - `gatewaySecret` — external API secret of that project
 - `gatewayProjectKey` — project API key, used to list models from `/v1/models`

@@ -89,7 +89,7 @@ export async function overview(root, ctx) {
     </div>
     <div class="card">
       <div class="row-between mb-2"><strong>Quick start</strong><span class="badge badge-red">${icon('zap', 12)} Gateway</span></div>
-      <div class="endpoint"><span class="method method-post">POST</span><span>${esc((ctx.state.site?.gatewayConfigured ? '' : '') + 'https://your-gateway/v1/chat/completions')}</span></div>
+      <div class="endpoint"><span class="method method-post">POST</span><span>https://api.tokendeal.cloud/v1/chat/completions</span></div>
       <p class="small muted" style="margin:0">Create a key, then call any model through the project API link shown in API Docs.</p>
     </div>`
 }
@@ -430,7 +430,7 @@ export async function profile(root, ctx) {
 
 export async function docs(root, ctx) {
   const project = await api.project()
-  const apiBase = project.apiBaseUrl || 'https://your-gateway.example.com/v1'
+  const apiBase = project.apiBaseUrl || 'https://api.tokendeal.cloud/v1'
   root.innerHTML = `
     <div class="page-head"><div><h2>API Docs</h2><p>Your project endpoint, keys and integration snippets.</p></div>
       <a class="btn btn-outline" href="/docs" data-link>${icon('book', 14)} Full documentation</a></div>

@@ -12,12 +12,17 @@ export type ProbeState = 'queued' | 'testing' | 'success' | 'failed'
 export interface ProbeStatus {
   state: ProbeState
   error?: string | null
+  /** Human-readable upstream answer when the probe succeeds. */
+  detail?: string | null
 }
 
 /** The shape `api.testConnection` resolves with. */
 export interface ProbeResponse {
   valid?: boolean
   error?: string
+  response?: string
+  statusCode?: number
+  modelCount?: number
 }
 
 /**
@@ -61,7 +66,12 @@ export function testingStatus(): ProbeStatus {
  */
 export function probeOutcomeFrom(res: ProbeResponse | null | undefined): ProbeStatus {
   if (res?.valid) {
-    return { state: 'success', error: null }
+    const detail = res.response || (res.statusCode ? `HTTP ${res.statusCode}` : null)
+    return {
+      state: 'success',
+      error: null,
+      ...(detail ? { detail } : {}),
+    }
   }
   return { state: 'failed', error: res?.error || 'Test failed' }
 }

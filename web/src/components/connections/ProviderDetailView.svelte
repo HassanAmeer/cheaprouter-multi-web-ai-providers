@@ -2462,7 +2462,7 @@
       const verdict = parseModelTestVerdict(res)
       modelTestStatuses[modelId] = verdict.status
       modelTestErrors[modelId] = verdict.error
-      modelTestResponses[modelId] = verdict.status === 'ok' ? (res.response || res.note || 'OK') : null
+      modelTestResponses[modelId] = verdict.status === 'ok' ? (res.response || res.raw || res.note || '(empty response)') : null
       // The round trip is what the latency sort orders by, so it is kept
       // next to the verdict it came from. A failed probe still reports a
       // latency (the request completed, the model refused), and that number
@@ -2808,7 +2808,7 @@
       compatibleTestErrors[modelId] = verdict.error
       modelTestStatuses[modelId] = verdict.status
       modelTestErrors[modelId] = verdict.error
-      modelTestResponses[modelId] = verdict.status === 'ok' ? (res.response || res.note || 'OK') : null
+      modelTestResponses[modelId] = verdict.status === 'ok' ? (res.response || res.raw || res.note || '(empty response)') : null
     } catch (err) {
       if (pid !== providerId) return
       const msg = err instanceof Error ? err.message : 'Model test failed'
@@ -4172,7 +4172,7 @@
                       {:else}
                         <span
                           class="inline-flex items-center gap-1.5 rounded-full font-semibold bg-green-500/10 text-green-600 dark:text-green-400 px-2 py-0.5 text-[10px]"
-                          title={status?.state === 'success' ? 'last probe passed' : undefined}
+                          title={status?.state === 'success' ? (status.detail || 'last probe passed') : undefined}
                         >
                           <span class="size-1.5 rounded-full bg-green-500"></span>
                           active
@@ -5045,7 +5045,7 @@
                 onclick={() => testModel(model.id)}
                 disabled={isTestingThis}
                 class="flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors cursor-pointer"
-                title={modelTestErrors[model.id] || (testStatus === 'ok' ? 'Test Passed' : 'Test Model')}
+                title={modelTestErrors[model.id] || modelTestResponses[model.id] || (testStatus === 'ok' ? 'Test Passed' : 'Test Model')}
               >
                 {#if isTestingThis}
                   <span class="material-symbols-outlined animate-spin text-primary" style="font-size: 22px; line-height: 1;">progress_activity</span>

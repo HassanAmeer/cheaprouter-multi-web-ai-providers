@@ -48,6 +48,7 @@ import {
   gatewayModels,
   gatewayRevokeKey,
   gatewayAssignPlan,
+  gatewayPlans,
   gatewaySyncUser,
 } from './gateway'
 
@@ -163,6 +164,102 @@ function modelPublic(row: ModelRow): Record<string, unknown> {
 
 function userPlan(user: UserRow): PlanRow | null {
   return user.plan_id ? get<PlanRow>('SELECT * FROM plans WHERE id = ?', user.plan_id) : null
+}
+
+// The main router is the source of truth for a project's plans. Mirror them
+// into the local table so existing user/plan joins, registration and key
+// limits keep working, while the public and dashboard plan lists show the
+// project's plans instead of this site's old seeded placeholders.
+const GATEWAY_PLAN_SYNC_TTL_MS = 60_000
+let gatewayPlanSyncedAt = 0
+let gatewayPlanSyncInFlight: Promise<{ ok: boolean; count: number; error?: string }> | null = null
+let gatewayPlanLastResult: { ok: boolean; count: number; error?: string } = { ok: false, count: 0 }
+
+function planSlugFromName(name: string, fallback: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return slug || `plan-${fallback}`
+}
+
+async function syncGatewayPlans(force = false): Promise<{ ok: boolean; count: number; error?: string }> {
+  if (!gatewayConfigured()) return { ok: false, count: 0, error: 'Gateway not configured' }
+  if (!force && Date.now() - gatewayPlanSyncedAt < GATEWAY_PLAN_SYNC_TTL_MS) return gatewayPlanLastResult
+  if (gatewayPlanSyncInFlight) return gatewayPlanSyncInFlight
+  gatewayPlanSyncInFlight = (async () => {
+    const res = await gatewayPlans()
+    if (!res.ok) {
+      gatewayPlanLastResult = { ok: false, count: 0, error: res.error || 'Could not load project plans' }
+      return gatewayPlanLastResult
+    }
+    const list = Array.isArray(res.data?.plans) ? res.data.plans : []
+    if (list.length === 0) {
+      gatewayPlanLastResult = { ok: false, count: 0, error: 'The project has no plans configured' }
+      return gatewayPlanLastResult
+    }
+    const seen = new Set<string>()
+    let sortOrder = 0
+    for (const raw of list) {
+      const plan = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+      const name = String(plan.name || '').trim()
+      if (!name || seen.has(name.toLowerCase())) continue
+      seen.add(name.toLowerCase())
+      sortOrder += 10
+      const monthlyTokens = Math.max(
+        0,
+        Math.floor(Number(plan.limitTokens ?? plan.tokenQuota ?? plan.monthlyTokens) || 0),
+      )
+      const rpm = Math.max(0, Math.floor(Number(plan.rpmLimit ?? plan.rpm) || 0))
+      const allowedModels = Array.isArray(plan.allowedModels) ? JSON.stringify(plan.allowedModels) : '[]'
+      const existing =
+        get<PlanRow>('SELECT * FROM plans WHERE lower(name) = lower(?)', name) ||
+        (plan.id ? get<PlanRow>('SELECT * FROM plans WHERE id = ?', String(plan.id)) : null)
+      if (existing) {
+        run(
+          `UPDATE plans SET name = ?, monthly_tokens = ?, rpm = ?, allowed_models = ?, status = 'active', sort_order = ? WHERE id = ?`,
+          name,
+          monthlyTokens,
+          rpm || existing.rpm,
+          allowedModels === '[]' ? existing.allowed_models : allowedModels,
+          sortOrder,
+          existing.id,
+        )
+      } else {
+        let slug = planSlugFromName(name, String(plan.id || sortOrder))
+        if (get('SELECT id FROM plans WHERE slug = ?', slug)) slug = `${slug}-${sortOrder}`
+        run(
+          `INSERT INTO plans (id, name, slug, price_cents, monthly_tokens, rpm, max_keys, allowed_models, features, popular, sort_order, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+          uid(),
+          name,
+          slug,
+          0,
+          monthlyTokens,
+          rpm || 60,
+          3,
+          allowedModels,
+          JSON.stringify([
+            monthlyTokens ? `${monthlyTokens.toLocaleString()} tokens` : 'Project token limits',
+            rpm ? `${rpm} requests / minute` : 'Project rate limits',
+            `${String(plan.period || 'monthly')} period`,
+          ]),
+          plan.isRecommended ? 1 : 0,
+          sortOrder,
+          nowIso(),
+        )
+      }
+    }
+    for (const row of all<PlanRow>("SELECT * FROM plans WHERE status = 'active'")) {
+      if (!seen.has(row.name.toLowerCase())) run("UPDATE plans SET status = 'inactive' WHERE id = ?", row.id)
+    }
+    gatewayPlanSyncedAt = Date.now()
+    gatewayPlanLastResult = { ok: true, count: seen.size }
+    return gatewayPlanLastResult
+  })().finally(() => {
+    gatewayPlanSyncInFlight = null
+  })
+  return gatewayPlanSyncInFlight
 }
 
 interface UsageTotals {
@@ -348,7 +445,8 @@ route('GET', '/api/health', 'none', () =>
   json({ ok: true, version: VERSION, db: 'sqlite', uptime: Math.round(process.uptime()) }),
 )
 
-route('GET', '/api/public/site', 'none', () => {
+route('GET', '/api/public/site', 'none', async () => {
+  await syncGatewayPlans()
   const plans = all<PlanRow>('SELECT * FROM plans WHERE status = ? ORDER BY sort_order', 'active')
   const modelCount = get<{ count: number }>('SELECT COUNT(*) AS count FROM models WHERE status = ?', 'active')
   const providerCount = get<{ count: number }>('SELECT COUNT(DISTINCT provider) AS count FROM models')
@@ -372,11 +470,12 @@ route('GET', '/api/public/site', 'none', () => {
   })
 })
 
-route('GET', '/api/public/plans', 'none', () =>
-  json({
+route('GET', '/api/public/plans', 'none', async () => {
+  await syncGatewayPlans()
+  return json({
     plans: all<PlanRow>('SELECT * FROM plans WHERE status = ? ORDER BY sort_order', 'active').map(planPublic),
-  }),
-)
+  })
+})
 
 route('GET', '/api/public/models', 'none', () =>
   json({
@@ -424,7 +523,10 @@ route('POST', '/api/auth/register', 'none', async (req) => {
     return fail('An account with this email already exists', 409)
   }
   const defaultSlug = str(getSetting('defaultPlanSlug', 'free'), 'free')
-  const plan = get<PlanRow>('SELECT * FROM plans WHERE slug = ? AND status = ?', defaultSlug, 'active')
+  await syncGatewayPlans()
+  const plan =
+    get<PlanRow>('SELECT * FROM plans WHERE slug = ? AND status = ?', defaultSlug, 'active') ||
+    get<PlanRow>("SELECT * FROM plans WHERE status = 'active' ORDER BY sort_order LIMIT 1")
   const userId = uid()
   run(
     `INSERT INTO users (id, email, name, password_hash, role, status, plan_id, created_at, notes)
@@ -794,8 +896,9 @@ route('GET', '/api/user/usage', 'user', (req, _params, ctx) => {
   })
 })
 
-route('GET', '/api/user/plans', 'user', (_req, _params, ctx) => {
+route('GET', '/api/user/plans', 'user', async (_req, _params, ctx) => {
   const user = ctx.user as UserRow
+  await syncGatewayPlans()
   return json({
     currentPlanId: user.plan_id,
     plans: all<PlanRow>('SELECT * FROM plans WHERE status = ? ORDER BY sort_order', 'active').map(planPublic),
@@ -1008,9 +1111,10 @@ route('DELETE', '/api/admin/users/:id', 'admin', (_req, params, ctx) => {
   return json({ success: true })
 })
 
-route('GET', '/api/admin/plans', 'admin', () =>
-  json({ plans: all<PlanRow>('SELECT * FROM plans ORDER BY sort_order').map((row) => ({ ...planPublic(row), createdAt: row.created_at })) }),
-)
+route('GET', '/api/admin/plans', 'admin', async () => {
+  await syncGatewayPlans()
+  return json({ plans: all<PlanRow>('SELECT * FROM plans ORDER BY sort_order').map((row) => ({ ...planPublic(row), createdAt: row.created_at })) })
+})
 
 route('POST', '/api/admin/plans', 'admin', async (req, _params, ctx) => {
   const actor = ctx.user as UserRow

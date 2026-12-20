@@ -28,7 +28,7 @@
     onTest?: (combo: Combo) => void
     isTesting?: boolean
     testData?: {
-      results?: Record<string, { ok: boolean; latencyMs: number; error?: string }>
+      results?: Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }>
       summary?: { total: number; alive: number; dead: number }
       activeModel?: string | null
     } | null
@@ -235,7 +235,7 @@
               {@const isModelActive = isTesting && (testData?.activeModel ? testData.activeModel === model : !res)}
               <code
                 class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors {res ? (res.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium') : 'border-transparent bg-black/5 dark:bg-white/5 text-text-muted'}"
-                title={res ? (res.ok ? `Alive · ${res.latencyMs}ms` : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : undefined}
+                title={res ? (res.ok ? `Alive · ${res.latencyMs}ms${res.response ? ` · ${res.response}` : ''}` : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : undefined}
               >
                 {#if isModelActive}
                   <span class="material-symbols-outlined animate-spin text-[12px] text-brand-500">progress_activity</span>

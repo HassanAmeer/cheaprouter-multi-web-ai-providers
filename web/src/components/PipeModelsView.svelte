@@ -980,7 +980,7 @@
       } else {
         testResults[key] = {
           ok: true,
-          response: res?.response || res?.note || '(empty response)',
+          response: res?.response || res?.raw || res?.note || '(empty response)',
           latencyMs,
         }
       }

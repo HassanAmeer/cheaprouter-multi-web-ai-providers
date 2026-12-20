@@ -271,7 +271,7 @@
   let sttResponseFormat = $state('json')
   let copiedModelId = $state<string | null>(null)
   let testingModelId = $state<string | null>(null)
-  let modelTestResults = $state<Record<string, { ok: boolean; error?: string; note?: string; latency?: number }>>({})
+  let modelTestResults = $state<Record<string, { ok: boolean; error?: string; note?: string; response?: string; latency?: number }>>({})
 
   $effect(() => {
     if (mediaModels.length > 0 && !selectedModelId) {
@@ -308,6 +308,7 @@
         ok: res.ok,
         error: res.error,
         note: res.note,
+        response: res.response || res.raw,
         latency: res.latencyMs ?? Math.round(performance.now() - start),
       }
     } catch (err) {
@@ -871,10 +872,10 @@
                 {#if verdict}
                   <span
                     class="text-[9px] pl-1 max-w-[220px] truncate {verdict.ok ? 'text-green-600 dark:text-green-400' : 'text-red-500'}"
-                    title={verdict.error || verdict.note || ''}
+                    title={verdict.error || verdict.response || verdict.note || ''}
                   >
                     {verdict.ok
-                      ? `${verdict.latency ?? 0} ms${verdict.note ? ` · ${verdict.note}` : ''}`
+                      ? `${verdict.latency ?? 0} ms · ${verdict.response || verdict.note || 'ok'}`
                       : verdict.error || 'Test failed'}
                   </span>
                 {/if}

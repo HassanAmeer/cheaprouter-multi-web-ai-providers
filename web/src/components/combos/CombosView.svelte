@@ -151,7 +151,7 @@
     Record<
       string,
       {
-        results?: Record<string, { ok: boolean; latencyMs: number; error?: string }>
+        results?: Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }>
         summary?: { total: number; alive: number; dead: number }
         activeModel?: string | null
       }
@@ -164,7 +164,7 @@
     if (models.length === 0) return
 
     testingCombos[combo.id] = true
-    const currentResults: Record<string, { ok: boolean; latencyMs: number; error?: string }> = {}
+    const currentResults: Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }> = {}
 
     try {
       for (const model of models) {

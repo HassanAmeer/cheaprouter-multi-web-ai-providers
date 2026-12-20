@@ -1731,7 +1731,7 @@ export const api = {
       method: 'DELETE',
     }),
   testConnection: (id: string) =>
-    request<{ valid: boolean; error?: string }>(`/api/providers/${encodeURIComponent(id)}/test`, {
+    request<{ valid: boolean; error?: string; response?: string; statusCode?: number; modelCount?: number; latencyMs?: number }>(`/api/providers/${encodeURIComponent(id)}/test`, {
       method: 'POST',
     }),
 
@@ -2270,7 +2270,7 @@ export const api = {
     stateFormat?: string,
     customPayload?: string,
   ) =>
-    request<{ ok: boolean; error?: string; note?: string; response?: string; latencyMs?: number; status?: number; blocked?: boolean; resetAt?: string }>('/api/models/test', {
+    request<{ ok: boolean; error?: string; note?: string; response?: string; raw?: string; latencyMs?: number; status?: number; blocked?: boolean; resetAt?: string }>('/api/models/test', {
       method: 'POST',
       body: JSON.stringify({
         model,
@@ -3319,7 +3319,7 @@ export const api = {
     request<{
       comboId: string
       summary: { total: number; alive: number; dead: number }
-      results: Array<{ model: string; ok: boolean; latencyMs: number; error?: string; status?: number }>
+      results: Array<{ model: string; ok: boolean; latencyMs: number; error?: string; response?: string; status?: number }>
     }>(`/api/combos/${encodeURIComponent(id)}/test-models`, {
       method: 'POST',
       body: JSON.stringify(opts || {}),

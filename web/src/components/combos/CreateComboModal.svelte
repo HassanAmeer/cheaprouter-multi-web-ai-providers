@@ -215,7 +215,7 @@
 
   // Draft model testing state
   let isTestingDraft = $state(false)
-  let draftTestResults = $state<Record<string, { ok: boolean; latencyMs: number; error?: string }>>({})
+  let draftTestResults = $state<Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }>>({})
   let draftActiveModel = $state<string | null>(null)
   // Four of the options need data the editor does not already hold, so it is
   // fetched lazily on first use rather than on every open.
@@ -266,7 +266,7 @@
           const res = await api.testComboModels(editingCombo?.id || 'draft', { models: [model], kind: 'llm' })
           const r = res.results?.find((x) => x.model === model)
           if (r) {
-            draftTestResults[model] = { ok: r.ok, latencyMs: r.latencyMs, error: r.error }
+            draftTestResults[model] = { ok: r.ok, latencyMs: r.latencyMs, error: r.error, response: r.response }
           } else {
             draftTestResults[model] = { ok: false, latencyMs: 0, error: 'No result' }
           }
@@ -864,7 +864,7 @@
                 >
                   <code
                     class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors {res ? (res.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium') : 'border-transparent bg-transparent text-text-main'}"
-                    title={res ? (res.ok ? `Alive · ${res.latencyMs}ms` : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : 'Click to edit'}
+                    title={res ? (res.ok ? `Alive · ${res.latencyMs}ms${res.response ? ` · ${res.response}` : ''}` : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : 'Click to edit'}
                   >
                     {#if isModelActive}
                       <span class="material-symbols-outlined animate-spin text-[12px] text-brand-500">progress_activity</span>

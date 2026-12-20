@@ -449,7 +449,7 @@ export async function settings(root) {
         </div>
         <div class="card">
           <div class="row-between mb-2"><strong>Router gateway</strong>${data.gatewayConfigured ? badge('Connected', 'green') : badge('Not configured', 'yellow')}</div>
-          <div class="field"><label for="s-gw-url">Gateway base URL</label><input id="s-gw-url" class="input" value="${esc(settings.gatewayBaseUrl)}" placeholder="https://router.example.com" /></div>
+          <div class="field"><label for="s-gw-url">Gateway base URL</label><input id="s-gw-url" class="input" value="${esc(settings.gatewayBaseUrl)}" placeholder="https://api.tokendeal.cloud" /></div>
           <div class="field"><label for="s-gw-id">Website / project id</label><input id="s-gw-id" class="input" value="${esc(settings.gatewayWebsiteId)}" placeholder="project id" /></div>
           <div class="field"><label for="s-gw-key">Project API key <span class="faint">(${settings.gatewayProjectKeySet ? 'set' : 'not set'}; leave blank to keep)</span></label><input id="s-gw-key" class="input" type="password" autocomplete="off" placeholder="sk-…" /></div>
           <div class="field"><label for="s-gw-secret">External API secret <span class="faint">(${settings.gatewaySecretSet ? 'set' : 'not set'}; leave blank to keep)</span></label><input id="s-gw-secret" class="input" type="password" autocomplete="off" placeholder="secret" /></div>

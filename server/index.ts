@@ -10,7 +10,7 @@ import { lookup } from 'node:dns/promises'
 import { PROVIDER_BASE_URLS } from './providerBaseUrls'
 // Bun embeds JSON imports in the compiled output, so a bundled server keeps
 // the provider catalog even when web/src is not part of the deployment.
-import bundledProviderCatalog from '../web/src/api/providerCatalogData.json'
+import bundledProviderCatalog from './providerCatalogData.json'
 import {
   addSession,
   corsHeaders,
@@ -3269,24 +3269,11 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
     }
   }
 
-  const requireLogin = Boolean(getAllSettings().requireLogin)
+  // Model discovery is public: SDKs and the Playground must be able to list
+  // models without an API key or dashboard session. When a key is supplied it
+  // is still validated above and still narrows the catalog by plan/user/key.
   const isDebugRequest =
     req.headers.get('x-gateway-debug') === '1' && requestSession(req).valid
-  if (!keyRow && !isDebugRequest && requireLogin) {
-    return {
-      ok: false,
-      response: json(
-        {
-          error: {
-            message: 'API key required. Pass it as Authorization: Bearer <key>',
-            type: 'authentication_error',
-          },
-        },
-        401,
-        { 'X-Status': 'api_key_required' },
-      ),
-    }
-  }
 
   const headerUserId = isDebugRequest ? String(req.headers.get('x-user-id') || '').trim() : ''
   const resolvedUserId = keyRow?.userId ? String(keyRow.userId) : headerUserId
@@ -3608,7 +3595,11 @@ Bun.serve({
     }
 
     const url = new URL(req.url)
-    const pathname = url.pathname
+    // Some clients prefix proxy routes with /api (for example
+    // https://host/api/v1/models). Normalize before the dashboard guard so
+    // /api/v1/* behaves exactly like /v1/* instead of requiring a login.
+    let pathname = url.pathname
+    if (pathname.startsWith('/api/v1/')) pathname = pathname.slice(4)
     const method = req.method.toUpperCase()
 
     // The dashboard APIs expose provider keys, users and the database itself,
@@ -9406,6 +9397,7 @@ Bun.serve({
         latencyMs: probe.latencyMs,
         statusCode: probe.statusCode,
         modelCount: probe.modelCount,
+        ...(probe.response ? { response: probe.response } : {}),
         ...(probe.error ? { error: probe.error } : {}),
       })
     }
@@ -9957,7 +9949,14 @@ Bun.serve({
           const pid = slash > 0 ? full.slice(0, slash) : ''
           const mid = slash > 0 ? full.slice(slash + 1) : full
           const r = await probeModelChatLive(pid, mid)
-          return { model: full, ok: r.ok, latencyMs: r.latencyMs, status: r.status, ...(r.error ? { error: r.error } : {}) }
+          return {
+            model: full,
+            ok: r.ok,
+            latencyMs: r.latencyMs,
+            status: r.status,
+            ...(r.response ? { response: r.response } : {}),
+            ...(r.error ? { error: r.error } : {}),
+          }
         }),
       )
       const alive = results.filter((r) => r.ok).length
@@ -12039,11 +12038,124 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
   },
 })
 
+const PROBE_RAW_LIMIT = 4000
+
+function truncateProbeBody(text: string, limit = PROBE_RAW_LIMIT): string {
+  const trimmed = String(text || '').trim()
+  if (trimmed.length <= limit) return trimmed
+  return `${trimmed.slice(0, limit)}… [truncated ${trimmed.length - limit} chars]`
+}
+
+function textFromContentParts(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((part) => {
+      if (typeof part === 'string') return part
+      if (part && typeof part === 'object') {
+        const p = part as Record<string, unknown>
+        if (typeof p.text === 'string') return p.text
+        if (typeof p.content === 'string') return p.content
+      }
+      return ''
+    })
+    .filter(Boolean)
+    .join('')
+}
+
+/**
+ * Pull the human-readable answer out of whichever response envelope the
+ * upstream speaks. A provider that answers in Anthropic, Gemini or Responses
+ * shape used to fall through to the literal "OK", which is what made every
+ * Test button look like it returned nothing.
+ */
+function extractUpstreamResponseText(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return ''
+  const p = payload as Record<string, unknown>
+  // OpenAI chat completions.
+  const choices = Array.isArray(p.choices) ? p.choices : []
+  const choice = choices[0] as Record<string, unknown> | undefined
+  if (choice) {
+    const message = (choice.message && typeof choice.message === 'object' ? choice.message : {}) as Record<string, unknown>
+    const content = textFromContentParts(message.content)
+    if (content.trim()) return content
+    if (typeof message.reasoning_content === 'string' && message.reasoning_content.trim()) {
+      return `[reasoning] ${message.reasoning_content}`
+    }
+    if (typeof choice.text === 'string' && choice.text.trim()) return choice.text
+  }
+  // OpenAI Responses API.
+  if (typeof p.output_text === 'string' && p.output_text.trim()) return p.output_text
+  if (Array.isArray(p.output)) {
+    const parts: string[] = []
+    for (const item of p.output) {
+      if (!item || typeof item !== 'object') continue
+      const it = item as Record<string, unknown>
+      if (!Array.isArray(it.content)) continue
+      for (const c of it.content) {
+        if (c && typeof c === 'object' && typeof (c as Record<string, unknown>).text === 'string') {
+          parts.push(String((c as Record<string, unknown>).text))
+        }
+      }
+    }
+    if (parts.length) return parts.join('')
+  }
+  // Anthropic messages.
+  if (Array.isArray(p.content)) {
+    const parts = p.content
+      .map((c) => (c && typeof c === 'object' && typeof (c as Record<string, unknown>).text === 'string' ? String((c as Record<string, unknown>).text) : ''))
+      .filter(Boolean)
+    if (parts.length) return parts.join('')
+  }
+  // Gemini generateContent.
+  const candidates = Array.isArray(p.candidates) ? p.candidates : []
+  const candidate = candidates[0] as Record<string, unknown> | undefined
+  const candidateContent = candidate?.content as Record<string, unknown> | undefined
+  if (candidateContent && Array.isArray(candidateContent.parts)) {
+    const parts = candidateContent.parts
+      .map((x) => (x && typeof x === 'object' && typeof (x as Record<string, unknown>).text === 'string' ? String((x as Record<string, unknown>).text) : ''))
+      .filter(Boolean)
+    if (parts.length) return parts.join('')
+  }
+  // Non-text lanes: say what came back instead of pretending it was empty.
+  if (Array.isArray(p.data) && p.data.length > 0) {
+    const first = p.data[0]
+    if (first && typeof first === 'object') {
+      const f = first as Record<string, unknown>
+      if (typeof f.url === 'string') return `[media] ${f.url}`
+      if (typeof f.b64_json === 'string') return `[media] base64 payload (${f.b64_json.length} chars)`
+      if (Array.isArray(f.embedding)) return `[embedding] ${f.embedding.length} dimensions`
+    }
+  }
+  return ''
+}
+
+function extractUpstreamErrorText(payload: unknown): string {
+  if (!payload) return ''
+  if (typeof payload === 'string') return payload
+  if (typeof payload !== 'object') return ''
+  const p = payload as Record<string, unknown>
+  const err = p.error
+  if (typeof err === 'string') return err
+  if (err && typeof err === 'object') {
+    const e = err as Record<string, unknown>
+    if (typeof e.message === 'string') return e.message
+    try {
+      return JSON.stringify(err)
+    } catch {
+      return ''
+    }
+  }
+  if (typeof p.message === 'string') return p.message
+  if (typeof p.detail === 'string') return p.detail
+  return ''
+}
+
 async function probeModelChatLive(
   providerId: string,
   modelId: string,
   prompt?: string,
-): Promise<{ ok: boolean; response?: string; latencyMs: number; status: number; error?: string }> {
+): Promise<{ ok: boolean; response?: string; raw?: string; latencyMs: number; status: number; error?: string }> {
   const conns = await ensureSeeded('connections')
   const nodes = await ensureSeeded('provider-nodes')
   const pLow = providerId.toLowerCase()
@@ -12081,21 +12193,32 @@ async function probeModelChatLive(
       headers,
       body: JSON.stringify({
         model: modelId,
-        max_tokens: 8,
+        max_tokens: 64,
         messages: [{ role: 'user', content: prompt || 'ping' }],
       }),
       signal: AbortSignal.timeout(12000),
     }, isKeyless)
     const latencyMs = Date.now() - start
+    const bodyText = await res.text().catch(() => '')
+    let payload: unknown = null
+    try {
+      payload = bodyText ? JSON.parse(bodyText) : null
+    } catch {
+      payload = null
+    }
+    const raw = truncateProbeBody(bodyText)
     if (!res.ok) {
-      const errText = await res.text().catch(() => '')
-      return { ok: false, latencyMs, status: res.status, error: errText || `HTTP ${res.status}` }
+      const errText = extractUpstreamErrorText(payload) || raw || `HTTP ${res.status}`
+      return { ok: false, latencyMs, status: res.status, error: errText, ...(raw ? { raw } : {}) }
     }
-    const payload = (await res.json().catch(() => ({}))) as {
-      choices?: Array<{ message?: { content?: string } }>
+    const text = extractUpstreamResponseText(payload)
+    return {
+      ok: true,
+      response: text || raw || '(empty response body)',
+      ...(raw ? { raw } : {}),
+      latencyMs,
+      status: res.status,
     }
-    const text = payload?.choices?.[0]?.message?.content || 'OK'
-    return { ok: true, response: text, latencyMs, status: res.status }
   } catch (err) {
     return {
       ok: false,
@@ -14340,7 +14463,7 @@ async function probeProviderConnection(
     node: Record<string, unknown> | null
     conn: Record<string, unknown> | null
   },
-): Promise<{ valid: boolean; latencyMs: number; statusCode: number; modelCount: number; error?: string }> {
+): Promise<{ valid: boolean; latencyMs: number; statusCode: number; modelCount: number; response?: string; error?: string }> {
   const probe = await probeUpstreamModelsLive(baseUrl, apiKey, customHeaders, providerId, authSource)
   if (!probe.error) {
     return {
@@ -14348,6 +14471,7 @@ async function probeProviderConnection(
       latencyMs: probe.latencyMs,
       statusCode: probe.statusCode,
       modelCount: probe.models.length,
+      response: `HTTP ${probe.statusCode} · ${probe.models.length} model(s) available`,
     }
   }
   if (![400, 404, 405, 501].includes(probe.statusCode)) {
@@ -14382,6 +14506,7 @@ async function probeProviderConnection(
       latencyMs,
       statusCode: res.status,
       modelCount: 0,
+      ...(valid ? { response: `HTTP ${res.status} · endpoint reachable` } : {}),
       ...(valid ? {} : { error: `HTTP ${res.status}` }),
     }
   } catch (err) {
