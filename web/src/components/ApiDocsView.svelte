@@ -53,8 +53,6 @@
     label: string
     description: string
     sample: string
-    /** Optional second-level tab inside a group (Users → Details, Usage, …). */
-    category?: string
   }
 
   interface Group {
@@ -468,66 +466,15 @@
       title: 'Project Details',
       icon: 'domain',
       intro:
-        'Inspect one project: its profile, API keys, plans, limits and usage. Project rows are the users whose email has no @ (website/domain rows).',
+        'One JSON API for one project: minimal project details (id, name, subdomain, plan, quota, RPM) plus totals and per-API-key analytics. Filter dates with `period` (today, 7d, 30d, 90d, all). No charts.',
       endpoints: [
         {
           method: 'GET',
-          path: '/api/users',
-          label: 'List projects',
-          description: 'Returns every project/website with its plan, limits and usage counters.',
-          sample: `curl ${base}/api/users`,
-        },
-        {
-          method: 'POST',
-          path: '/api/users',
-          label: 'Create project',
-          description: 'Creates a project/website tenant and its initial limits.',
-          sample: `curl -X POST ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-site.com","email":"admin@my-site.com","subdomain":"api.my-site.com","planTier":"free","rpmLimit":60}'`,
-        },
-        {
-          method: 'PUT',
-          path: '/api/users',
-          label: 'Edit project',
+          path: '/api/projects/{project_id}/analytics',
+          label: 'Project details + key analytics',
           description:
-            'Updates a project by id: name, email, subdomain, plan, expiry, token budget, RPM, allowed models and model limits.',
-          sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"PROJECT_ID","name":"my-site.com","planTier":"starter","rpmLimit":120}'`,
-        },
-        {
-          method: 'DELETE',
-          path: '/api/users?id={project_id}',
-          label: 'Delete project',
-          description: 'Deletes the project and all of its API keys.',
-          sample: `curl -X DELETE "${base}/api/users?id=PROJECT_ID"`,
-        },
-        {
-          method: 'GET',
-          path: '/api/keys',
-          label: 'Project API keys',
-          description:
-            'Returns API key rows with masked secrets. Each row carries userId, so filter by the project id to see that project\'s keys.',
-          sample: `curl ${base}/api/keys`,
-        },
-        {
-          method: 'GET',
-          path: '/api/plans',
-          label: 'Project plans',
-          description: 'Returns the plans available to projects, with their token, RPM and model rules.',
-          sample: `curl ${base}/api/plans`,
-        },
-        {
-          method: 'GET',
-          path: '/api/external/plans',
-          label: 'Website-scoped plans',
-          description:
-            'Returns only the plans for the project behind X-Website-Id. Another website\'s plans are never returned.',
-          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
-        },
-        {
-          method: 'GET',
-          path: '/api/usage/dashboard',
-          label: 'Project usage',
-          description: 'Returns the usage dashboard: requests, tokens, cost and top models.',
-          sample: `curl ${base}/api/usage/dashboard`,
+            'Returns `project` (id, name, subdomain, plan, expiry, token budget/used, RPM), `totals` (requests, errors, prompt/completion tokens, cost) and `byApiKey` (per-key requests, errors, tokens, cost) as JSON.',
+          sample: `curl "${base}/api/projects/PROJECT_ID/analytics?period=30d"`,
         },
       ],
     },
@@ -535,16 +482,31 @@
       title: 'Users',
       icon: 'group',
       intro:
-        'Everything about the people who use a project: details, edits, usage, API keys, plans and limits. Use the category tabs to jump between them.',
+        'List of users for a project. One JSON API: GET users with plan, quota, usage counters and key counts.',
       endpoints: [
         {
           method: 'GET',
           path: '/api/users',
           label: 'List users',
           description:
-            'Returns users with plan, quota and usage. End users are rows whose email contains @; project rows have no @.',
+            'Returns users with plan, quota, usage counters and key counts. End users are rows whose email contains @; project rows have no @.',
           sample: `curl ${base}/api/users`,
-          category: 'Details',
+        },
+      ],
+    },
+    {
+      title: 'Single User',
+      icon: 'person',
+      intro:
+        'Everything for one user, addressed by `USER_ID`: fetch details, create, update, ban/unban, delete and JSON usage. API keys are managed by the platform admin only, so they are intentionally not listed here.',
+      endpoints: [
+        {
+          method: 'GET',
+          path: '/api/users?id={user_id}',
+          label: 'User details by id',
+          description:
+            'Returns one user as JSON with plan, expiry, quota, usage counters and key counts. Without `id` it returns the full list.',
+          sample: `curl "${base}/api/users?id=USER_ID"`,
         },
         {
           method: 'POST',
@@ -552,16 +514,22 @@
           label: 'Create user',
           description: 'Creates a user with a plan, expiry, token budget, RPM and optional model allow-list.',
           sample: `curl -X POST ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ali","email":"ali@example.com","planTier":"free","tokenBudget":1000000,"rpmLimit":30}'`,
-          category: 'Details',
         },
         {
           method: 'PUT',
           path: '/api/users',
-          label: 'Edit user',
+          label: 'Update user',
           description:
             'Updates a user by id: email, name, plan, expiry, quota, RPM, ban state, allowed models and model limits.',
           sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","planTier":"starter","tokenBudget":5000000,"rpmLimit":60}'`,
-          category: 'Details',
+        },
+        {
+          method: 'PUT',
+          path: '/api/users',
+          label: 'Ban / unban user',
+          description:
+            'Same update API with `isBanned`: send `true` to ban the user (all their requests are rejected) or `false` to unban.',
+          sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","isBanned":true}'`,
         },
         {
           method: 'DELETE',
@@ -569,165 +537,52 @@
           label: 'Delete user',
           description: 'Deletes the user and every API key that belongs to them.',
           sample: `curl -X DELETE "${base}/api/users?id=USER_ID"`,
-          category: 'Details',
         },
         {
           method: 'GET',
           path: '/api/usage/stats',
-          label: 'Usage stats',
-          description: 'Aggregated requests, tokens and cost for the usage page.',
-          sample: `curl ${base}/api/usage/stats`,
-          category: 'Usage',
+          label: 'User usage totals',
+          description:
+            'JSON totals for one user: requests, tokens, errors and cost by provider, model and API key. Filter dates with `period`.',
+          sample: `curl "${base}/api/usage/stats?userId=USER_ID&period=30d"`,
         },
         {
           method: 'GET',
-          path: '/api/usage/dashboard',
-          label: 'Usage dashboard',
-          description: 'Dashboard cards: totals, top models, providers and recent activity.',
-          sample: `curl ${base}/api/usage/dashboard`,
-          category: 'Usage',
-        },
-        {
-          method: 'GET',
-          path: '/api/usage/chart',
-          label: 'Usage chart',
-          description: 'Time-series data for the usage chart.',
-          sample: `curl "${base}/api/usage/chart?range=30d"`,
-          category: 'Usage',
-        },
-        {
-          method: 'GET',
-          path: '/api/usage/api-keys',
-          label: 'Usage by API key',
-          description: 'Requests, tokens and cost grouped by API key.',
-          sample: `curl ${base}/api/usage/api-keys`,
-          category: 'Usage',
-        },
-        {
-          method: 'GET',
-          path: '/api/usage/stream',
-          label: 'Live usage (SSE)',
-          description: 'Server-sent events with live request and token updates.',
-          sample: `curl -N ${base}/api/usage/stream`,
-          category: 'Usage',
-        },
-        {
-          method: 'GET',
-          path: '/api/keys',
-          label: 'List API keys',
-          description: 'Returns every key with masked secrets, owner, plan and limits.',
-          sample: `curl ${base}/api/keys`,
-          category: 'API Keys',
-        },
-        {
-          method: 'POST',
-          path: '/api/keys',
-          label: 'Generate API key',
-          description: 'Creates a key for a user. Returns the new secret once, so copy it immediately.',
-          sample: `curl -X POST ${base}/api/keys \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"prod-key","userId":"USER_ID","tokenQuota":5000000}'`,
-          category: 'API Keys',
-        },
-        {
-          method: 'GET',
-          path: '/api/keys/{key_id}/reveal',
-          label: 'Reveal key',
-          description: 'Returns the stored secret for the eye/copy action.',
-          sample: `curl ${base}/api/keys/KEY_ID/reveal`,
-          category: 'API Keys',
-        },
-        {
-          method: 'PUT',
-          path: '/api/keys/{key_id}/toggle',
-          label: 'Enable / disable key',
-          description: 'Flips the active state of a key.',
-          sample: `curl -X PUT ${base}/api/keys/KEY_ID/toggle`,
-          category: 'API Keys',
-        },
-        {
-          method: 'POST',
-          path: '/api/keys/{key_id}/rotate',
-          label: 'Rotate key',
-          description: 'Generates a new secret for the same key row and returns it once.',
-          sample: `curl -X POST ${base}/api/keys/KEY_ID/rotate`,
-          category: 'API Keys',
-        },
-        {
-          method: 'GET',
-          path: '/api/keys/{key_id}/models',
-          label: 'Key model allow-list',
-          description: 'Reads the models this key may use. PUT the same path with {"models":[...]} to change it.',
-          sample: `curl ${base}/api/keys/KEY_ID/models`,
-          category: 'API Keys',
-        },
-        {
-          method: 'PUT',
-          path: '/api/keys/{key_id}/policy',
-          label: 'Key limits',
-          description: 'Updates RPM, concurrency, token quota, context limit, expiry, plan and allowed models.',
-          sample: `curl -X PUT ${base}/api/keys/KEY_ID/policy \\\n  -H "Content-Type: application/json" \\\n  -d '{"rateLimitRpm":60,"tokenQuota":5000000,"planId":"PLAN_ID"}'`,
-          category: 'API Keys',
-        },
-        {
-          method: 'GET',
-          path: '/api/plans',
-          label: 'List plans',
-          description: 'Returns every plan with its token, RPM and model rules.',
-          sample: `curl ${base}/api/plans`,
-          category: 'Plans & Limits',
-        },
-        {
-          method: 'POST',
-          path: '/api/plans',
-          label: 'Create plan',
-          description: 'Creates a plan for a project/website.',
-          sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Starter","websiteId":"PROJECT_ID","limitTokens":5000000,"rpmLimit":5}'`,
-          category: 'Plans & Limits',
-        },
-        {
-          method: 'GET',
-          path: '/api/limits',
-          label: 'List limits',
-          description: 'Returns custom limits and their targets.',
-          sample: `curl ${base}/api/limits`,
-          category: 'Plans & Limits',
-        },
-        {
-          method: 'POST',
-          path: '/api/limits',
-          label: 'Create limit',
-          description: 'Creates a custom limit with its own error message and targets.',
-          sample: `curl -X POST ${base}/api/limits \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"burst","rpm":120,"message":"Too many requests"}'`,
-          category: 'Plans & Limits',
+          path: '/api/usage/request-details',
+          label: 'User request log',
+          description:
+            'Paginated JSON request log for one user. Filter dates with `window`, then page with `limit` and `offset`.',
+          sample: `curl "${base}/api/usage/request-details?userId=USER_ID&window=30d&limit=50&offset=0"`,
         },
         {
           method: 'GET',
           path: '/api/users/{user_id}/grants',
           label: 'List grants',
-          description: 'Temporary model access, bonus tokens and RPM grants for a user.',
+          description: 'Temporary model access, bonus tokens and RPM grants for the user.',
           sample: `curl ${base}/api/users/USER_ID/grants`,
-          category: 'Plans & Limits',
         },
         {
           method: 'POST',
           path: '/api/users/{user_id}/grants',
           label: 'Create grant',
-          description: 'Grants a user extra model access, bonus tokens or RPM for a period.',
+          description: 'Grants the user extra model access, bonus tokens or RPM for a period.',
           sample: `curl -X POST ${base}/api/users/USER_ID/grants \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"*","bonusTokens":1000000,"rpmLimit":30,"duration":"30d"}'`,
-          category: 'Plans & Limits',
         },
       ],
     },
     {
-      title: 'Providers',
-      icon: 'dns',
-      intro: 'Inspect and manage upstream provider connections.',
+      title: 'Models Listing',
+      icon: 'inventory_2',
+      intro:
+        'One JSON API for models: the listing with prices and details (context, input/output limits, input/cache/output price per 1M tokens). No charts.',
       endpoints: [
         {
           method: 'GET',
-          path: '/api/providers',
-          label: 'List providers',
-          description: 'Returns configured provider connections.',
-          sample: `curl ${base}/api/providers`,
+          path: '/v1/models',
+          label: 'List models',
+          description:
+            'Returns active models with `id` (customAlias), `customName`, provider, `contextWindow`, `maxInputTokens`, `maxOutputTokens`, `inputPrice`, `cachePrice`, `outputPrice` (USD per 1M tokens) and `isFree`. Public: no key needed. With a key, the list is scoped to that key\'s plan.',
+          sample: `curl ${base}/v1/models`,
         },
       ],
     },
@@ -820,18 +675,11 @@
     activeGroups.find((g) => g.title === selectedCategory) ?? activeGroups[0]
   )
 
-  const USER_API_CATEGORIES = ['Details', 'Usage', 'API Keys', 'Plans & Limits'] as const
-  let userApiCategory = $state<string>('Details')
-  const visibleEndpoints = $derived(
-    currentGroup?.title === 'Users'
-      ? currentGroup.endpoints.filter((ep) => !ep.category || ep.category === userApiCategory)
-      : currentGroup?.endpoints ?? [],
-  )
+  const visibleEndpoints = $derived(currentGroup?.endpoints ?? [])
 
   function switchTopTab(tab: 'endpoints' | 'web') {
     activeTopTab = tab
     selectedCategory = (tab === 'endpoints' ? groups : webApiGroups)[0]?.title ?? ''
-    if (tab === 'web') userApiCategory = 'Details'
   }
 
   let projectKeys = $state<APIKey[]>([])
@@ -841,18 +689,20 @@
 
   const scopedProjectKeys = $derived(
     scope.selectedWebsiteId === 'all'
-      ? projectKeys
+      ? []
       : projectKeys.filter((k) => !k.userId || k.userId === scope.selectedWebsiteId),
   )
   const primaryKey = $derived(
     scopedProjectKeys.find((k) => k.isActive === 1) ?? scopedProjectKeys[0] ?? null,
   )
   const primaryKeyText = $derived(
-    primaryKey
+    scope.selectedWebsiteId === 'all'
+      ? 'Select a project to see its API key'
+      : primaryKey
       ? visibleKeyIds[primaryKey.id]
         ? revealedKeyIds[primaryKey.id] || primaryKey.keyDisplay || primaryKey.key || ''
         : primaryKey.keyDisplay || '••••••••'
-      : 'No API key found',
+      : 'No API key found for this project',
   )
 
   async function revealProjectKey(id: string): Promise<string> {
@@ -954,10 +804,12 @@
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-2">
                 <KeyRound class="h-4 w-4 text-primary" />
-                <span class="text-xs font-semibold text-text-main">API key</span>
+                <span class="text-xs font-semibold text-text-main">Project API key</span>
               </div>
               <span class="text-[10px] font-medium text-text-muted">
-                {scope.selectedWebsiteId === 'all' ? 'All projects' : 'Selected project'}
+                {scope.activeWebsite
+                  ? `${scope.activeWebsite.name || scope.activeWebsite.id}`
+                  : 'No project selected'}
               </span>
             </div>
             <div class="flex items-center gap-2">
@@ -992,24 +844,11 @@
               </button>
             </div>
             <p class="text-[11px] text-text-muted">
+              {#if primaryKey?.name}
+                Key: {primaryKey.name} ·
+              {/if}
               Click the eye to reveal the key, or copy it directly.
             </p>
-          </div>
-        {/if}
-
-        {#if currentGroup.title === 'Users'}
-          <div class="flex flex-wrap items-center gap-1.5">
-            {#each USER_API_CATEGORIES as category (category)}
-              <button
-                type="button"
-                onclick={() => (userApiCategory = category)}
-                class="px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer {userApiCategory === category
-                  ? 'bg-primary/10 text-primary'
-                  : 'text-text-muted hover:bg-surface-2 hover:text-text-main'}"
-              >
-                {category}
-              </button>
-            {/each}
           </div>
         {/if}
 

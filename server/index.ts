@@ -3361,6 +3361,17 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
       const customName = String(m.customName || '').trim() || String(m.displayName || '').trim() || mid
       const customAlias = String(m.customAlias || '').trim() || mid
       const customCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : Number(m.contextWindow || 0)
+      const maxInput =
+        Number(m.customMaxInputTokens) > 0
+          ? Number(m.customMaxInputTokens)
+          : Number(m.maxInputTokens || 0)
+      const maxOutput =
+        Number(m.customMaxOutputTokens) > 0
+          ? Number(m.customMaxOutputTokens)
+          : Number(m.maxOutputTokens || 0)
+      const inputPrice = Number(m.inputPrice) || 0
+      const cachePrice = Number(m.cachePrice) || 0
+      const outputPrice = Number(m.outputPrice) || 0
       return {
         id: customAlias,
         object: 'model',
@@ -3369,6 +3380,13 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
         customName,
         customAlias,
         contextWindow: customCtx,
+        maxInputTokens: maxInput,
+        maxOutputTokens: maxOutput,
+        // USD per 1M tokens, same numbers the reseller pricing page shows.
+        inputPrice,
+        cachePrice,
+        outputPrice,
+        isFree: m.isFree === true || (inputPrice === 0 && outputPrice === 0),
       }
     })
 
@@ -5829,7 +5847,14 @@ Bun.serve({
     // Users CRUD
     if (pathname === '/api/users') {
       if (method === 'GET') {
-        return json(listUsersWithStats())
+        const listing = listUsersWithStats()
+        const id = url.searchParams.get('id')
+        if (id) {
+          const user = listing.users.find((u) => String(u.id) === id)
+          if (!user) return json({ error: 'user not found' }, 404)
+          return json({ ok: true, user })
+        }
+        return json(listing)
       }
       if (method === 'POST') {
         const body = await readBody(req)
@@ -11101,6 +11126,107 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         recentRequests,
         activeRequests: snapshotActiveRequests(),
         errorProvider: errorRow ? String(errorRow.provider || '') : '',
+      })
+    }
+
+    // One-call project analytics: minimal project info plus per-API-key usage.
+    // No chart buckets, no live stream - just the JSON a project dashboard needs.
+    if (pathname.startsWith('/api/projects/') && pathname.endsWith('/analytics') && method === 'GET') {
+      const projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/analytics'.length))
+      if (!projectId) return json({ error: 'project id required' }, 400)
+      const project = db
+        .query(
+          'SELECT id, name, subdomain, planTier, planExpiresAt, tokenBudget, tokensUsed, rpmLimit FROM users WHERE id = ?',
+        )
+        .get(projectId) as Record<string, unknown> | null
+      if (!project) return json({ error: 'project not found' }, 404)
+
+      const period = url.searchParams.get('period') || '30d'
+      const { rows } = queryScopedUsageRows(period, projectId)
+      const keyMeta = new Map(
+        (
+          db.query('SELECT id, name, keyDisplay, isActive FROM api_keys').all() as Array<
+            Record<string, unknown>
+          >
+        ).map((k) => [String(k.id), k]),
+      )
+
+      let totalRequests = 0
+      let totalErrors = 0
+      let totalPromptTokens = 0
+      let totalCompletionTokens = 0
+      let totalCost = 0
+      const byApiKey: Record<
+        string,
+        {
+          keyId: string
+          name: string
+          keyDisplay: string
+          active: boolean
+          requests: number
+          errors: number
+          promptTokens: number
+          completionTokens: number
+          cost: number
+        }
+      > = {}
+
+      for (const r of rows) {
+        const status = Number(r.status || 200)
+        const isErr = status >= 400
+        const pTok = Number(r.promptTokens || 0)
+        const cTok = Number(r.completionTokens || 0)
+        const cost = Number(r.costMicros || 0) / 1_000_000
+        const kId = String(r.apiKeyId || 'manual')
+
+        totalRequests++
+        totalPromptTokens += pTok
+        totalCompletionTokens += cTok
+        totalCost += cost
+        if (isErr) totalErrors++
+
+        const meta = keyMeta.get(kId)
+        if (!byApiKey[kId]) {
+          byApiKey[kId] = {
+            keyId: kId,
+            name: String(meta?.name || 'Manual / unknown'),
+            keyDisplay: String(meta?.keyDisplay || ''),
+            active: meta ? Number(meta.isActive) === 1 : false,
+            requests: 0,
+            errors: 0,
+            promptTokens: 0,
+            completionTokens: 0,
+            cost: 0,
+          }
+        }
+        byApiKey[kId].requests++
+        if (isErr) byApiKey[kId].errors++
+        byApiKey[kId].promptTokens += pTok
+        byApiKey[kId].completionTokens += cTok
+        byApiKey[kId].cost += cost
+      }
+
+      return json({
+        ok: true,
+        period,
+        project: {
+          id: String(project.id || ''),
+          name: String(project.name || ''),
+          subdomain: String(project.subdomain || ''),
+          plan: String(project.planTier || ''),
+          planExpiresAt: project.planExpiresAt ? String(project.planExpiresAt) : null,
+          tokenBudget: Number(project.tokenBudget || 0),
+          tokensUsed: Number(project.tokensUsed || 0),
+          rpmLimit: Number(project.rpmLimit || 0),
+        },
+        totals: {
+          requests: totalRequests,
+          errors: totalErrors,
+          promptTokens: totalPromptTokens,
+          completionTokens: totalCompletionTokens,
+          cost: totalCost,
+        },
+        byApiKey: Object.values(byApiKey).sort((a, b) => b.requests - a.requests),
       })
     }
 
