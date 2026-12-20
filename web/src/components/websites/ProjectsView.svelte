@@ -470,7 +470,7 @@
           ...editingProject,
           name: title,
           email: parsed.host,
-          subdomain: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
+          apiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
         })
         notifications.success(`Project "${title}" updated!`)
         await scope.loadWebsites()
@@ -478,7 +478,7 @@
         const res = await api.createResellerUser({
           name: title,
           email: parsed.host,
-          subdomain: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
+          apiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
           allowedModels: '*',
           planTier: 'pro',
           tokenBudget: 50_000_000,
@@ -1111,7 +1111,7 @@
                       {w.isBanned ? 'Paused' : 'Active'}
                     </button>
                   </div>
-                  <p class="text-[11px] text-text-muted truncate">{w.subdomain || (w.email && !w.email.includes('@') ? w.email : '') || w.id}</p>
+                  <p class="text-[11px] text-text-muted truncate">{w.apiLink || (w.email && !w.email.includes('@') ? w.email : '') || w.id}</p>
                 {/if}
               </div>
             </div>
@@ -1304,7 +1304,7 @@
               {selectedProject.name || 'Unnamed Project'}
             </h2>
             <p class="text-xs text-text-muted truncate mt-0.5">
-              {selectedProject.subdomain || (selectedProject.email && !selectedProject.email.includes('@') ? selectedProject.email : '') || selectedProject.id}
+              {selectedProject.apiLink || (selectedProject.email && !selectedProject.email.includes('@') ? selectedProject.email : '') || selectedProject.id}
             </p>
           </div>
         </div>

@@ -94,7 +94,7 @@ export interface ResellerUser {
   tokensUsed: number
   rpmLimit: number
   isBanned: boolean
-  subdomain?: string
+  apiLink?: string
   allowedModels?: string
   modelLimits?: UserModelLimit[]
   apiKey?: string

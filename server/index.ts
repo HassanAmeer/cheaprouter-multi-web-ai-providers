@@ -167,7 +167,7 @@ db.exec(`
     tokensUsed INTEGER NOT NULL DEFAULT 0,
     rpmLimit INTEGER NOT NULL DEFAULT 60,
     isBanned INTEGER NOT NULL DEFAULT 0,
-    subdomain TEXT DEFAULT '',
+    apiLink TEXT DEFAULT '',
     customProviderKeysCount INTEGER NOT NULL DEFAULT 0,
     allowedModels TEXT,
     modelLimits TEXT,
@@ -285,6 +285,18 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_concurrency_slots_bucket ON concurrency_slots(bucket, expiresAt);
 `)
 
+// Project API links used to live in `users.subdomain`. Rename the column in
+// place so existing installations keep their data while the API exposes the
+// clearer `apiLink` name everywhere.
+{
+  const userColumns = db.query('PRAGMA table_info(users)').all() as Array<{ name?: string }>
+  const hasSubdomain = userColumns.some((c) => c.name === 'subdomain')
+  const hasApiLink = userColumns.some((c) => c.name === 'apiLink')
+  if (hasSubdomain && !hasApiLink) {
+    db.exec('ALTER TABLE users RENAME COLUMN subdomain TO apiLink')
+  }
+}
+
 // Older databases predate these columns even though the API already reads and
 // writes them. Keep the migration idempotent so existing installs upgrade in
 // place and fresh installs start with the same schema.
@@ -312,7 +324,7 @@ for (const [column, definition] of [['comboName', 'TEXT']] as const) {
 // Token pools live in the JSON of limits resources. Consume them from the one
 // place every lane writes: usage_logs. Model limits match the resolved model,
 // combo limits match the combo name recorded at routing time. Matching covers a
-// limit scoped to the user itself or to the project (subdomain) it belongs to.
+// limit scoped to the user itself or to the project (apiLink) it belongs to.
 // Recreated on boot so definition upgrades apply to existing databases.
 db.exec(`
   DROP TRIGGER IF EXISTS trg_limits_consume_usage;
@@ -330,11 +342,11 @@ db.exec(`
     WHERE collection = 'limits'
       AND (
         json_extract(data, '$.userId') = NEW.userId
-        OR json_extract(data, '$.userId') = (SELECT subdomain FROM users WHERE id = NEW.userId)
+        OR json_extract(data, '$.userId') = (SELECT apiLink FROM users WHERE id = NEW.userId)
         OR json_extract(data, '$.userId') IN (
           SELECT id FROM users
-          WHERE subdomain = (SELECT subdomain FROM users WHERE id = NEW.userId)
-            AND COALESCE(subdomain, '') <> ''
+          WHERE apiLink = (SELECT apiLink FROM users WHERE id = NEW.userId)
+            AND COALESCE(apiLink, '') <> ''
         )
       )
       AND (
@@ -1648,6 +1660,14 @@ function parseResourceData(raw: string): Record<string, unknown> {
   return unsealed && typeof unsealed === 'object' ? (unsealed as Record<string, unknown>) : {}
 }
 
+/** Reads every row of a resources collection as parsed JSON objects. */
+function listResourceData(collection: string): Record<string, unknown>[] {
+  const rows = db.query('SELECT data FROM resources WHERE collection = ?').all(collection) as Array<{
+    data: string
+  }>
+  return rows.map((row) => parseResourceData(row.data))
+}
+
 /**
  * Consumes a token total from a user's grant list in order, instead of adding
  * the full total to every active grant (which over-counted usage and burned
@@ -1835,6 +1855,141 @@ function syncApiKeyAllowedModelsFromResources(): void {
 }
 
 /**
+ * A "project" is a website row in `users`: it has no `@` in its email (the
+ * domain itself is stored there) and/or a website API link. End users always
+ * carry an email address. Projects used to share the `usr-` prefix with end
+ * users, which made analytics JSON look like a user id; keep the two namespaces
+ * separate.
+ */
+function isProjectIdentity(email: unknown, apiLink: unknown): boolean {
+  const value = String(email || '').trim()
+  if (value.includes('@')) return false
+  if (value) return true
+  return String(apiLink || '').trim() !== ''
+}
+
+/** Generates a unique `usr-` / `project-` id for a new row. */
+function newUserId(prefix: 'usr' | 'project'): string {
+  const base = Date.now()
+  let id = `${prefix}-${base}`
+  let attempt = 1
+  while (db.query('SELECT 1 FROM users WHERE id = ?').get(id)) {
+    id = `${prefix}-${base}-${attempt++}`
+  }
+  return id
+}
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * One-time, idempotent migration: rename project rows to `project-*` and
+ * rewrite every reference - API keys, usage, traces, resources (grants, custom
+ * providers, plans...) and settings keys.
+ */
+function migrateProjectIds(): void {
+  const projects = db
+    .query("SELECT id FROM users WHERE id NOT LIKE 'project-%' AND email IS NOT NULL AND email <> '' AND email NOT LIKE '%@%'")
+    .all() as Array<{ id: string }>
+  if (projects.length === 0) return
+
+  const idMap = new Map<string, string>()
+  for (const row of projects) {
+    const oldId = String(row.id || '')
+    if (!oldId) continue
+    idMap.set(oldId, `project-${oldId.replace(/^usr[-_]/, '')}`)
+  }
+  if (idMap.size === 0) return
+
+  const patterns = Array.from(idMap, ([oldId, newId]) => ({
+    oldId,
+    newId,
+    regex: new RegExp(`${escapeRegExp(oldId)}(?![\\w-])`, 'g'),
+  }))
+  // Only replace a token when it is a complete id (or a `prefix:<id>` suffix),
+  // never inside ciphertext or a longer id such as usr-1 inside usr-1797...
+  const replaceToken = (value: string): string => {
+    for (const { oldId, newId, regex } of patterns) {
+      if (value === oldId || value.endsWith(`:${oldId}`) || value.endsWith(`_${oldId}`)) {
+        return value.replace(regex, newId)
+      }
+    }
+    return value
+  }
+  const replaceJson = (value: unknown): unknown => {
+    if (typeof value === 'string') return replaceToken(value)
+    if (Array.isArray(value)) return value.map(replaceJson)
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [key, item] of Object.entries(value)) out[replaceToken(key)] = replaceJson(item)
+      return out
+    }
+    return value
+  }
+
+  const resourceRows = db
+    .query('SELECT rowid, collection, id, data FROM resources')
+    .all() as Array<{ rowid: number; collection: string; id: string; data: string }>
+  const settingsRows = db.query('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>
+
+  db.transaction(() => {
+    for (const [oldId, newId] of idMap) {
+      db.prepare('UPDATE users SET id = ? WHERE id = ?').run(newId, oldId)
+      db.prepare('UPDATE users SET apiLink = ? WHERE apiLink = ?').run(newId, oldId)
+      db.prepare('UPDATE api_keys SET userId = ? WHERE userId = ?').run(newId, oldId)
+      db.prepare('UPDATE usage_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
+      db.prepare('UPDATE trace_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
+    }
+
+    for (const row of resourceRows) {
+      const nextCollection = replaceToken(row.collection)
+      const nextId = replaceToken(row.id)
+      let nextData = row.data
+      try {
+        nextData = JSON.stringify(replaceJson(JSON.parse(row.data)))
+      } catch {
+        // Malformed rows are left untouched.
+      }
+      if (nextCollection === row.collection && nextId === row.id && nextData === row.data) continue
+      if (nextCollection === row.collection && nextId === row.id) {
+        db.prepare('UPDATE resources SET data = ? WHERE rowid = ?').run(nextData, row.rowid)
+        continue
+      }
+      const exists = db
+        .query('SELECT 1 FROM resources WHERE collection = ? AND id = ?')
+        .get(nextCollection, nextId)
+      if (exists) {
+        db.prepare('DELETE FROM resources WHERE rowid = ?').run(row.rowid)
+      } else {
+        db.prepare('UPDATE resources SET collection = ?, id = ?, data = ? WHERE rowid = ?').run(
+          nextCollection,
+          nextId,
+          nextData,
+          row.rowid,
+        )
+      }
+    }
+
+    for (const row of settingsRows) {
+      const nextKey = replaceToken(row.key)
+      let nextValue = row.value
+      try {
+        nextValue = JSON.stringify(replaceJson(JSON.parse(row.value)))
+      } catch {
+        // Non-JSON settings keep their value.
+      }
+      if (nextKey !== row.key) {
+        const exists = db.query('SELECT 1 FROM settings WHERE key = ?').get(nextKey)
+        if (exists) db.prepare('DELETE FROM settings WHERE key = ?').run(row.key)
+        else db.prepare('UPDATE settings SET key = ? WHERE key = ?').run(nextKey, row.key)
+      }
+      if (nextValue !== row.value) {
+        db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(nextValue, nextKey)
+      }
+    }
+  })()
+}
+
+/**
  * Safe projection for API-key rows returned to external websites. The raw key
  * is also the row id in this schema, so both fields are replaced.
  */
@@ -1863,6 +2018,7 @@ function publicApiKeyRows(rows: unknown[]): Record<string, unknown>[] {
 
 migrateApiKeyStorage()
 syncApiKeyAllowedModelsFromResources()
+migrateProjectIds()
 // Seal provider credentials and settings secrets that were stored as
 // plaintext by earlier builds. Reads unseal transparently.
 sealStoredSecrets()
@@ -2375,24 +2531,24 @@ interface WebsiteScope {
 
 /**
  * Resolves the ids a website may operate on. A website can be addressed by its
- * project id or by its subdomain; end users are linked through `subdomain`.
+ * project id or by its apiLink; end users are linked through `apiLink`.
  */
 function resolveWebsiteScope(raw: string): WebsiteScope | null {
   const key = normalizeWebsiteKey(raw)
   if (!key) return null
-  const rows = db.query('SELECT id, subdomain FROM users').all() as Array<{ id: string; subdomain?: string | null }>
+  const rows = db.query('SELECT id, apiLink FROM users').all() as Array<{ id: string; apiLink?: string | null }>
   const project =
-    rows.find((r) => normalizeWebsiteKey(r.id) === key || normalizeWebsiteKey(r.subdomain) === key) || null
+    rows.find((r) => normalizeWebsiteKey(r.id) === key || normalizeWebsiteKey(r.apiLink) === key) || null
   const keys = new Set<string>([key])
   if (project) {
     keys.add(normalizeWebsiteKey(project.id))
-    if (project.subdomain) keys.add(normalizeWebsiteKey(project.subdomain))
+    if (project.apiLink) keys.add(normalizeWebsiteKey(project.apiLink))
   }
   const userIds = new Set<string>()
   for (const row of rows) {
     const id = normalizeWebsiteKey(row.id)
-    const sub = normalizeWebsiteKey(row.subdomain)
-    if (keys.has(id) || (sub !== '' && keys.has(sub))) userIds.add(String(row.id))
+    const link = normalizeWebsiteKey(row.apiLink)
+    if (keys.has(id) || (link !== '' && keys.has(link))) userIds.add(String(row.id))
   }
   return { websiteId: String(project?.id || raw.trim()), keys, userIds }
 }
@@ -2400,7 +2556,7 @@ function resolveWebsiteScope(raw: string): WebsiteScope | null {
 function userInWebsiteScope(user: Record<string, unknown> | null | undefined, scope: WebsiteScope): boolean {
   if (!user) return false
   if (scope.userIds.has(String(user.id || ''))) return true
-  return scope.keys.has(normalizeWebsiteKey(user.subdomain))
+  return scope.keys.has(normalizeWebsiteKey(user.apiLink))
 }
 
 function resolveExternalApiSecret(websiteId: string): { secret: string; scoped: boolean } {
@@ -3915,7 +4071,7 @@ Bun.serve({
         (userRow?.planTier
           ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
           : null)
-      const projectId = String(matchedPlan?.websiteId || userRow?.subdomain || userRow?.id || '').trim()
+      const projectId = String(matchedPlan?.websiteId || userRow?.apiLink || userRow?.id || '').trim()
 
       const curation = await ensureSeeded('curation-models')
       const curationMatch = curation.find((m) => {
@@ -4718,10 +4874,10 @@ Bun.serve({
         const uEmail = String(userRow.email || '')
         if (!uEmail.includes('@')) {
           resolvedProjectId = String(userRow.id || '').trim()
-        } else if (userRow.subdomain) {
-          const sub = String(userRow.subdomain).trim()
+        } else if (userRow.apiLink) {
+          const sub = String(userRow.apiLink).trim()
           const proj = db
-            .query("SELECT id FROM users WHERE (id = ? OR subdomain = ?) AND (email IS NULL OR email NOT LIKE '%@%')")
+            .query("SELECT id FROM users WHERE (id = ? OR apiLink = ?) AND (email IS NULL OR email NOT LIKE '%@%')")
             .get(sub, sub) as { id?: string } | null
           if (proj?.id) resolvedProjectId = String(proj.id).trim()
         }
@@ -5622,7 +5778,7 @@ Bun.serve({
           const insUser = db.prepare(`
             INSERT OR REPLACE INTO users (
               id, email, name, planTier, planActivatedAt, planExpiresAt,
-              tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain,
+              tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink,
               customProviderKeysCount, allowedModels, modelLimits, createdAt, updatedAt
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
@@ -5630,7 +5786,7 @@ Bun.serve({
             if (!raw || typeof raw !== 'object') continue
             const u = raw as Record<string, unknown>
             insUser.run(
-              String(u.id || `usr-${Date.now()}`),
+              String(u.id || newUserId(isProjectIdentity(u.email, u.apiLink) ? 'project' : 'usr')),
               String(u.email || ''),
               String(u.name || ''),
               String(u.planTier || 'free'),
@@ -5640,7 +5796,7 @@ Bun.serve({
               Number(u.tokensUsed || 0),
               Number(u.rpmLimit || 60),
               u.isBanned ? 1 : 0,
-              String(u.subdomain || ''),
+              String(u.apiLink || ''),
               Number(u.customProviderKeysCount || 0),
               u.allowedModels ? (typeof u.allowedModels === 'string' ? u.allowedModels : JSON.stringify(u.allowedModels)) : null,
               u.modelLimits ? (typeof u.modelLimits === 'string' ? u.modelLimits : JSON.stringify(u.modelLimits)) : null,
@@ -5859,11 +6015,14 @@ Bun.serve({
       if (method === 'POST') {
         const body = await readBody(req)
         const now = new Date().toISOString()
-        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `usr-${Date.now()}`
+        const id =
+          typeof body.id === 'string' && body.id.trim()
+            ? body.id.trim()
+            : newUserId(isProjectIdentity(body.email, body.apiLink) ? 'project' : 'usr')
         db.prepare(`
           INSERT INTO users (
             id, email, name, planTier, planActivatedAt, planExpiresAt,
-            tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain,
+            tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink,
             customProviderKeysCount, allowedModels, modelLimits, createdAt, updatedAt
           ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?)
         `).run(
@@ -5876,7 +6035,7 @@ Bun.serve({
           Number(body.tokenBudget || 0),
           Number(body.rpmLimit || 60),
           body.isBanned ? 1 : 0,
-          String(body.subdomain || ''),
+          String(body.apiLink || ''),
           body.allowedModels ? JSON.stringify(body.allowedModels) : null,
           body.modelLimits ? JSON.stringify(body.modelLimits) : null,
           now,
@@ -5896,7 +6055,7 @@ Bun.serve({
         db.prepare(`
           UPDATE users SET
             email = ?, name = ?, planTier = ?, planActivatedAt = ?, planExpiresAt = ?,
-            tokenBudget = ?, tokensUsed = ?, rpmLimit = ?, isBanned = ?, subdomain = ?,
+            tokenBudget = ?, tokensUsed = ?, rpmLimit = ?, isBanned = ?, apiLink = ?,
             allowedModels = ?, modelLimits = ?, updatedAt = ?
           WHERE id = ?
         `).run(
@@ -5909,7 +6068,7 @@ Bun.serve({
           body.tokensUsed !== undefined ? Number(body.tokensUsed) : Number(existing.tokensUsed || 0),
           body.rpmLimit !== undefined ? Number(body.rpmLimit) : Number(existing.rpmLimit),
           body.isBanned !== undefined ? (body.isBanned ? 1 : 0) : Number(existing.isBanned),
-          body.subdomain !== undefined ? String(body.subdomain) : String(existing.subdomain || ''),
+          body.apiLink !== undefined ? String(body.apiLink) : String(existing.apiLink || ''),
           body.allowedModels !== undefined ? JSON.stringify(body.allowedModels) : existing.allowedModels,
           body.modelLimits !== undefined ? JSON.stringify(body.modelLimits) : existing.modelLimits,
           now,
@@ -6190,7 +6349,7 @@ Bun.serve({
 
         if (!existing) {
           db.prepare(`
-            INSERT INTO users (id, email, name, planTier, planActivatedAt, planExpiresAt, tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain, customProviderKeysCount, createdAt, updatedAt)
+            INSERT INTO users (id, email, name, planTier, planActivatedAt, planExpiresAt, tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink, customProviderKeysCount, createdAt, updatedAt)
             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?)
           `).run(
             resolvedUserId,
@@ -6261,7 +6420,7 @@ Bun.serve({
       const userId = existing ? String(existing.id) : explicitId || `usr-${Date.now()}`
       if (!existing) {
         db.prepare(`
-          INSERT INTO users (id, email, name, planTier, tokenBudget, tokensUsed, rpmLimit, isBanned, subdomain, customProviderKeysCount, createdAt, updatedAt)
+          INSERT INTO users (id, email, name, planTier, tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink, customProviderKeysCount, createdAt, updatedAt)
           VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?)
         `).run(
           userId,
@@ -10984,20 +11143,20 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       return null
     }
 
-    const normalizeSubdomainKey = (s: string) =>
+    const normalizeApiLinkKey = (s: string) =>
       s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
 
     const resolveUsageScope = (targetUserId: string | null) => {
       const pid = targetUserId && targetUserId !== 'all' ? targetUserId.trim() : ''
       if (!pid) return { userIds: null as string[] | null, allowedProviders: null as Set<string> | null }
       const ids = new Set<string>([pid])
-      const projRow = db.query('SELECT id, subdomain FROM users WHERE id = ?').get(pid) as { id?: string; subdomain?: string } | null
-      const projSubNorm = projRow?.subdomain ? normalizeSubdomainKey(String(projRow.subdomain)) : ''
-      const allUsers = db.query('SELECT id, subdomain FROM users').all() as Array<{ id: string; subdomain?: string }>
+      const projRow = db.query('SELECT id, apiLink FROM users WHERE id = ?').get(pid) as { id?: string; apiLink?: string } | null
+      const projLinkNorm = projRow?.apiLink ? normalizeApiLinkKey(String(projRow.apiLink)) : ''
+      const allUsers = db.query('SELECT id, apiLink FROM users').all() as Array<{ id: string; apiLink?: string }>
       for (const r of allUsers) {
-        if (!r.id || !r.subdomain) continue
-        const uSubNorm = normalizeSubdomainKey(String(r.subdomain))
-        if (r.subdomain === pid || (projSubNorm && uSubNorm === projSubNorm)) {
+        if (!r.id || !r.apiLink) continue
+        const userLinkNorm = normalizeApiLinkKey(String(r.apiLink))
+        if (r.apiLink === pid || (projLinkNorm && userLinkNorm === projLinkNorm)) {
           ids.add(String(r.id))
         }
       }
@@ -11129,104 +11288,316 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       })
     }
 
-    // One-call project analytics: minimal project info plus per-API-key usage.
-    // No chart buckets, no live stream - just the JSON a project dashboard needs.
-    if (pathname.startsWith('/api/projects/') && pathname.endsWith('/analytics') && method === 'GET') {
-      const projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/analytics'.length))
+    // One-call project details: project info, its plans and the analytics
+    // summary shown on the project dashboard. No chart buckets, no live stream.
+    if (pathname.startsWith('/api/projects/') && pathname.endsWith('/details') && method === 'GET') {
+      const projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/details'.length))
       if (!projectId) return json({ error: 'project id required' }, 400)
-      const project = db
-        .query(
-          'SELECT id, name, subdomain, planTier, planExpiresAt, tokenBudget, tokensUsed, rpmLimit FROM users WHERE id = ?',
-        )
-        .get(projectId) as Record<string, unknown> | null
-      if (!project) return json({ error: 'project not found' }, 404)
+      const projectRow = db.query('SELECT * FROM users WHERE id = ?').get(projectId) as Record<string, unknown> | null
+      if (!projectRow) return json({ error: 'project not found' }, 404)
 
       const period = url.searchParams.get('period') || '30d'
-      const { rows } = queryScopedUsageRows(period, projectId)
-      const keyMeta = new Map(
-        (
-          db.query('SELECT id, name, keyDisplay, isActive FROM api_keys').all() as Array<
-            Record<string, unknown>
-          >
-        ).map((k) => [String(k.id), k]),
-      )
+      const { rows: usageRows } = queryScopedUsageRows(period, projectId)
+      const settings = getAllSettings()
 
+      // ---- usage aggregates (same maths as /api/usage/stats) ----
       let totalRequests = 0
       let totalErrors = 0
-      let totalPromptTokens = 0
-      let totalCompletionTokens = 0
+      let promptTokens = 0
+      let completionTokens = 0
+      let cachedTokens = 0
       let totalCost = 0
-      const byApiKey: Record<
-        string,
-        {
-          keyId: string
-          name: string
-          keyDisplay: string
-          active: boolean
-          requests: number
-          errors: number
-          promptTokens: number
-          completionTokens: number
-          cost: number
-        }
-      > = {}
-
-      for (const r of rows) {
-        const status = Number(r.status || 200)
+      const byModel: Record<string, { requests: number; promptTokens: number; completionTokens: number; cost: number }> = {}
+      const byProvider: Record<string, { requests: number; promptTokens: number; completionTokens: number; cost: number; errors: number }> = {}
+      for (const row of usageRows) {
+        const status = Number(row.status || 200)
         const isErr = status >= 400
-        const pTok = Number(r.promptTokens || 0)
-        const cTok = Number(r.completionTokens || 0)
-        const cost = Number(r.costMicros || 0) / 1_000_000
-        const kId = String(r.apiKeyId || 'manual')
-
+        const pTok = Number(row.promptTokens || 0)
+        const cTok = Number(row.completionTokens || 0)
+        const caTok = Number(row.cachedTokens || 0)
+        const cost = Number(row.costMicros || 0) / 1_000_000
+        const prov = String(row.provider || 'direct')
+        const mod = String(row.model || 'unknown')
+        const modKey = mod.includes('/') ? mod : `${prov}/${mod}`
         totalRequests++
-        totalPromptTokens += pTok
-        totalCompletionTokens += cTok
-        totalCost += cost
         if (isErr) totalErrors++
-
-        const meta = keyMeta.get(kId)
-        if (!byApiKey[kId]) {
-          byApiKey[kId] = {
-            keyId: kId,
-            name: String(meta?.name || 'Manual / unknown'),
-            keyDisplay: String(meta?.keyDisplay || ''),
-            active: meta ? Number(meta.isActive) === 1 : false,
-            requests: 0,
-            errors: 0,
-            promptTokens: 0,
-            completionTokens: 0,
-            cost: 0,
-          }
-        }
-        byApiKey[kId].requests++
-        if (isErr) byApiKey[kId].errors++
-        byApiKey[kId].promptTokens += pTok
-        byApiKey[kId].completionTokens += cTok
-        byApiKey[kId].cost += cost
+        promptTokens += pTok
+        completionTokens += cTok
+        cachedTokens += caTok
+        totalCost += cost
+        if (!byModel[modKey]) byModel[modKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cost: 0 }
+        byModel[modKey].requests++
+        byModel[modKey].promptTokens += pTok
+        byModel[modKey].completionTokens += cTok
+        byModel[modKey].cost += cost
+        if (!byProvider[prov]) byProvider[prov] = { requests: 0, promptTokens: 0, completionTokens: 0, cost: 0, errors: 0 }
+        byProvider[prov].requests++
+        if (isErr) byProvider[prov].errors++
+        byProvider[prov].promptTokens += pTok
+        byProvider[prov].completionTokens += cTok
+        byProvider[prov].cost += cost
       }
+      const totalTokens = promptTokens + completionTokens
+      const successRate =
+        totalRequests > 0 ? Number((((totalRequests - totalErrors) / totalRequests) * 100).toFixed(1)) : 100
+      const cacheHitPct = promptTokens > 0 ? Math.round((cachedTokens / promptTokens) * 1000) / 10 : 0
+      const topModels = Object.entries(byModel)
+        .map(([model, data]) => ({
+          model,
+          tokens: data.promptTokens + data.completionTokens,
+          requests: data.requests,
+          cost: data.cost,
+        }))
+        .filter((item) => item.tokens > 0)
+        .sort((a, b) => b.tokens - a.tokens)
+      const topProviders = Object.entries(byProvider)
+        .map(([provider, data]) => ({
+          provider,
+          tokens: data.promptTokens + data.completionTokens,
+          requests: data.requests,
+          cost: data.cost,
+          errors: data.errors,
+        }))
+        .filter((item) => item.tokens > 0 || item.requests > 0)
+        .sort((a, b) => b.tokens - a.tokens || b.requests - a.requests)
+
+      // ---- project models: prices and context windows ----
+      const selectedProviderIds = Array.isArray(settings[`projectProviders_${projectId}`])
+        ? (settings[`projectProviders_${projectId}`] as unknown[]).map(String)
+        : []
+      const selectedModelsMap =
+        settings[`projectModels_${projectId}`] && typeof settings[`projectModels_${projectId}`] === 'object'
+          ? (settings[`projectModels_${projectId}`] as Record<string, unknown>)
+          : {}
+      const curationModels = listResourceData('curation-models')
+      const curationByKey = new Map<string, Record<string, unknown>>()
+      for (const model of curationModels) {
+        const pid = String(model.providerId || '').toLowerCase()
+        const mid = String(model.originalModelId || '').toLowerCase()
+        if (!pid || !mid) continue
+        curationByKey.set(`${pid}::${mid}`, model)
+        if (mid.includes('/')) curationByKey.set(`${pid}::${mid.split('/').slice(1).join('/')}`, model)
+        if (model.customAlias) curationByKey.set(`${pid}::${String(model.customAlias).toLowerCase()}`, model)
+      }
+      type ScopedModel = {
+        providerId: string
+        modelId: string
+        name: string
+        inputPrice: number
+        outputPrice: number
+        contextWindow: number
+        isActive: boolean
+      }
+      const scopedModels: ScopedModel[] = []
+      for (const providerId of selectedProviderIds) {
+        const pid = providerId.toLowerCase()
+        const configured = Array.isArray(selectedModelsMap[pid])
+          ? (selectedModelsMap[pid] as unknown[]).map(String)
+          : []
+        const modelIds =
+          configured.length > 0
+            ? configured
+            : curationModels
+                .filter((m) => String(m.providerId || '').toLowerCase() === pid)
+                .map((m) => String(m.originalModelId || ''))
+                .filter(Boolean)
+        for (const modelId of modelIds) {
+          const mid = modelId.toLowerCase()
+          const hit =
+            curationByKey.get(`${pid}::${mid}`) ||
+            curationByKey.get(`${pid}::${mid.split('/').slice(-1)[0]}`)
+          scopedModels.push({
+            providerId,
+            modelId,
+            name: String(hit?.customName || hit?.displayName || modelId),
+            inputPrice: Number(hit?.inputPrice || 0) || Number(hit?.origInputPrice || 0) || 0,
+            outputPrice: Number(hit?.outputPrice || 0) || Number(hit?.origOutputPrice || 0) || 0,
+            contextWindow: Number(hit?.customContextWindow || 0) || Number(hit?.contextWindow || 0) || 0,
+            isActive: hit?.isActive !== false,
+          })
+        }
+      }
+      let freeModelsCount = 0
+      let paidModelsCount = 0
+      let lowestRateModel: Record<string, unknown> | null = null
+      let highestRateModel: Record<string, unknown> | null = null
+      let maxContextModel: Record<string, unknown> | null = null
+      let minContextModel: Record<string, unknown> | null = null
+      for (const model of scopedModels) {
+        if (model.contextWindow > 0) {
+          const ctx = {
+            id: model.modelId,
+            name: model.name,
+            providerId: model.providerId,
+            contextWindow: model.contextWindow,
+          }
+          if (!maxContextModel || model.contextWindow > Number(maxContextModel.contextWindow)) maxContextModel = ctx
+          if (!minContextModel || model.contextWindow < Number(minContextModel.contextWindow)) minContextModel = ctx
+        }
+        if (model.inputPrice === 0 && model.outputPrice === 0) {
+          freeModelsCount++
+          continue
+        }
+        paidModelsCount++
+        const candidate = {
+          id: model.modelId,
+          name: model.name,
+          providerId: model.providerId,
+          inputPrice: model.inputPrice,
+          outputPrice: model.outputPrice,
+          combinedRate: model.inputPrice + model.outputPrice,
+        }
+        if (
+          !lowestRateModel ||
+          (candidate.inputPrice > 0 && Number(lowestRateModel.inputPrice) === 0) ||
+          (candidate.inputPrice > 0 &&
+            Number(lowestRateModel.inputPrice) > 0 &&
+            candidate.inputPrice < Number(lowestRateModel.inputPrice)) ||
+          (candidate.inputPrice === Number(lowestRateModel.inputPrice) &&
+            candidate.combinedRate < Number(lowestRateModel.combinedRate))
+        ) {
+          lowestRateModel = candidate
+        }
+        if (
+          !highestRateModel ||
+          candidate.inputPrice > Number(highestRateModel.inputPrice) ||
+          (candidate.inputPrice === Number(highestRateModel.inputPrice) &&
+            candidate.combinedRate > Number(highestRateModel.combinedRate))
+        ) {
+          highestRateModel = candidate
+        }
+      }
+
+      // ---- combos and connected providers ----
+      const combos = listResourceData('combos')
+      const recordedComboIds = Array.isArray(settings[`projectCombos_${projectId}`])
+        ? (settings[`projectCombos_${projectId}`] as unknown[]).map(String)
+        : []
+      const recordedSet = recordedComboIds.length > 0 ? new Set(recordedComboIds) : null
+      const projectCombos = combos.filter((combo) =>
+        recordedSet
+          ? recordedSet.has(String(combo.id)) ||
+            recordedSet.has(String(combo.name)) ||
+            String(combo.userId || '') === projectId
+          : !combo.userId || String(combo.userId) === projectId,
+      )
+      const providerAliasMap = new Map<string, string>()
+      for (const node of listResourceData('provider-nodes')) {
+        const canonical = String(node.prefix || node.id || node.name || '').toLowerCase()
+        if (!canonical) continue
+        for (const value of [node.id, node.prefix, node.name]) {
+          if (value) providerAliasMap.set(String(value).toLowerCase(), canonical)
+        }
+      }
+      const selectedWithAliases = new Set<string>()
+      for (const provider of selectedProviderIds) {
+        const low = provider.toLowerCase()
+        selectedWithAliases.add(low)
+        const canonical = providerAliasMap.get(low)
+        if (canonical) selectedWithAliases.add(canonical)
+      }
+      const connectedProvidersCount = listResourceData('connections').filter((conn) => {
+        if (!conn.isActive || !conn.provider) return false
+        const low = String(conn.provider).toLowerCase()
+        return selectedWithAliases.has(low) || selectedWithAliases.has(providerAliasMap.get(low) || '')
+      }).length
+
+      // ---- attached custom providers, users and project keys ----
+      const customProviderKeys = listResourceData(`user-custom-providers:${projectId}`)
+      const customProvidersTotal = customProviderKeys.length
+      const customProvidersEnabled = customProviderKeys.filter((k) => Number(k.isActive ?? 1) !== 0).length
+      // Mirrors the dashboard's "Users & API Keys" card, which counts project
+      // rows (website domains) rather than end users stored under them.
+      const projectRows = db
+        .query("SELECT id, isBanned FROM users WHERE email IS NULL OR email NOT LIKE '%@%'")
+        .all() as Array<{ id: string; isBanned?: number }>
+      const usersTotal = projectRows.length
+      const usersBanned = projectRows.filter((u) => Boolean(u.isBanned)).length
+      const usersActive = usersTotal - usersBanned
+      const projectKeys = (
+        db.query('SELECT id, userId, isActive FROM api_keys').all() as Array<{
+          id: string
+          userId?: string | null
+          isActive?: number
+        }>
+      ).filter((k) => String(k.userId || '') === projectId)
+      const apiKeysTotal = projectKeys.length
+      const apiKeysActive = projectKeys.filter((k) => Number(k.isActive) !== 0).length
+      const apiKeysDisabled = apiKeysTotal - apiKeysActive
+      const projectLimits = listResourceData('limits').filter((l) => String(l.userId || '') === projectId)
+
+      const planTier = String(projectRow.planTier || 'free')
+      const rpmLimit = Number(projectRow.rpmLimit || 0)
+      const tokenBudget = Number(projectRow.tokenBudget || 0)
+      const budgetUsedTokens = Math.max(Number(projectRow.tokensUsed || 0), totalTokens)
+      const budgetUsedPct =
+        tokenBudget <= 0 ? 0 : Math.min(100, Math.round((budgetUsedTokens / tokenBudget) * 1000) / 10)
+
+      const plans = listResourceData('plans').filter(
+        (plan) => !plan.websiteId || String(plan.websiteId) === projectId,
+      )
 
       return json({
         ok: true,
         period,
         project: {
-          id: String(project.id || ''),
-          name: String(project.name || ''),
-          subdomain: String(project.subdomain || ''),
-          plan: String(project.planTier || ''),
-          planExpiresAt: project.planExpiresAt ? String(project.planExpiresAt) : null,
-          tokenBudget: Number(project.tokenBudget || 0),
-          tokensUsed: Number(project.tokensUsed || 0),
-          rpmLimit: Number(project.rpmLimit || 0),
+          id: String(projectRow.id || ''),
+          name: String(projectRow.name || ''),
+          apiLink: String(projectRow.apiLink || ''),
+          plan: planTier,
+          planExpiresAt: projectRow.planExpiresAt ? String(projectRow.planExpiresAt) : null,
+          tokenBudget,
+          tokensUsed: Number(projectRow.tokensUsed || 0),
+          rpmLimit,
         },
-        totals: {
-          requests: totalRequests,
-          errors: totalErrors,
-          promptTokens: totalPromptTokens,
-          completionTokens: totalCompletionTokens,
-          cost: totalCost,
+        plans: {
+          total: plans.length,
+          items: plans,
         },
-        byApiKey: Object.values(byApiKey).sort((a, b) => b.requests - a.requests),
+        analytics: {
+          combosTotal: projectCombos.length,
+          combosActive: projectCombos.filter((combo) => combo.isActive !== false).length,
+          selectedProvidersCount: selectedProviderIds.length,
+          connectedProvidersCount,
+          pipeModelsTotal: scopedModels.length,
+          pipeModelsActive: scopedModels.filter((m) => m.isActive).length,
+          freeModelsCount,
+          paidModelsCount,
+          lowestRateModel,
+          highestRateModel,
+          maxContextModel,
+          minContextModel,
+          totalTokens,
+          promptTokens,
+          completionTokens,
+          cachedTokens,
+          cacheHitPct,
+          totalRequests,
+          totalErrors,
+          totalCost,
+          successRate,
+          topModelByTokens: topModels[0] ?? null,
+          topModels: topModels.slice(0, 4),
+          topProviders: topProviders.slice(0, 4),
+          customProvidersTotal,
+          customProvidersEnabled,
+          customProvidersDisabled: customProvidersTotal - customProvidersEnabled,
+          usersTotal,
+          usersActive,
+          usersBanned,
+          apiKeysTotal,
+          apiKeysActive,
+          apiKeysDisabled,
+          planTier,
+          planMode: 'limited',
+          rpmLimit,
+          tokenBudget,
+          budgetUsedTokens,
+          budgetUsedPct,
+          limitsTotal: projectLimits.length,
+          limitsActive: projectLimits.filter((l) => Boolean(l.isActive)).length,
+          limitsFallback: projectLimits.filter((l) => l.onExhaustion === 'fallback').length,
+        },
       })
     }
 
@@ -13903,7 +14274,7 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
     [explicitModel, providerId ? `${providerId}/${explicitModel}` : ''],
   )
   const passthroughProjectId = String(
-    matchedPlan?.websiteId || userRow?.subdomain || userRow?.id || '',
+    matchedPlan?.websiteId || userRow?.apiLink || userRow?.id || '',
   ).trim()
   const projectProvidersRaw = passthroughProjectId
     ? getAllSettings()[`projectProviders_${passthroughProjectId}`]

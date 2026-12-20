@@ -47,7 +47,7 @@
       const res = await api.createResellerUser({
         name: title,
         email: parsed.host,
-        subdomain: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
+        apiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
         allowedModels: '*',
         planTier: 'pro',
         tokenBudget: 50_000_000,

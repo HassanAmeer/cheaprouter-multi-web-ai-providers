@@ -121,7 +121,7 @@ Projects page → new project.
 
 - A project is a row in `users` with an email **without `@`**.
 - Its end users live in the same table with emails **containing `@`** and a
-  matching `subdomain`.
+  matching `apiLink`.
 - The sidebar's website selector scopes every project page.
 
 Inside a project you configure:
@@ -197,7 +197,7 @@ Your website backend calls this API to manage its own users.
 Headers:
 
 ```
-X-Website-Id: <project id or subdomain>
+X-Website-Id: <project id or apiLink>
 X-Api-Secret: <per-website secret>
 Content-Type: application/json
 ```
@@ -304,7 +304,7 @@ Rules:
 ## 13. Scaling notes (100+ users per project)
 
 - SQLite WAL handles many readers; keep writes short.
-- Index scoped lookups (`userId`, `subdomain`, `createdAt`, key hash).
+- Index scoped lookups (`userId`, `apiLink`, `createdAt`, key hash).
 - Paginate user, key and usage lists.
 - Do not load an entire project's usage into memory per request.
 - Concurrency limits are in-memory; for multiple instances, use one instance

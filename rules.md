@@ -98,8 +98,8 @@ Generic collections are stored in `resources` (collection + id + JSON data):
 - **Projects/websites are rows in `users`.**
 - Heuristic used by the code: a row whose email has **no `@`** is a
   project/website; a row whose email **has `@`** is an end user.
-- End users belong to a project through their **`subdomain`** field.
-- Website scope resolves a project by **id or subdomain** and then gathers the
+- End users belong to a project through their **`apiLink`** field.
+- Website scope resolves a project by **id or apiLink** and then gathers the
   related user ids.
 - Any query that serves project-scoped data **must** filter by that scope.
   Never return another project's users, keys, plans, grants or usage.

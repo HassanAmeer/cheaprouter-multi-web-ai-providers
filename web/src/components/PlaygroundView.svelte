@@ -204,12 +204,12 @@
     // Exclude top-level project rows (e.g. usr-1 / usr-2 whose email is a domain without '@')
     let list = allUsers.filter((u) => Boolean(u.email && u.email.includes('@')) || u.id.startsWith('usr_'))
     if (scope.selectedWebsiteId !== 'all') {
-      const projSub = scope.activeWebsite?.subdomain || ''
+      const projSub = scope.activeWebsite?.apiLink || ''
       list = list.filter((u) => {
         const uWebsiteId = (u as unknown as { websiteId?: string | null }).websiteId
         return (
-          u.subdomain === scope.selectedWebsiteId ||
-          (projSub && u.subdomain === projSub) ||
+          u.apiLink === scope.selectedWebsiteId ||
+          (projSub && u.apiLink === projSub) ||
           uWebsiteId === scope.selectedWebsiteId
         )
       })

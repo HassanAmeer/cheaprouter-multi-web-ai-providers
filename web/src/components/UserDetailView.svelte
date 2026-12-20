@@ -52,7 +52,7 @@
   // Editable form fields
   let formName = $state('')
   let formEmail = $state('')
-  let formSubdomain = $state('')
+  let formApiLink = $state('')
   let formPlanTier = $state('Free')
   let formPlanActivatedAt = $state('')
   let formPlanExpiresAt = $state('')
@@ -82,7 +82,7 @@
   function hydrateFromUser(u: ResellerUser) {
     formName = u.name || ''
     formEmail = u.email || ''
-    formSubdomain = u.subdomain || ''
+    formApiLink = u.apiLink || ''
     formPlanTier = u.planTier || 'Free'
     formPlanActivatedAt = toDateInput(u.planActivatedAt || u.createdAt)
     formPlanExpiresAt = toDateInput(u.planExpiresAt)
@@ -757,7 +757,7 @@
         id: user.id,
         name: formName.trim(),
         email: formEmail.trim(),
-        subdomain: formSubdomain.trim() || undefined,
+        apiLink: formApiLink.trim() || undefined,
         planTier: formPlanTier,
         planMode: effectivePlanMode,
         planActivatedAt: formPlanActivatedAt

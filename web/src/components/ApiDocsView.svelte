@@ -4,8 +4,8 @@
   // internal/handlers/router.go, grouped by what a client uses it for so a
   // website integrating with the gateway can see the whole a-to-z surface.
   import { onMount } from 'svelte'
-  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Play, X } from 'lucide-svelte'
-  import { api, type APIKey } from '../api/client'
+  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound } from 'lucide-svelte'
+  import { api, type APIKey, type ResellerUser } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
 
   const scope = getWebsiteScope()
@@ -20,12 +20,22 @@
       .catch(() => {
         // Key list is optional for the docs; the card shows a fallback.
       })
+    void api
+      .getResellerUsers()
+      .then((res) => {
+        docsUsers = [...(res.users || [])]
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+          .slice(0, 10)
+      })
+      .catch(() => {
+        // Fall back to the static example when live users are unavailable.
+      })
   })
 
   function resolveProjectBase(site: typeof scope.activeWebsite): string | null {
     if (!site) return null
     const candidates = [
-      site.subdomain?.trim(),
+      site.apiLink?.trim(),
       site.email && !site.email.includes('@') ? site.email.trim() : '',
       site.name?.trim(),
     ]
@@ -190,11 +200,11 @@
 }`,
     'GET /api/external/plans': `{
   "ok": true,
-  "websiteId": "usr-1797596634902",
+  "websiteId": "project-1797596634902",
   "plans": [
     {
       "id": "plan-starter",
-      "websiteId": "usr-1797596634902",
+      "websiteId": "project-1797596634902",
       "name": "Starter",
       "description": "For small apps",
       "period": "monthly",
@@ -215,39 +225,121 @@
     }
   ]
 }`,
-    'GET /api/projects/{project_id}/analytics': `{
+    'GET /api/projects/{project_id}/details': `{
   "ok": true,
   "period": "30d",
   "project": {
-    "id": "usr-1797596634902",
+    "id": "project-1797596634902",
     "name": "Token Deal",
-    "subdomain": "https://api.tokendeal.cloud/v1",
+    "apiLink": "https://api.tokendeal.cloud/v1",
     "plan": "pro",
     "planExpiresAt": null,
     "tokenBudget": 50000000,
     "tokensUsed": 0,
     "rpmLimit": 60
   },
-  "totals": {
-    "requests": 7,
-    "errors": 2,
+  "plans": {
+    "total": 2,
+    "items": [
+      {
+        "id": "plans-1797608347726",
+        "websiteId": "project-1797596634902",
+        "name": "Free",
+        "period": "monthly",
+        "rpmLimit": 2,
+        "limitTokens": 100000
+      },
+      {
+        "id": "plans-1797608347729",
+        "websiteId": "project-1797596634902",
+        "name": "Starter",
+        "period": "monthly",
+        "rpmLimit": 5,
+        "limitTokens": 500000
+      }
+    ]
+  },
+  "analytics": {
+    "combosTotal": 3,
+    "combosActive": 2,
+    "selectedProvidersCount": 3,
+    "connectedProvidersCount": 3,
+    "pipeModelsTotal": 6,
+    "pipeModelsActive": 6,
+    "freeModelsCount": 3,
+    "paidModelsCount": 3,
+    "lowestRateModel": {
+      "id": "glm-5.3-flash",
+      "name": "glm flash",
+      "providerId": "howtofix",
+      "inputPrice": 2,
+      "outputPrice": 2,
+      "combinedRate": 4
+    },
+    "highestRateModel": {
+      "id": "grok-4.7",
+      "name": "grok-4.7",
+      "providerId": "howtofix",
+      "inputPrice": 10,
+      "outputPrice": 20,
+      "combinedRate": 30
+    },
+    "maxContextModel": {
+      "id": "deepseek-v4.1-flash-free",
+      "name": "deepseek-flash-free1",
+      "providerId": "100m",
+      "contextWindow": 10000000
+    },
+    "minContextModel": {
+      "id": "glm-5.3-flash",
+      "name": "glm flash",
+      "providerId": "howtofix",
+      "contextWindow": 1000000
+    },
+    "totalTokens": 1045,
     "promptTokens": 464,
     "completionTokens": 581,
-    "cost": 0
-  },
-  "byApiKey": [
-    {
-      "keyId": "ak_90e42b10-d134-4198-b8d9-fd1dee28f1cc",
-      "name": "Code Work",
-      "keyDisplay": "cr-••••••••••••ae11",
-      "active": true,
-      "requests": 6,
-      "errors": 1,
-      "promptTokens": 464,
-      "completionTokens": 581,
+    "cachedTokens": 0,
+    "cacheHitPct": 0,
+    "totalRequests": 7,
+    "totalErrors": 2,
+    "totalCost": 0,
+    "successRate": 71.4,
+    "topModelByTokens": {
+      "model": "subq/subq-savant-1.4",
+      "tokens": 1045,
+      "requests": 5,
       "cost": 0
-    }
-  ]
+    },
+    "topModels": [],
+    "topProviders": [
+      {
+        "provider": "subq",
+        "tokens": 1045,
+        "requests": 5,
+        "cost": 0,
+        "errors": 0
+      }
+    ],
+    "customProvidersTotal": 0,
+    "customProvidersEnabled": 0,
+    "customProvidersDisabled": 0,
+    "usersTotal": 2,
+    "usersActive": 1,
+    "usersBanned": 1,
+    "apiKeysTotal": 1,
+    "apiKeysActive": 1,
+    "apiKeysDisabled": 0,
+    "planTier": "pro",
+    "planMode": "limited",
+    "rpmLimit": 60,
+    "tokenBudget": 50000000,
+    "budgetUsedTokens": 1045,
+    "budgetUsedPct": 0,
+    "limitsTotal": 6,
+    "limitsActive": 6,
+    "limitsFallback": 0
+  }
 }`,
     'GET /api/users': `{
   "users": [
@@ -261,7 +353,7 @@
       "tokensUsed": 120000,
       "rpmLimit": 60,
       "isBanned": false,
-      "subdomain": "https://api.example.com/v1",
+      "apiLink": "https://api.example.com/v1",
       "keysCount": 2,
       "activeKeysCount": 2,
       "inactiveKeysCount": 0
@@ -278,7 +370,7 @@
     'GET /api/users?id={user_id}': `{
   "ok": true,
   "user": {
-    "id": "usr-1",
+    "id": "project-1",
     "email": "api.freemodel.com",
     "name": "justfree",
     "planTier": "pro",
@@ -288,7 +380,7 @@
     "tokensUsed": 3120000,
     "rpmLimit": 120,
     "isBanned": false,
-    "subdomain": "api.freemodel.com/v1",
+    "apiLink": "api.freemodel.com/v1",
     "keysCount": 1,
     "activeKeysCount": 1,
     "inactiveKeysCount": 0
@@ -375,7 +467,7 @@
       "cost": 0.0002,
       "apiKey": "ak_123",
       "apiKeyId": "ak_123",
-      "userId": "usr-1"
+      "userId": "project-1"
     }
   ],
   "total": 1,
@@ -386,7 +478,7 @@
   "grants": [
     {
       "id": "grant-1735689600-ab12",
-      "userId": "usr-1",
+      "userId": "project-1",
       "model": "*",
       "rpmLimit": 30,
       "bonusTokens": 1000000,
@@ -403,7 +495,7 @@
   "plans": [
     {
       "id": "plan-starter",
-      "websiteId": "usr-1797596634902",
+      "websiteId": "project-1797596634902",
       "name": "Starter",
       "description": "For small apps",
       "period": "monthly",
@@ -423,7 +515,7 @@
       "id": "ak_123",
       "name": "prod-key",
       "keyDisplay": "cr-••••••••••••ae11",
-      "userId": "usr-1",
+      "userId": "project-1",
       "planId": "plan-starter",
       "isActive": 1,
       "rateLimitRpm": 60,
@@ -824,7 +916,7 @@
     },
   ])
 
-  let activeTopTab = $state<'endpoints' | 'web'>('endpoints')
+  let activeTopTab = $state<'endpoints' | 'web'>('web')
   let selectedCategory = $state<string>('')
 
   const webApiGroups: Group[] = $derived([
@@ -832,31 +924,22 @@
       title: 'Project Connecting',
       icon: 'link',
       intro:
-        'To call these APIs you must send your API key. Use `Authorization: Bearer <key>` for gateway routes, and the project secret as `X-Api-Secret` with `X-Website-Id` for the website external API. Keep the key on your server and never expose it in client-side code.',
-      endpoints: [
-        {
-          method: 'GET',
-          path: '/api/external/plans',
-          label: 'Verify project connection',
-          description:
-            'Call this with your project id and project secret to confirm the website is connected before using the rest of the API.',
-          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
-        },
-      ],
+        'For every request, the API key will be needed as authentication. Send it as `Authorization: Bearer <key>`. Keep the key on your server and never expose it in client-side code.',
+      endpoints: [],
     },
     {
       title: 'Project Details',
       icon: 'domain',
       intro:
-        'One JSON API for one project: minimal project details (id, name, subdomain, plan, quota, RPM) plus totals and per-API-key analytics. Filter dates with `period` (today, 7d, 30d, 90d, all). No charts.',
+        'One JSON API for one project: project details (id, name, apiLink, plan, quota, RPM), the plans attached to it and the analytics summary (users, keys, models, combos, providers, tokens, top models/providers). Filter dates with `period` (today, 7d, 30d, 90d, all). No charts.',
       endpoints: [
         {
           method: 'GET',
-          path: '/api/projects/{project_id}/analytics',
-          label: 'Project details + key analytics',
+          path: '/api/projects/{project_id}/details',
+          label: 'Project details + plans + analytics',
           description:
-            'Returns `project` (id, name, subdomain, plan, expiry, token budget/used, RPM), `totals` (requests, errors, prompt/completion tokens, cost) and `byApiKey` (per-key requests, errors, tokens, cost) as JSON.',
-          sample: `curl "${base}/api/projects/PROJECT_ID/analytics?period=30d"`,
+            'Returns `project` (id, name, apiLink, plan, expiry, token budget/used, RPM), `plans` (`total` plus `items`) and `analytics` (free/paid models, min/max price and context, users, banned/active, API keys, custom providers, combos, providers, token usage, success rate, top models/providers) as JSON.',
+          sample: `curl "${base}/api/projects/PROJECT_ID/details?period=30d"`,
         },
       ],
     },
@@ -871,7 +954,7 @@
           path: '/api/users',
           label: 'List users',
           description:
-            'Returns users with plan, quota, usage counters and key counts. End users are rows whose email contains @; project rows have no @.',
+            'Returns users with plan, quota, usage counters and key counts. End users are rows whose email contains @; project rows have no @. The example below shows only the latest 10 users from real syncing data, newest first.',
           sample: `curl ${base}/api/users`,
         },
       ],
@@ -1056,8 +1139,56 @@
   const currentGroup = $derived(
     activeGroups.find((g) => g.title === selectedCategory) ?? activeGroups[0]
   )
+  const endpointsCount = $derived(groups.reduce((n, g) => n + g.endpoints.length, 0))
+  const projectApiCount = $derived(webApiGroups.reduce((n, g) => n + g.endpoints.length, 0))
 
   const visibleEndpoints = $derived(currentGroup?.endpoints ?? [])
+
+  let docsUsers = $state<ResellerUser[]>([])
+
+  const latestUsersExample = $derived.by(() => {
+    if (docsUsers.length === 0) return ''
+    return JSON.stringify(
+      {
+        users: docsUsers.map((u) => ({
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          planTier: u.planTier,
+          planExpiresAt: u.planExpiresAt || null,
+          tokenBudget: Number(u.tokenBudget || 0),
+          tokensUsed: Number(u.tokensUsed || 0),
+          rpmLimit: Number(u.rpmLimit || 0),
+          isBanned: Boolean(u.isBanned),
+          apiLink: u.apiLink || '',
+          keysCount: Number(u.keysCount || 0),
+          activeKeysCount: Number(u.activeKeysCount || 0),
+          inactiveKeysCount: Number(u.inactiveKeysCount || 0),
+          createdAt: u.createdAt,
+        })),
+      },
+      null,
+      2,
+    )
+  })
+
+  // Prefer the project the user is actually looking at so examples show real
+  // ids and API links instead of placeholder domains.
+  const exampleProject = $derived(scope.activeWebsite || scope.websites[0] || null)
+
+  function realExample(text: string): string {
+    const site = exampleProject
+    if (!site || !text) return text
+    const link = String(site.apiLink || '').trim().replace(/\/+$/, '')
+    if (!link) return text
+    return text
+      .replaceAll('https://api.example.com/v1', link)
+      .replaceAll('api.freemodel.com/v1', link.replace(/^https?:\/\//, ''))
+      .replaceAll('https://api.tokendeal.cloud/v1', link)
+      .replaceAll('"project-1"', JSON.stringify(site.id))
+      .replaceAll('"api.freemodel.com"', JSON.stringify(site.email || site.name || ''))
+      .replaceAll('"justfree"', JSON.stringify(site.name || 'Project'))
+  }
 
   function switchTopTab(tab: 'endpoints' | 'web') {
     activeTopTab = tab
@@ -1129,17 +1260,6 @@
     }
   }
 
-  // ── Inline API tester ────────────────────────────────────────────────
-  // Every docs card gets a Test button. The response is always rendered as
-  // JSON: real JSON bodies are pretty-printed, anything else is wrapped in a
-  // small JSON envelope so binary/text responses stay readable too.
-  let testKey = $state<string | null>(null)
-  let testUrl = $state('')
-  let testBody = $state('')
-  let testStatus = $state<number | null>(null)
-  let testResponse = $state('')
-  let testError = $state('')
-  let testLoading = $state(false)
   let examplesOpen = $state<Record<string, boolean>>({})
 
   function prettyJson(text: string): string {
@@ -1163,85 +1283,68 @@
       .replace(/\\'/g, "'")
   }
 
-  function openTest(ep: Endpoint) {
-    const id = ep.method + ep.path
-    if (testKey === id) {
-      testKey = null
-      return
+  // Docs show the request as JSON instead of curl: method, full URL, headers
+  // and (when the endpoint has one) the parsed JSON body.
+  function requestJson(ep: Endpoint): string {
+    const body = sampleBody(ep.sample)
+    const projectId = exampleProject?.id || '<PROJECT_ID>'
+    const headers: Record<string, string> = ep.path.startsWith('/api/external/')
+      ? { 'X-Website-Id': projectId, 'X-Api-Secret': '<PROJECT_SECRET>' }
+      : { Authorization: 'Bearer <API_KEY>' }
+    const request: Record<string, unknown> = {
+      method: ep.method,
+      url: `${base}${ep.path}`,
+      headers,
     }
-    testKey = id
-    testUrl = `${base}${ep.path}`
-    testBody = sampleBody(ep.sample)
-    testStatus = null
-    testResponse = ''
-    testError = ''
+    if (body.trim()) {
+      headers['Content-Type'] = 'application/json'
+      try {
+        request.body = JSON.parse(body)
+      } catch {
+        request.body = body
+      }
+    }
+    return JSON.stringify(request, null, 2)
   }
 
-  async function sendTest(ep: Endpoint) {
-    testLoading = true
-    testError = ''
-    testStatus = null
-    testResponse = ''
-    try {
-      const sendsBody = !['GET', 'DELETE'].includes(ep.method) && testBody.trim() !== ''
-      const res = await fetch(testUrl, {
-        method: ep.method,
-        credentials: 'include',
-        headers: sendsBody ? { 'Content-Type': 'application/json' } : undefined,
-        body: sendsBody ? testBody : undefined,
-      })
-      testStatus = res.status
-      const contentType = res.headers.get('content-type') || ''
-      if (contentType.includes('json')) {
-        testResponse = JSON.stringify(await res.json(), null, 2)
-      } else if (contentType.startsWith('text/') || contentType.includes('xml')) {
-        const text = await res.text()
-        testResponse = JSON.stringify(
-          { status: res.status, contentType, body: text.slice(0, 4000) },
-          null,
-          2,
-        )
-      } else {
-        const bytes = (await res.arrayBuffer()).byteLength
-        testResponse = JSON.stringify(
-          {
-            status: res.status,
-            contentType: contentType || 'unknown',
-            bytes,
-            note: 'Binary response - body not shown',
-          },
-          null,
-          2,
-        )
-      }
-    } catch (error) {
-      testError = error instanceof Error ? error.message : String(error)
-    } finally {
-      testLoading = false
-    }
-  }
 </script>
 
 <div class="space-y-5">
-  <!-- Top 2 Tabs: API Endpoints | project: resell to website -->
+  <!-- Top 2 Tabs: project: resell to website | API Endpoints (right) -->
   <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
     <button
       type="button"
-      onclick={() => switchTopTab('endpoints')}
-      class="px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer {activeTopTab === 'endpoints'
+      onclick={() => switchTopTab('web')}
+      class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer {activeTopTab === 'web'
         ? 'bg-primary text-white'
         : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
     >
-      API Endpoints
+      <span
+        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold {activeTopTab ===
+        'web'
+          ? 'bg-white/20 text-white'
+          : 'bg-surface-2 text-text-muted'}"
+      >
+        {projectApiCount}
+      </span>
+      project: resell to website
     </button>
     <button
       type="button"
-      onclick={() => switchTopTab('web')}
-      class="px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer {activeTopTab === 'web'
+      onclick={() => switchTopTab('endpoints')}
+      class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer {activeTopTab === 'endpoints'
         ? 'bg-primary text-white'
         : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
     >
-      project: resell to website
+      <span
+        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold {activeTopTab ===
+        'endpoints'
+          ? 'bg-white/20 text-white'
+          : 'bg-surface-2 text-text-muted'}"
+      >
+        {endpointsCount}
+      </span>
+      API Endpoints
     </button>
   </div>
 
@@ -1323,14 +1426,21 @@
               {/if}
               Click the eye to reveal the key, or copy it directly.
             </p>
+            <p class="text-[11px] text-text-muted">
+              For every request, the API key is required as authentication:
+              <code class="font-code text-brand-300">Authorization: Bearer &lt;key&gt;</code>
+            </p>
           </div>
         {/if}
 
         <div class="space-y-3">
           {#each visibleEndpoints as ep (ep.path + ep.method)}
             {@const exampleId = ep.method + ep.path}
-            {@const payloadExample = !['GET', 'DELETE'].includes(ep.method) ? sampleBody(ep.sample) : ''}
-            {@const responseExample = RESPONSE_EXAMPLES[`${ep.method} ${ep.path}`] || ''}
+            {@const payloadExample = !['GET', 'DELETE'].includes(ep.method) ? realExample(sampleBody(ep.sample)) : ''}
+            {@const responseExample =
+              ep.method === 'GET' && ep.path === '/api/users' && latestUsersExample
+                ? latestUsersExample
+                : realExample(RESPONSE_EXAMPLES[`${ep.method} ${ep.path}`] || '')}
             <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1349,22 +1459,13 @@
               </div>
               <p class="text-xs text-text-muted">{ep.description}</p>
               <div class="relative">
-                <pre class="overflow-x-auto rounded-lg border border-border-subtle bg-black/30 p-3 font-code text-[11px] leading-relaxed text-text-muted">{ep.sample}</pre>
+                <pre class="overflow-x-auto rounded-lg border border-border-subtle bg-black/30 p-3 font-code text-[11px] leading-relaxed text-text-muted">{requestJson(
+                  ep,
+                )}</pre>
                 <div class="absolute top-2 right-2 flex items-center gap-1">
                   <button
                     type="button"
-                    onclick={() => openTest(ep)}
-                    class="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
-                  >
-                    {#if testKey === ep.method + ep.path}
-                      <X class="h-3 w-3" /> Close
-                    {:else}
-                      <Play class="h-3 w-3" /> Test
-                    {/if}
-                  </button>
-                  <button
-                    type="button"
-                    onclick={() => copy(ep.sample, ep.path + ep.method)}
+                    onclick={() => copy(requestJson(ep), ep.path + ep.method)}
                     class="px-2 py-1 rounded text-[10px] font-medium bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
                   >
                     {copied === ep.path + ep.method ? 'Copied' : 'Copy'}
@@ -1415,53 +1516,6 @@
                         </div>
                       {/if}
                     </div>
-                  {/if}
-                </div>
-              {/if}
-              {#if testKey === ep.method + ep.path}
-                <div class="rounded-lg border border-border-subtle bg-black/20 p-3 space-y-2">
-                  <div class="flex items-center gap-2">
-                    <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {ep.method === 'GET'
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : ep.method === 'DELETE'
-                        ? 'bg-red-500/15 text-red-400'
-                        : 'bg-blue-500/15 text-blue-400'}">{ep.method}</span>
-                    <input
-                      bind:value={testUrl}
-                      class="min-w-0 flex-1 rounded-md border border-border-subtle bg-surface px-2 py-1 font-code text-[11px] text-text-main outline-none focus:border-primary"
-                      spellcheck="false"
-                    />
-                  </div>
-                  {#if !['GET', 'DELETE'].includes(ep.method)}
-                    <textarea
-                      bind:value={testBody}
-                      rows="4"
-                      placeholder="JSON request body"
-                      class="w-full rounded-md border border-border-subtle bg-surface px-2 py-1 font-code text-[11px] text-text-main outline-none focus:border-primary"
-                      spellcheck="false"
-                    ></textarea>
-                  {/if}
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={testLoading}
-                      onclick={() => sendTest(ep)}
-                      class="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[10px] font-semibold bg-primary/15 text-primary hover:bg-primary/25 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Play class="h-3 w-3" /> {testLoading ? 'Sending…' : 'Send'}
-                    </button>
-                    {#if testStatus !== null}
-                      <span class="text-[10px] font-semibold {testStatus < 400 ? 'text-emerald-400' : 'text-red-400'}">
-                        HTTP {testStatus}
-                      </span>
-                    {/if}
-                    <span class="text-[10px] text-text-muted">Replace {"{placeholders}"} in the URL first.</span>
-                  </div>
-                  {#if testError}
-                    <p class="text-[11px] text-red-400">{testError}</p>
-                  {/if}
-                  {#if testResponse}
-                    <pre class="max-h-72 overflow-auto rounded-md border border-border-subtle bg-black/40 p-2 font-code text-[11px] leading-relaxed text-text-muted">{testResponse}</pre>
                   {/if}
                 </div>
               {/if}

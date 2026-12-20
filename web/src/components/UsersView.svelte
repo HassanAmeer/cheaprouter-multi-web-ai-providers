@@ -321,11 +321,11 @@
     // Only count end-users (with '@' email), excluding top-level project/website rows
     let list = users.filter((u) => Boolean(u.email && u.email.includes('@')))
     if (scope.selectedWebsiteId !== 'all') {
-      const projSub = scope.activeWebsite?.subdomain || ''
+      const projSub = scope.activeWebsite?.apiLink || ''
       list = list.filter(
         (u) =>
-          u.subdomain === scope.selectedWebsiteId ||
-          (projSub && u.subdomain === projSub),
+          u.apiLink === scope.selectedWebsiteId ||
+          (projSub && u.apiLink === projSub),
       )
     }
     return list
@@ -343,7 +343,7 @@
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
-        [u.id, u.name, u.email, u.subdomain, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+        [u.id, u.name, u.email, u.apiLink, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
       )
     }
     if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
@@ -532,12 +532,12 @@
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '.')
           .replace(/^\.+|\.+$/g, '')
-        const projectLink = scope.activeWebsite?.subdomain || scope.activeWebsite?.email || ''
+        const projectLink = scope.activeWebsite?.apiLink || scope.activeWebsite?.email || ''
         const payload: Partial<ResellerUser> = {
           id: newId,
           name: formName.trim(),
           email: `${slug || newId}@user.local`,
-          subdomain: projectLink,
+          apiLink: projectLink,
           planTier: chosenPlan?.name || formPlanTier || 'Free',
           planActivatedAt: nowIso,
           planExpiresAt: expiresAt,
@@ -951,7 +951,7 @@
         </thead>
         <tbody>
           {#each paginatedUsers as u (u.id)}
-            {@const webLink = u.subdomain || (u.email && !u.email.includes('@') ? u.email : '')}
+            {@const webLink = u.apiLink || (u.email && !u.email.includes('@') ? u.email : '')}
             {@const planUsage = getUserPlanUsageSummary(u)}
             <tr
               class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40 cursor-pointer"
@@ -1166,7 +1166,7 @@
               {scope.activeWebsite?.name || 'All Projects (Global)'}
             </div>
             <div class="font-code text-[11px] text-brand-400 truncate">
-              {scope.activeWebsite?.subdomain || scope.activeWebsite?.email || 'No project link selected'}
+              {scope.activeWebsite?.apiLink || scope.activeWebsite?.email || 'No project link selected'}
             </div>
           </div>
         </div>
