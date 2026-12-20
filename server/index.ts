@@ -156,8 +156,40 @@ const journalRow = db.query('PRAGMA journal_mode;').get() as { journal_mode?: st
 const journalMode = journalRow?.journal_mode || 'unknown'
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    apiLink TEXT NOT NULL DEFAULT '',
+    isBanned INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    projectId TEXT REFERENCES projects(id),
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    period TEXT NOT NULL DEFAULT 'monthly',
+    limitMicros INTEGER NOT NULL DEFAULT 0,
+    limitTokens INTEGER NOT NULL DEFAULT 0,
+    rpmLimit INTEGER NOT NULL DEFAULT 0,
+    concurrencyLimit INTEGER NOT NULL DEFAULT 0,
+    alertPct INTEGER NOT NULL DEFAULT 80,
+    hardCutoff INTEGER NOT NULL DEFAULT 0,
+    isRecommended INTEGER NOT NULL DEFAULT 0,
+    allowedModels TEXT,
+    modelRules TEXT,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_plans_project_id ON plans(projectId);
+
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
+    projectId TEXT REFERENCES projects(id),
     email TEXT NOT NULL,
     name TEXT NOT NULL,
     planTier TEXT NOT NULL DEFAULT 'free',
@@ -294,6 +326,97 @@ db.exec(`
   const hasApiLink = userColumns.some((c) => c.name === 'apiLink')
   if (hasSubdomain && !hasApiLink) {
     db.exec('ALTER TABLE users RENAME COLUMN subdomain TO apiLink')
+  }
+  const hasProjectId = userColumns.some((c) => c.name === 'projectId')
+  if (!hasProjectId) {
+    db.exec('ALTER TABLE users ADD COLUMN projectId TEXT REFERENCES projects(id)')
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_users_project_id ON users(projectId)')
+
+  // Backfill dedicated `projects` table from legacy project rows in `users`
+  // and link end-users via `users.projectId` instead of raw `apiLink` strings.
+  const normLink = (v: unknown) =>
+    String(v || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/v1\/?$/, '')
+      .replace(/\/+$/, '')
+
+  const legacyProjectRows = db
+    .query("SELECT id, name, email, apiLink, isBanned, createdAt, updatedAt FROM users WHERE id LIKE 'project-%' OR (email IS NOT NULL AND email <> '' AND email NOT LIKE '%@%')")
+    .all() as Array<Record<string, unknown>>
+  const upsertProject = db.prepare(`
+    INSERT OR IGNORE INTO projects (id, name, email, apiLink, isBanned, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `)
+  const linkToProjectId = new Map<string, string>()
+  for (const p of legacyProjectRows) {
+    const pid = String(p.id || '')
+    if (!pid) continue
+    upsertProject.run(
+      pid,
+      String(p.name || ''),
+      String(p.email || ''),
+      String(p.apiLink || ''),
+      Number(p.isBanned || 0),
+      String(p.createdAt || new Date().toISOString()),
+      String(p.updatedAt || new Date().toISOString()),
+    )
+    const nl = normLink(p.apiLink) || normLink(p.email)
+    if (nl) linkToProjectId.set(nl, pid)
+  }
+  const allProjects = db.query('SELECT id, apiLink, email FROM projects').all() as Array<Record<string, unknown>>
+  for (const p of allProjects) {
+    const pid = String(p.id || '')
+    const nl = normLink(p.apiLink) || normLink(p.email)
+    if (pid && nl) linkToProjectId.set(nl, pid)
+  }
+  const unlinkedUsers = db
+    .query("SELECT id, apiLink FROM users WHERE projectId IS NULL AND id NOT LIKE 'project-%' AND email LIKE '%@%'")
+    .all() as Array<{ id: string; apiLink?: string }>
+  const setUserProject = db.prepare('UPDATE users SET projectId = ? WHERE id = ?')
+  for (const u of unlinkedUsers) {
+    const pid = linkToProjectId.get(normLink(u.apiLink))
+    if (pid) setUserProject.run(pid, u.id)
+  }
+
+  // Backfill dedicated `plans` table from legacy `resources` rows (collection = 'plans').
+  const legacyPlanRows = db
+    .query("SELECT id, data FROM resources WHERE collection = 'plans'")
+    .all() as Array<{ id: string; data: string }>
+  const upsertPlan = db.prepare(`
+    INSERT OR IGNORE INTO plans (
+      id, projectId, name, description, period, limitMicros, limitTokens,
+      rpmLimit, concurrencyLimit, alertPct, hardCutoff,
+      isRecommended, allowedModels, modelRules, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  for (const row of legacyPlanRows) {
+    try {
+      const p = JSON.parse(row.data) as Record<string, unknown>
+      const nowIso = new Date().toISOString()
+      upsertPlan.run(
+        String(p.id || row.id),
+        p.websiteId ? String(p.websiteId) : p.projectId ? String(p.projectId) : null,
+        String(p.name || ''),
+        String(p.description || ''),
+        String(p.period || 'monthly'),
+        Number(p.limitMicros || 0),
+        Number(p.limitTokens || 0),
+        Number(p.rpmLimit || 0),
+        Number(p.concurrencyLimit || 0),
+        Number(p.alertPct ?? 80),
+        p.hardCutoff ? 1 : 0,
+        p.isRecommended ? 1 : 0,
+        Array.isArray(p.allowedModels) ? JSON.stringify(p.allowedModels) : null,
+        Array.isArray(p.modelRules) ? JSON.stringify(p.modelRules) : null,
+        String(p.createdAt || nowIso),
+        String(p.updatedAt || nowIso),
+      )
+    } catch {
+      // skip malformed legacy row
+    }
   }
 }
 
@@ -1470,22 +1593,35 @@ function listUsersWithStats() {
   const customProviderRows = db
     .query("SELECT collection, data FROM resources WHERE collection LIKE 'user-custom-providers:%'")
     .all() as Array<{ collection: string; data: string }>
-  const customProvCountMap = new Map<string, { active: number; inactive: number }>()
+  const customProvCountMap = new Map<string, { active: number; inactive: number; items: Array<Record<string, unknown>> }>()
   for (const row of customProviderRows) {
     const uid = row.collection.slice('user-custom-providers:'.length)
     if (!uid) continue
-    const entry = customProvCountMap.get(uid) ?? { active: 0, inactive: 0 }
+    const entry = customProvCountMap.get(uid) ?? { active: 0, inactive: 0, items: [] }
     try {
-      const parsed = parseResourceData(row.data) as { isActive?: number | boolean }
-      if (parsed.isActive === 0 || parsed.isActive === false) {
-        entry.inactive += 1
-      } else {
-        entry.active += 1
-      }
+      const parsed = parseResourceData(row.data) as Record<string, unknown>
+      const isActive = parsed.isActive !== 0 && parsed.isActive !== false
+      if (isActive) entry.active += 1
+      else entry.inactive += 1
+      entry.items.push({
+        id: String(parsed.id || ''),
+        name: String(parsed.name || parsed.provider || ''),
+        baseUrl: String(parsed.baseUrl || ''),
+        isActive,
+      })
     } catch {
       entry.active += 1
     }
     customProvCountMap.set(uid, entry)
+  }
+
+  const allPlans = listResourceData('plans')
+  const planByNameOrId = new Map<string, Record<string, unknown>>()
+  for (const p of allPlans) {
+    const pid = String(p.id || '').trim().toLowerCase()
+    const pname = String(p.name || '').trim().toLowerCase()
+    if (pid) planByNameOrId.set(pid, p)
+    if (pname) planByNameOrId.set(pname, p)
   }
 
   const users = rows.map((u) => {
@@ -1494,17 +1630,45 @@ function listUsersWithStats() {
     const projectId = isProjectIdentity(u.email, u.apiLink)
       ? String(u.id)
       : projectIdByKey.get(normalizeWebsiteKey(u.apiLink)) || null
+    const parsedAllowedModels =
+      typeof u.allowedModels === 'string' && u.allowedModels ? JSON.parse(u.allowedModels) : undefined
+    const parsedModelLimits =
+      typeof u.modelLimits === 'string' && u.modelLimits ? JSON.parse(u.modelLimits) : undefined
+    const tokenBudget = Number(u.tokenBudget || 0)
+    const tokensUsed = Number(u.tokensUsed || 0)
+    const tokensRemaining = tokenBudget > 0 ? Math.max(0, tokenBudget - tokensUsed) : null
+    const matchedPlan = planByNameOrId.get(String(u.planTier || '').trim().toLowerCase()) || null
+    const activeCp = cpCounts?.active ?? 0
+    const inactiveCp = cpCounts?.inactive ?? 0
+    const totalKeys = counts?.total ?? 0
+    const activeKeys = counts?.active ?? 0
+    const inactiveKeys = counts?.inactive ?? 0
+    const allowedModelsList = Array.isArray(parsedAllowedModels) ? parsedAllowedModels : []
     return {
       ...u,
       projectId,
       isBanned: Boolean(u.isBanned),
-      allowedModels: typeof u.allowedModels === 'string' && u.allowedModels ? JSON.parse(u.allowedModels) : undefined,
-      modelLimits: typeof u.modelLimits === 'string' && u.modelLimits ? JSON.parse(u.modelLimits) : undefined,
-      keysCount: counts?.total ?? 0,
-      activeKeysCount: counts?.active ?? 0,
-      inactiveKeysCount: counts?.inactive ?? 0,
-      activeCustomProvidersCount: cpCounts?.active ?? 0,
-      inactiveCustomProvidersCount: cpCounts?.inactive ?? 0,
+      allowedModels: parsedAllowedModels,
+      modelLimits: parsedModelLimits,
+      totalAllowedModels: allowedModelsList.length,
+      tokensRemaining,
+      plan: matchedPlan,
+      apiKeys: {
+        total: totalKeys,
+        active: activeKeys,
+        inactive: inactiveKeys,
+      },
+      customProviders: {
+        total: activeCp + inactiveCp,
+        active: activeCp,
+        inactive: inactiveCp,
+        items: cpCounts?.items ?? [],
+      },
+      keysCount: totalKeys,
+      activeKeysCount: activeKeys,
+      inactiveKeysCount: inactiveKeys,
+      activeCustomProvidersCount: activeCp,
+      inactiveCustomProvidersCount: inactiveCp,
     }
   })
 
@@ -11382,7 +11546,8 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
     if (pathname.startsWith('/api/projects/') && pathname.endsWith('/details') && method === 'GET') {
       const projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/details'.length))
       if (!projectId) return json({ error: 'project id required' }, 400)
-      const projectRow = db.query('SELECT * FROM users WHERE id = ?').get(projectId) as Record<string, unknown> | null
+      const projectRow = (db.query('SELECT * FROM projects WHERE id = ?').get(projectId) ||
+        db.query('SELECT * FROM users WHERE id = ?').get(projectId)) as Record<string, unknown> | null
       if (!projectRow) return json({ error: 'project not found' }, 404)
 
       const period = url.searchParams.get('period') || '30d'
@@ -11626,6 +11791,16 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         (plan) => !plan.websiteId || String(plan.websiteId) === projectId,
       )
 
+      const customProviderNodes = listResourceData('provider-nodes').map((node) => ({
+        id: String(node.id || ''),
+        name: String(node.name || node.prefix || node.id || ''),
+        prefix: String(node.prefix || ''),
+        baseUrl: String(node.baseUrl || ''),
+        isActive: node.isActive !== false && node.enabled !== false,
+        modelsCount: Array.isArray(node.modelIds) ? node.modelIds.length : 0,
+      }))
+      const customProvidersActive = customProviderNodes.filter((p) => p.isActive).length
+
       return json({
         ok: true,
         period,
@@ -11633,15 +11808,15 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           id: String(projectRow.id || ''),
           name: String(projectRow.name || ''),
           apiLink: String(projectRow.apiLink || ''),
-          plan: planTier,
-          planExpiresAt: projectRow.planExpiresAt ? String(projectRow.planExpiresAt) : null,
-          tokenBudget,
-          tokensUsed: Number(projectRow.tokensUsed || 0),
-          rpmLimit,
         },
         plans: {
           total: plans.length,
           items: plans,
+        },
+        customProviders: {
+          total: customProviderNodes.length,
+          active: customProvidersActive,
+          items: customProviderNodes,
         },
         analytics: {
           combosTotal: projectCombos.length,

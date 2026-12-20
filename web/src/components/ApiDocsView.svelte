@@ -231,12 +231,7 @@
   "project": {
     "id": "project-1797596634902",
     "name": "Token Deal",
-    "apiLink": "https://api.tokendeal.cloud/v1",
-    "plan": "pro",
-    "planExpiresAt": null,
-    "tokenBudget": 50000000,
-    "tokensUsed": 0,
-    "rpmLimit": 60
+    "apiLink": "https://api.tokendeal.cloud/v1"
   },
   "plans": {
     "total": 2,
@@ -930,14 +925,14 @@
       title: 'Project Details',
       icon: 'domain',
       intro:
-        'One JSON API for one project: project details (id, name, apiLink, plan, quota, RPM), the plans attached to it and the analytics summary (users, keys, models, combos, providers, tokens, top models/providers). Filter dates with `period` (today, 7d, 30d, 90d, all). No charts.',
+        'One JSON API for one project: project details (id, name, apiLink), the plans attached to it and the analytics summary (users, keys, models, combos, providers, tokens, top models/providers). Filter dates with `period` (today, 7d, 30d, 90d, all). No charts.',
       endpoints: [
         {
           method: 'GET',
           path: '/api/projects/{project_id}/details',
           label: 'Project details + plans + analytics',
           description:
-            'Returns `project` (id, name, apiLink, plan, expiry, token budget/used, RPM), `plans` (`total` plus `items`) and `analytics` (free/paid models, min/max price and context, users, banned/active, API keys, custom providers, combos, providers, token usage, success rate, top models/providers) as JSON.',
+            'Returns `project` (id, name, apiLink), `plans` (`total` plus `items`) and `analytics` (free/paid models, min/max price and context, users, banned/active, API keys, custom providers, combos, providers, token usage, success rate, top models/providers) as JSON.',
           sample: `curl "${base}/api/projects/PROJECT_ID/details?period=30d"`,
         },
       ],
@@ -1143,26 +1138,118 @@
   const visibleEndpoints = $derived(currentGroup?.endpoints ?? [])
 
   let docsUsers = $state<ResellerUser[]>([])
+  let projectDetailsExample = $state('')
+  let singleUserDetailExample = $state('')
+  let singleUserStatsExample = $state('')
+  let singleUserRequestsExample = $state('')
+  let singleUserGrantsExample = $state('')
+
+  const latestUser = $derived.by(() => {
+    const filtered =
+      scope.selectedWebsiteId === 'all'
+        ? docsUsers
+        : docsUsers.filter((u) => u.projectId === scope.selectedWebsiteId)
+    return filtered[0] ?? docsUsers[0] ?? null
+  })
+
+  $effect(() => {
+    const userId = latestUser?.id
+    if (!userId) {
+      singleUserDetailExample = ''
+      singleUserStatsExample = ''
+      singleUserRequestsExample = ''
+      singleUserGrantsExample = ''
+      return
+    }
+    const controller = new AbortController()
+    const opts = { signal: controller.signal }
+    const q = encodeURIComponent(userId)
+
+    fetch(`/api/users?id=${q}`, opts)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && !controller.signal.aborted) singleUserDetailExample = JSON.stringify(d, null, 2) })
+      .catch(() => {})
+
+    fetch(`/api/usage/stats?userId=${q}&period=30d`, opts)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && !controller.signal.aborted) singleUserStatsExample = JSON.stringify(d, null, 2) })
+      .catch(() => {})
+
+    fetch(`/api/usage/request-details?userId=${q}&window=30d&limit=50&offset=0`, opts)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && !controller.signal.aborted) singleUserRequestsExample = JSON.stringify(d, null, 2) })
+      .catch(() => {})
+
+    fetch(`/api/users/${q}/grants`, opts)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && !controller.signal.aborted) singleUserGrantsExample = JSON.stringify(d, null, 2) })
+      .catch(() => {})
+
+    return () => controller.abort()
+  })
+
+  $effect(() => {
+    const projectId = exampleProject?.id
+    if (!projectId) {
+      projectDetailsExample = ''
+      return
+    }
+    const controller = new AbortController()
+    fetch(`/api/projects/${encodeURIComponent(projectId)}/details?period=30d`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && !controller.signal.aborted) {
+          projectDetailsExample = JSON.stringify(data, null, 2)
+        }
+      })
+      .catch(() => {
+        // Fall back to the static example when live project details are unavailable.
+      })
+    return () => controller.abort()
+  })
 
   const latestUsersExample = $derived.by(() => {
-    if (docsUsers.length === 0) return ''
+    const filtered =
+      scope.selectedWebsiteId === 'all'
+        ? docsUsers
+        : docsUsers.filter((u) => u.projectId === scope.selectedWebsiteId)
+    const list = filtered.length > 0 ? filtered : docsUsers
+    if (list.length === 0) return ''
     return JSON.stringify(
       {
-        users: docsUsers.map((u) => ({
+        users: list.map((u) => ({
           id: u.id,
+          projectId: u.projectId || null,
           email: u.email,
           name: u.name,
           planTier: u.planTier,
+          plan: (u as Record<string, unknown>).plan || null,
+          planActivatedAt: u.planActivatedAt || null,
           planExpiresAt: u.planExpiresAt || null,
           tokenBudget: Number(u.tokenBudget || 0),
           tokensUsed: Number(u.tokensUsed || 0),
+          tokensRemaining: (u as Record<string, unknown>).tokensRemaining ?? null,
           rpmLimit: Number(u.rpmLimit || 0),
           isBanned: Boolean(u.isBanned),
           apiLink: u.apiLink || '',
-          keysCount: Number(u.keysCount || 0),
-          activeKeysCount: Number(u.activeKeysCount || 0),
-          inactiveKeysCount: Number(u.inactiveKeysCount || 0),
+          allowedModels: u.allowedModels || null,
+          totalAllowedModels: Number((u as Record<string, unknown>).totalAllowedModels || 0),
+          modelLimits: u.modelLimits || null,
+          apiKeys: (u as Record<string, unknown>).apiKeys || {
+            total: Number(u.keysCount || 0),
+            active: Number(u.activeKeysCount || 0),
+            inactive: Number(u.inactiveKeysCount || 0),
+          },
+          customProviders: (u as Record<string, unknown>).customProviders || {
+            total: 0,
+            active: 0,
+            inactive: 0,
+            items: [],
+          },
           createdAt: u.createdAt,
+          updatedAt: (u as Record<string, unknown>).updatedAt || null,
         })),
       },
       null,
@@ -1435,6 +1522,16 @@
             {@const responseExample =
               ep.method === 'GET' && ep.path === '/api/users' && latestUsersExample
                 ? latestUsersExample
+                : ep.method === 'GET' && ep.path === '/api/projects/{project_id}/details' && projectDetailsExample
+                ? projectDetailsExample
+                : ep.method === 'GET' && ep.path === '/api/users?id={user_id}' && singleUserDetailExample
+                ? singleUserDetailExample
+                : ep.method === 'GET' && ep.path === '/api/usage/stats' && singleUserStatsExample
+                ? singleUserStatsExample
+                : ep.method === 'GET' && ep.path === '/api/usage/request-details' && singleUserRequestsExample
+                ? singleUserRequestsExample
+                : ep.method === 'GET' && ep.path === '/api/users/{user_id}/grants' && singleUserGrantsExample
+                ? singleUserGrantsExample
                 : realExample(RESPONSE_EXAMPLES[`${ep.method} ${ep.path}`] || '')}
             <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
