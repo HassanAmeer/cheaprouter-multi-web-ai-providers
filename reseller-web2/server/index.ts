@@ -46,6 +46,8 @@ import {
   gatewayConfigured,
   gatewayCreateKey,
   gatewayModels,
+  gatewayRevokeKey,
+  gatewayAssignPlan,
   gatewaySyncUser,
 } from './gateway'
 
@@ -439,11 +441,23 @@ route('POST', '/api/auth/register', 'none', async (req) => {
   let gatewayWarning = ''
   const config = gatewayConfig()
   if (gatewayConfigured(config)) {
-    const sync = await gatewaySyncUser({ email, name, plan: plan?.name })
+    const sync = await gatewaySyncUser({
+      email,
+      name,
+      plan: plan?.name,
+      planTier: plan?.name,
+      tokenBudget: plan?.monthly_tokens ?? 0,
+      rpmLimit: plan?.rpm ?? 0,
+    })
     const gatewayUserId = sync.data?.userId || sync.data?.user?.id || sync.data?.id
     if (sync.ok && gatewayUserId) {
       run('UPDATE users SET gateway_user_id = ? WHERE id = ?', gatewayUserId, userId)
-      const created = await gatewayCreateKey(gatewayUserId, 'Default')
+      // Reuse the reseller key so the same `rw2_` key authenticates against
+      // both this website and the main router's OpenAI-compatible API.
+      const created = await gatewayCreateKey(gatewayUserId, 'Default', key, {
+        rateLimitRpm: plan?.rpm,
+        tokenQuota: plan?.monthly_tokens,
+      })
       if (!created.ok) gatewayWarning = created.error || 'Gateway key was not created'
     } else {
       gatewayWarning = sync.error || 'Gateway user sync failed'
@@ -546,16 +560,30 @@ route('POST', '/api/user/keys', 'user', async (req, _params, ctx) => {
   }
   const body = await readBody(req)
   const { row, key } = createApiKey(user.id, str(body.name, 'API key'))
+  let gatewayWarning = ''
+  if (user.gateway_user_id && gatewayConfigured()) {
+    const created = await gatewayCreateKey(user.gateway_user_id, row.name, key, {
+      rateLimitRpm: plan?.rpm,
+      tokenQuota: plan?.monthly_tokens,
+    })
+    if (!created.ok) gatewayWarning = created.error || 'Gateway key was not created'
+  }
   return json(
-    { key, apiKey: publicKey(row), notice: 'Save this key now. It is shown in full only once.' },
+    {
+      key,
+      apiKey: publicKey(row),
+      notice: 'Save this key now. It is shown in full only once.',
+      gatewayWarning,
+    },
     201,
   )
 })
 
-route('POST', '/api/user/keys/:id/rotate', 'user', (_req, params, ctx) => {
+route('POST', '/api/user/keys/:id/rotate', 'user', async (_req, params, ctx) => {
   const user = ctx.user as UserRow
   const row = get<ApiKeyRow>('SELECT * FROM api_keys WHERE id = ? AND user_id = ?', params[0], user.id)
   if (!row) return fail('API key not found', 404)
+  const oldKey = decryptSecret(row.key_enc)
   const bytes = new Uint8Array(32)
   getRandomValues(bytes)
   const key = `rw2_${Buffer.from(bytes).toString('base64url')}`
@@ -567,10 +595,26 @@ route('POST', '/api/user/keys/:id/rotate', 'user', (_req, params, ctx) => {
     key.slice(-4),
     row.id,
   )
+  // Keep the router in sync with the rotated key. The previous router key is
+  // left untouched because the external API has no revoke endpoint yet.
+  let gatewayWarning = ''
+  if (user.gateway_user_id && gatewayConfigured()) {
+    const plan = userPlan(user)
+    const created = await gatewayCreateKey(user.gateway_user_id, row.name, key, {
+      rateLimitRpm: plan?.rpm,
+      tokenQuota: plan?.monthly_tokens,
+    })
+    if (!created.ok) gatewayWarning = created.error || 'Gateway key was not created'
+    else {
+      const revoked = await gatewayRevokeKey(user.gateway_user_id, oldKey)
+      if (!revoked.ok) gatewayWarning = revoked.error || 'Old gateway key was not revoked'
+    }
+  }
   return json({
     key,
     apiKey: publicKey(get<ApiKeyRow>('SELECT * FROM api_keys WHERE id = ?', row.id) as ApiKeyRow),
     notice: 'Save this key now. It is shown in full only once.',
+    gatewayWarning,
   })
 })
 
@@ -603,10 +647,19 @@ route('PATCH', '/api/user/keys/:id', 'user', async (req, params, ctx) => {
     if (otherActive === 0) return fail('Keep at least one active key so your API access stays usable', 400)
   }
   run('UPDATE api_keys SET name = ?, status = ? WHERE id = ?', name, status, row.id)
-  return json({ success: true, apiKey: publicKey(get<ApiKeyRow>('SELECT * FROM api_keys WHERE id = ?', row.id) as ApiKeyRow) })
+  let gatewayWarning = ''
+  if (status === 'revoked' && row.status === 'active' && user.gateway_user_id && gatewayConfigured()) {
+    const revoked = await gatewayRevokeKey(user.gateway_user_id, decryptSecret(row.key_enc))
+    if (!revoked.ok) gatewayWarning = revoked.error || 'Gateway key was not revoked'
+  }
+  return json({
+    success: true,
+    apiKey: publicKey(get<ApiKeyRow>('SELECT * FROM api_keys WHERE id = ?', row.id) as ApiKeyRow),
+    gatewayWarning,
+  })
 })
 
-route('DELETE', '/api/user/keys/:id', 'user', (_req, params, ctx) => {
+route('DELETE', '/api/user/keys/:id', 'user', async (_req, params, ctx) => {
   const user = ctx.user as UserRow
   const row = get<ApiKeyRow>('SELECT * FROM api_keys WHERE id = ? AND user_id = ?', params[0], user.id)
   if (!row) return fail('API key not found', 404)
@@ -618,8 +671,13 @@ route('DELETE', '/api/user/keys/:id', 'user', (_req, params, ctx) => {
     )?.count ?? 0
     if (otherActive === 0) return fail('Keep at least one active key so your API access stays usable', 400)
   }
+  let gatewayWarning = ''
+  if (row.status === 'active' && user.gateway_user_id && gatewayConfigured()) {
+    const revoked = await gatewayRevokeKey(user.gateway_user_id, decryptSecret(row.key_enc))
+    if (!revoked.ok) gatewayWarning = revoked.error || 'Gateway key was not revoked'
+  }
   run('DELETE FROM api_keys WHERE id = ?', row.id)
-  return json({ success: true })
+  return json({ success: true, gatewayWarning })
 })
 
 function providerPublic(row: ProviderRow): Record<string, unknown> {
@@ -874,7 +932,7 @@ route('GET', '/api/admin/users', 'admin', (req) => {
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const total = get<{ count: number }>(`SELECT COUNT(*) AS count FROM users u ${clause}`, ...params)?.count ?? 0
   const users = all(
-    `SELECT u.id, u.email, u.name, u.role, u.status, u.plan_id, p.name AS plan, u.created_at, u.last_login_at,
+    `SELECT u.id, u.email, u.name, u.role, u.status, u.plan_id, u.notes, p.name AS plan, u.created_at, u.last_login_at,
             u.gateway_user_id,
             (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id) AS key_count,
             (SELECT COALESCE(SUM(total_tokens),0) FROM usage_events e WHERE e.user_id = u.id) AS tokens
@@ -929,7 +987,16 @@ route('PATCH', '/api/admin/users/:id', 'admin', async (req, params, ctx) => {
   writeAudit(actor.id, 'admin.user.update', `${target.email} -> role=${role} status=${status}`)
   const updated = get<UserRow>('SELECT * FROM users WHERE id = ?', target.id) as UserRow
   const plan = userPlan(updated)
-  return json({ success: true, user: publicUser(updated, plan ? planPublic(plan) : null) })
+  let gatewayWarning = ''
+  if (planId && planId !== target.plan_id && updated.gateway_user_id && gatewayConfigured() && plan) {
+    const assigned = await gatewayAssignPlan(updated.gateway_user_id, plan.name)
+    if (!assigned.ok) gatewayWarning = assigned.error || 'Gateway plan was not updated'
+  }
+  return json({
+    success: true,
+    user: publicUser(updated, plan ? planPublic(plan) : null),
+    gatewayWarning,
+  })
 })
 
 route('DELETE', '/api/admin/users/:id', 'admin', (_req, params, ctx) => {
@@ -1118,10 +1185,28 @@ route('PATCH', '/api/admin/requests/:id', 'admin', async (req, params, ctx) => {
   const body = await readBody(req)
   const status = str(body.status)
   if (!['new', 'contacted', 'won', 'closed'].includes(status)) return fail('Invalid status')
+  const requestRow = get<ContactRow>('SELECT * FROM contact_requests WHERE id = ?', params[0])
+  if (!requestRow) return fail('Request not found', 404)
   const changes = run('UPDATE contact_requests SET status = ? WHERE id = ?', status, params[0]).changes
   if (!changes) return fail('Request not found', 404)
+  let gatewayWarning = ''
+  if (status === 'won') {
+    const target = get<UserRow>('SELECT * FROM users WHERE email = ?', requestRow.email)
+    const plan = get<PlanRow>(
+      'SELECT * FROM plans WHERE lower(name) = lower(?) OR lower(slug) = lower(?)',
+      requestRow.plan,
+      requestRow.plan,
+    )
+    if (target && plan) {
+      run('UPDATE users SET plan_id = ? WHERE id = ?', plan.id, target.id)
+      if (target.gateway_user_id && gatewayConfigured()) {
+        const assigned = await gatewayAssignPlan(target.gateway_user_id, plan.name)
+        if (!assigned.ok) gatewayWarning = assigned.error || 'Gateway plan was not updated'
+      }
+    }
+  }
   writeAudit(actor.id, 'admin.request.update', `${params[0]} -> ${status}`)
-  return json({ success: true })
+  return json({ success: true, gatewayWarning })
 })
 
 route('DELETE', '/api/admin/requests/:id', 'admin', (_req, params) => {

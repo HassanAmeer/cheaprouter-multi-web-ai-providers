@@ -6423,6 +6423,31 @@ Bun.serve({
       return json({ ok: true, id, key: rawKey, keyDisplay, userId, planId, rateLimitRpm, tokenQuota })
     }
 
+    // Revoke a key created through the external integration. The caller proves
+    // ownership by sending the raw key; only its hash is stored here.
+    if (
+      pathname.startsWith('/api/external/users/') &&
+      pathname.endsWith('/keys/revoke') &&
+      method === 'POST'
+    ) {
+      const userId = decodeURIComponent(
+        pathname.slice('/api/external/users/'.length, -'/keys/revoke'.length),
+      )
+      const scope = externalScope
+      if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
+      const user = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
+      if (!user || !userInWebsiteScope(user, scope)) return json({ error: 'User not found' }, 404)
+      const body = await readBody(req)
+      const rawKey = String(body.key || body.apiKey || '').trim()
+      if (!rawKey) return json({ error: 'key is required' }, 400)
+      const keyRow = db
+        .query('SELECT id FROM api_keys WHERE userId = ? AND keyHash = ?')
+        .get(userId, hashApiKey(rawKey)) as { id: string } | null
+      if (!keyRow) return json({ error: 'API key not found' }, 404)
+      db.prepare('UPDATE api_keys SET isActive = 0 WHERE id = ?').run(keyRow.id)
+      return json({ ok: true, id: keyRow.id, revoked: true })
+    }
+
     // API Keys CRUD
     if (pathname === '/api/keys') {
       if (method === 'GET') {

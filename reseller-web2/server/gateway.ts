@@ -72,6 +72,9 @@ export async function gatewaySyncUser(input: {
   email: string
   name: string
   plan?: string
+  planTier?: string
+  tokenBudget?: number
+  rpmLimit?: number
 }): Promise<GatewayResult<{ userId?: string; user?: { id?: string }; id?: string }>> {
   return call('/api/external/users/sync', { method: 'POST', body: input })
 }
@@ -79,10 +82,28 @@ export async function gatewaySyncUser(input: {
 export async function gatewayCreateKey(
   userId: string,
   name: string,
+  key?: string,
+  limits: { rateLimitRpm?: number; tokenQuota?: number } = {},
 ): Promise<GatewayResult<{ key?: string; apiKey?: string; id?: string }>> {
   return call(`/api/external/users/${encodeURIComponent(userId)}/keys`, {
     method: 'POST',
-    body: { name },
+    body: {
+      name,
+      ...(key ? { key } : {}),
+      ...(limits.rateLimitRpm ? { rateLimitRpm: limits.rateLimitRpm } : {}),
+      ...(limits.tokenQuota ? { tokenQuota: limits.tokenQuota } : {}),
+    },
+  })
+}
+
+/** Revoke a key on the main router so a local revoke/rotate really cuts access. */
+export async function gatewayRevokeKey(
+  userId: string,
+  key: string,
+): Promise<GatewayResult<{ id?: string; revoked?: boolean }>> {
+  return call(`/api/external/users/${encodeURIComponent(userId)}/keys/revoke`, {
+    method: 'POST',
+    body: { key },
   })
 }
 
@@ -92,7 +113,7 @@ export async function gatewayAssignPlan(
 ): Promise<GatewayResult<unknown>> {
   return call(`/api/external/users/${encodeURIComponent(userId)}/assign-plan`, {
     method: 'POST',
-    body: { plan },
+    body: { planId: plan },
   })
 }
 

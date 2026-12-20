@@ -84,6 +84,11 @@ When configured, registrations sync users to the main project, and API keys can
 be created/assigned there. When not configured, everything still works locally
 and the dashboard says the gateway is not configured.
 
+Keep the plan names (Free / Starter / Pro / …) and their limits aligned on both
+sides: when a reseller plan is approved, the router assigns its own plan with
+the same name. If the router project has no matching plan, the local plan still
+changes and the API returns a `gatewayWarning`.
+
 ## Usage webhook
 
 Push usage from an external system:
@@ -92,8 +97,10 @@ Push usage from an external system:
 curl -X POST http://localhost:20132/api/webhooks/usage \
   -H 'Content-Type: application/json' \
   -H 'X-Webhook-Secret: <webhookSecret from settings>' \
-  -d '{"email":"user@example.com","model":"gpt-4o-mini","promptTokens":120,"completionTokens":80}'
+  -d '{"apiKey":"rw2_...","model":"gpt-4o-mini","promptTokens":120,"completionTokens":80}'
 ```
+
+`userId` bhi accept hota he; `apiKey` bhejne se key-level usage bhi update hoti he.
 
 ## Payments
 
