@@ -495,7 +495,7 @@ export function computeProjectAnalytics(params: {
   const apiKeysActive = projectKeys.filter((k) => Number(k.isActive) !== 0).length
   const apiKeysDisabled = apiKeysTotal - apiKeysActive
 
-  const planTier = project.planTier || 'free'
+  const planTier = (typeof project.planSetup === 'object' && project.planSetup ? (project.planSetup as Record<string, any>).planName : undefined) || 'free'
   const planMode = project.planMode === 'unlimited' ? 'unlimited' : 'limited'
   const rpmLimit = projectSetup.rpmLimit
   const tokenBudget = projectSetup.tokenBudget

@@ -217,9 +217,10 @@
     }
     const q = userSearch.trim().toLowerCase()
     if (q) {
-      list = list.filter((u) =>
-        [u.userName, u.id, u.userEmail, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
-      )
+      list = list.filter((u) => {
+        const planName = String(parsePlanSetup(u.planSetup)?.planName || '')
+        return [u.userName, u.id, u.userEmail, planName].some((v) => (v || '').toLowerCase().includes(q))
+      })
     }
     return list.slice(0, 10)
   })
@@ -232,6 +233,20 @@
     ),
   )
 
+  function parsePlanSetup(raw: unknown): Record<string, any> | null {
+    if (!raw) return null
+    if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, any>
+      } catch {}
+    }
+    return null
+  }
+
+  let selectedUserPlanSetup = $derived(parsePlanSetup(selectedUser?.planSetup))
+
   let selectedPlan = $derived(allPlans.find((p) => p.id === selectedPlanId) || null)
 
   interface PlaygroundModelOption {
@@ -241,7 +256,10 @@
     providerId: string
     contextWindow: number
     rpmLimit?: number
+    queueReq?: number
     tokenLimit?: number
+    usedTokens?: number
+    remainingTokens?: number | null
     capabilities: string[]
   }
 
@@ -249,41 +267,71 @@
     const byKey = new Map<string, CurationModelItem>()
     for (const cm of curationModels) {
       const full = `${cm.providerId}/${cm.originalModelId}`.toLowerCase()
+      const pipeKey = `${cm.providerId}::${cm.originalModelId}`.toLowerCase()
+      if (cm.id) byKey.set(String(cm.id).toLowerCase(), cm)
+      byKey.set(pipeKey, cm)
       byKey.set(full, cm)
       byKey.set(cm.originalModelId.toLowerCase(), cm)
+      if (cm.forShowModelId) byKey.set(cm.forShowModelId.toLowerCase(), cm)
       if (cm.forShowModelName) byKey.set(cm.forShowModelName.toLowerCase(), cm)
     }
 
     const toOption = (
       rawTarget: string,
-      rule?: { rpmLimit?: number; tokenLimit?: number },
+      rule?: {
+        modelName?: string
+        rpmLimit?: number
+        queueReq?: number
+        tokenLimit?: number
+        usedTokens?: number
+        remainingTokens?: number | null
+      },
     ): PlaygroundModelOption => {
-      const cm = byKey.get(rawTarget.toLowerCase())
-      const id = cm ? ((cm.forShowModelName || '').trim() || cm.originalModelId) : rawTarget
+      const needle = rawTarget.trim().toLowerCase()
+      const cm = byKey.get(needle) || byKey.get(needle.replace('/', '::')) || byKey.get(needle.replace('::', '/'))
+      const id = cm ? ((cm.forShowModelName || '').trim() || cm.originalModelId) : (rule?.modelName || rawTarget)
       const name = cm
-        ? (cm.forShowModelId || cm.originalModelName || cm.originalModelId)
-        : rawTarget.includes('/')
-          ? rawTarget.slice(rawTarget.indexOf('/') + 1)
-          : rawTarget
+        ? (cm.forShowModelId || cm.forShowModelName || cm.originalModelName || cm.originalModelId)
+        : rule?.modelName || (rawTarget.includes('/') ? rawTarget.slice(rawTarget.indexOf('/') + 1) : rawTarget)
       const contextWindow = cm ? Number(cm.forShowContextWindow || cm.originalContextWindow || 0) : 0
       const rawCaps = (cm as unknown as { capabilities?: string[] } | undefined)?.capabilities
       return {
         id,
         name,
         alias: cm?.forShowModelName || '',
-        providerId: cm?.providerId || (rawTarget.includes('/') ? rawTarget.split('/')[0] : ''),
+        providerId: cm?.providerId || (rawTarget.includes('/') ? rawTarget.split('/')[0] : rawTarget.includes('::') ? rawTarget.split('::')[0] : ''),
         contextWindow,
         rpmLimit: rule?.rpmLimit,
+        queueReq: rule?.queueReq,
         tokenLimit: rule?.tokenLimit,
+        usedTokens: rule?.usedTokens,
+        remainingTokens: rule?.remainingTokens,
         capabilities: inferModelCapabilities({ id, name, rawCaps }),
       }
     }
 
+    // 1. Prefer purchased plan snapshot from `selectedUser.planSetup`
+    const setupModels = Array.isArray(selectedUserPlanSetup?.assignedModels)
+      ? selectedUserPlanSetup.assignedModels
+      : []
+    if (setupModels.length > 0) {
+      const map = new Map<string, PlaygroundModelOption>()
+      for (const r of setupModels) {
+        const ref = String(r?.selectedPipeModelId || r?.modelId || r?.model || r?.modelName || '').trim()
+        if (!ref) continue
+        const opt = toOption(ref, r)
+        map.set(opt.id.toLowerCase(), opt)
+      }
+      if (map.size > 0) return Array.from(map.values())
+    }
+
+    // 2. Otherwise use the matched `plans` row
     if (selectedPlan) {
       const map = new Map<string, PlaygroundModelOption>()
       for (const r of selectedPlan.assignedModels ?? []) {
-        if (!r.model) continue
-        const opt = toOption(r.model, r)
+        const ref = String(r?.selectedPipeModelId || r?.modelId || r?.model || r?.modelName || '').trim()
+        if (!ref) continue
+        const opt = toOption(ref, r)
         map.set(opt.id.toLowerCase(), opt)
       }
       for (const am of selectedPlan.allowedModels ?? []) {
@@ -296,9 +344,10 @@
       return Array.from(map.values())
     }
 
+    // 3. Fallback to all active pipe models
     return curationModels
-      .filter((m) => m.isActive !== false)
-      .map((cm) => toOption(`${cm.providerId}/${cm.originalModelId}`))
+      .filter((m) => m.isActive !== false && m.isActive !== 0)
+      .map((cm) => toOption(`${cm.providerId}::${cm.originalModelId}`))
   })
 
   let filteredModelOptions = $derived.by(() => {
@@ -327,12 +376,17 @@
   })
 
   function resolveUserPlanId(u: ResellerUser): string {
-    const tier = (u.planTier || '').trim().toLowerCase()
-    if (!tier) return ''
-    const match =
-      scopedPlans.find((p) => p.id.toLowerCase() === tier || p.name.toLowerCase() === tier) ||
-      allPlans.find((p) => p.id.toLowerCase() === tier || p.name.toLowerCase() === tier)
-    return match?.id ?? ''
+    const setup = parsePlanSetup(u.planSetup)
+    const setupId = String(setup?.planId || '').trim().toLowerCase()
+    const setupName = String(setup?.planName || '').trim().toLowerCase()
+    const candidates = [setupId, setupName].filter(Boolean)
+    for (const c of candidates) {
+      const match =
+        scopedPlans.find((p) => p.id.toLowerCase() === c || p.name.toLowerCase() === c) ||
+        allPlans.find((p) => p.id.toLowerCase() === c || p.name.toLowerCase() === c)
+      if (match) return match.id
+    }
+    return setup?.planId ? String(setup.planId) : ''
   }
 
   async function selectUser(u: ResellerUser) {
@@ -1290,7 +1344,7 @@
         class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
       >
         <span class="truncate font-medium">
-          {selectedUser ? `${selectedUser.userName || selectedUser.id} (${selectedUser.planTier || 'Free'})` : 'Select user (auto-fills key)…'}
+          {selectedUser ? `${selectedUser.userName || selectedUser.id} (${String(parsePlanSetup(selectedUser.planSetup)?.planName || 'Free')})` : 'Select user (auto-fills key)…'}
         </span>
         <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'user' ? 'rotate-180' : ''}">expand_more</span>
       </button>
@@ -1314,7 +1368,7 @@
                 >
                   <div class="min-w-0">
                     <div class="truncate">{u.userName || u.id}</div>
-                    <div class="truncate text-[10px] text-text-subtle font-code">{u.id} · {u.planTier || 'Free'}</div>
+                    <div class="truncate text-[10px] text-text-subtle font-code">{u.id} · {String(parsePlanSetup(u.planSetup)?.planName || 'Free')}</div>
                   </div>
                   {#if selectedUserId === u.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}
                 </button>
@@ -1368,7 +1422,7 @@
     <div class="flex items-center justify-between gap-2 px-0.5 text-xs">
       <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Assigned Plan</span>
       <span class="font-semibold text-text-main">
-        {selectedPlan?.name || selectedUser?.planTier || '—'}
+        {selectedPlan?.name || String(parsePlanSetup(selectedUser?.planSetup)?.planName || '—')}
       </span>
     </div>
 

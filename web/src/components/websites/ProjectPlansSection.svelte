@@ -586,12 +586,16 @@
   function findPipeModel(rawModel: string): PipeModelOption | undefined {
     const needle = rawModel.trim().toLowerCase()
     if (!needle) return undefined
+    const needleColon = needle.replace('/', '::')
     return pipeModels.find(
       (m) =>
+        m.key.toLowerCase() === needle ||
+        m.key.toLowerCase() === needleColon ||
         m.modelTarget.toLowerCase() === needle ||
         m.originalModelId.toLowerCase() === needle ||
         `${m.providerId}/${m.originalModelId}`.toLowerCase() === needle ||
-        (m.customAlias && m.customAlias.toLowerCase() === needle),
+        (m.customAlias && m.customAlias.toLowerCase() === needle) ||
+        (m.displayName && m.displayName.toLowerCase() === needle),
     )
   }
 
@@ -600,12 +604,12 @@
     return match ? match.modelTarget : rawModel.trim()
   }
 
-  function formatPlanRuleModel(rawModel: string): string {
+  function formatPlanRuleModel(rawModel: string, fallbackName = ''): string {
     const match = findPipeModel(rawModel)
-    if (!match) return rawModel
+    if (!match) return fallbackName || rawModel
     if (match.customAlias) return match.customAlias
     if (match.displayName && match.displayName !== match.originalModelId) return match.displayName
-    return match.modelTarget
+    return fallbackName || match.modelTarget
   }
 
   function openCreate() {
@@ -1028,10 +1032,12 @@
               <div class="pt-1.5 border-t border-[var(--proj-border)] space-y-1">
                 <div class="text-[10px] uppercase tracking-wider text-text-subtle">Per-Model Limits</div>
                 {#each plan.assignedModels as r}
+                  {@const ruleRef = r.selectedPipeModelId || r.modelId || r.model || r.modelName || ''}
+                  {@const displayModel = formatPlanRuleModel(ruleRef, r.modelName || '')}
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span class="text-text-main truncate" title={r.model || ''}>{formatPlanRuleModel(r.model || '')}</span>
+                    <span class="text-text-main truncate" title={ruleRef}>{displayModel}</span>
                     <span class="text-text-muted shrink-0">
-                      {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {formatTokens(r.tokenLimit)}
+                      {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {r.queueReq && r.queueReq > 0 ? `Q:${r.queueReq}` : 'Unlim Q'} · {formatTokens(r.tokenLimit)}
                     </span>
                   </div>
                 {/each}

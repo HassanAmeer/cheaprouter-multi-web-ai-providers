@@ -95,7 +95,7 @@
     try {
       const label = newKeyName.trim() || 'Code Work'
       const created = await api.createApiKey({
-        name: label,
+        keyName: label,
         userId: user.id,
       })
       if (newKeyExpiry && created?.id) {
@@ -121,7 +121,7 @@
 
   async function handleDeleteUserApiKey(k: APIKey) {
     if (!user || deletingId) return
-    const label = k.keyDisplay || k.key || k.name || k.id
+    const label = k.keyDisplay || k.key || k.keyName || k.name || k.id
     if (!confirm(`Delete API key "${label}"? This cannot be undone.`)) return
     const apiKeyId = k.id
     deletingId = apiKeyId
@@ -231,7 +231,7 @@
             {userApiKeys.length}
           </span>
           <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-brand-300">
-            {user.planTier || 'free'}
+            {(() => { try { return (user.planSetup ? JSON.parse(user.planSetup)?.planName : '') || 'free' } catch { return 'free' } })()}
           </span>
         </div>
         <button
@@ -344,9 +344,9 @@
                       >
                         {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Enabled' : 'Disabled'}
                       </span>
-                      {#if k.name}
+                      {#if k.keyName || k.name}
                         <span class="truncate rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
-                          {k.name}
+                          {k.keyName || k.name}
                         </span>
                       {/if}
                     </div>

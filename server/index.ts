@@ -221,14 +221,20 @@ db.exec(`
     projectId TEXT REFERENCES projects(id),
     userEmail TEXT NOT NULL,
     userName TEXT NOT NULL,
-    planTier TEXT NOT NULL DEFAULT 'free',
-    planActivatedAt TEXT,
-    planExpiresAt TEXT,
     isBanned INTEGER NOT NULL DEFAULT 0,
     usersCustomProvider TEXT NOT NULL DEFAULT '[]',
-    usersApiKeys TEXT,
     projectApiLink TEXT DEFAULT '',
     projectName TEXT,
+    -- planSetup (JSON TEXT): Single source of truth for a user's active plan configuration.
+    -- Flow:
+    -- 1. When a user buys/activates a plan via reseller/external API (e.g. redeem-coupon),
+    --    the full plan snapshot (planId, planName, period, allowedModels, assignedModels,
+    --    rpmLimit, queue/concurrency rules, limitTokens, tokensUsed, activatedAt, expiresAt)
+    --    is saved directly inside users.planSetup.
+    -- 2. When an admin edits a user's plan in UserDetailView / UsersView, only this user's
+    --    users.planSetup object is updated (isolated per user).
+    -- 3. API enforcement, Playground, and UI usage/limit displays read from users.planSetup.
+    -- 4. If planSetup is null/empty, the user has no paid plan assigned (default free tier / "no plan").
     planSetup TEXT,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
@@ -239,20 +245,11 @@ db.exec(`
     key TEXT NOT NULL,
     keyHash TEXT,
     keyDisplay TEXT NOT NULL,
-    name TEXT NOT NULL,
+    keyName TEXT NOT NULL,
     userId TEXT,
-    machineId TEXT,
+    projectId TEXT,
     isActive INTEGER NOT NULL DEFAULT 1,
-    rateLimitRpm INTEGER NOT NULL DEFAULT 60,
-    rateLimitConcurrency INTEGER NOT NULL DEFAULT 8,
-    tokenQuota INTEGER NOT NULL DEFAULT 0,
-    contextLimit INTEGER NOT NULL DEFAULT 0,
-    queueTimeoutMs INTEGER NOT NULL DEFAULT 0,
-    usedTokens INTEGER NOT NULL DEFAULT 0,
-    usedCount INTEGER NOT NULL DEFAULT 0,
-    planId TEXT,
     expiresAt TEXT,
-    allowedModels TEXT,
     createdAt TEXT NOT NULL
   );
 
@@ -368,7 +365,6 @@ db.exec(`
     db.exec('ALTER TABLE users ADD COLUMN projectId TEXT REFERENCES projects(id)')
   }
   for (const [col, def] of [
-    ['usersApiKeys', 'TEXT'],
     ['projectApiLink', "TEXT DEFAULT ''"],
     ['projectName', 'TEXT'],
     ['planSetup', 'TEXT'],
@@ -579,11 +575,10 @@ db.exec(`
 // writes them. Keep the migration idempotent so existing installs upgrade in
 // place and fresh installs start with the same schema.
 for (const [column, definition] of [
-  ['planId', 'TEXT'],
   ['expiresAt', 'TEXT'],
   ['keyHash', 'TEXT'],
-  ['allowedModels', 'TEXT'],
-  ['queueTimeoutMs', 'INTEGER NOT NULL DEFAULT 0'],
+  ['keyName', 'TEXT'],
+  ['projectId', 'TEXT'],
 ] as const) {
   const columns = db.query('PRAGMA table_info(api_keys)').all() as Array<{ name?: string }>
   if (!columns.some((c) => c.name === column)) {
@@ -1933,8 +1928,8 @@ function listUsersWithStats() {
         ? String(u.id)
         : projectIdByKey.get(normalizeWebsiteKey(projectApiLink)) || null)
     const parsedPlanSetup = safeJsonParse<Record<string, unknown> | null>(u.planSetup, null)
-    const parsedUsersApiKeys = safeJsonParse<unknown[]>(u.usersApiKeys, [])
-    const matchedPlan = planByNameOrId.get(String(u.planTier || '').trim().toLowerCase()) || null
+    const planNameFromSetup = String(parsedPlanSetup?.planName || parsedPlanSetup?.planId || '').trim()
+    const matchedPlan = planByNameOrId.get(planNameFromSetup.toLowerCase()) || null
     const tokenBudget = Number(parsedPlanSetup?.tokenBudget ?? u.tokenBudget ?? 0)
     const tokensUsed = Number(parsedPlanSetup?.tokensUsed ?? u.tokensUsed ?? 0)
     const tokensRemaining = tokenBudget > 0 ? Math.max(0, tokenBudget - tokensUsed) : null
@@ -1968,7 +1963,6 @@ function listUsersWithStats() {
       projectApiLink,
       projectName: u.projectName ?? null,
       usersCustomProvider,
-      usersApiKeys: parsedUsersApiKeys,
       planSetup: parsedPlanSetup,
       projectId,
       isBanned: Boolean(u.isBanned),
@@ -2347,24 +2341,7 @@ function migrateApiKeyStorage(): void {
  * so the proxy can enforce them on every request.
  */
 function syncApiKeyAllowedModelsFromResources(): void {
-  const rows = db
-    .query(
-      "SELECT r.id AS id, r.data AS data FROM providers r JOIN api_keys k ON k.id = r.id WHERE r.collection = 'api-key-models' AND (k.allowedModels IS NULL OR k.allowedModels = '')",
-    )
-    .all() as Array<{ id: string; data: string }>
-  if (rows.length === 0) return
-  const update = db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?')
-  db.transaction(() => {
-    for (const row of rows) {
-      try {
-        const parsed = parseResourceData(row.data) as { models?: unknown }
-        const models = Array.isArray(parsed.models) ? parsed.models.map(String).filter(Boolean) : []
-        if (models.length > 0) update.run(JSON.stringify(models), row.id)
-      } catch {
-        // Leave malformed resource rows untouched.
-      }
-    }
-  })()
+  // allowedModels column was removed from api_keys; per-model limits live in users.planSetup.
 }
 
 /**
@@ -2619,7 +2596,6 @@ function reconcileLegacySchema(): void {
     if (columns.has('requestsPerMinuteLimit')) db.exec('ALTER TABLE users DROP COLUMN requestsPerMinuteLimit')
     if (columns.has('providerKeysCount')) db.exec('ALTER TABLE users DROP COLUMN providerKeysCount')
     addColumn('users', 'usersCustomProvider', 'INTEGER NOT NULL DEFAULT 0')
-    addColumn('users', 'usersApiKeys', 'TEXT')
     addColumn('users', 'projectApiLink', "TEXT DEFAULT ''")
     addColumn('users', 'projectName', 'TEXT')
     addColumn('users', 'planSetup', 'TEXT')
@@ -2628,18 +2604,17 @@ function reconcileLegacySchema(): void {
   // api_keys: copy every legacy value into its current column before dropping.
   addColumn('api_keys', 'key', 'TEXT')
   addColumn('api_keys', 'keyDisplay', 'TEXT')
-  addColumn('api_keys', 'rateLimitRpm', 'INTEGER NOT NULL DEFAULT 60')
-  addColumn('api_keys', 'rateLimitConcurrency', 'INTEGER NOT NULL DEFAULT 8')
+  addColumn('api_keys', 'projectId', 'TEXT')
   {
     const columns = columnsOf('api_keys')
+    if (columns.has('name') && !columns.has('keyName')) {
+      db.exec('ALTER TABLE api_keys RENAME COLUMN name TO keyName')
+    }
     db.transaction(() => {
       if (columns.has('apiKeyValue')) db.exec("UPDATE api_keys SET key = apiKeyValue WHERE COALESCE(key, '') = ''")
       if (columns.has('maskedApiKey'))
         db.exec("UPDATE api_keys SET keyDisplay = maskedApiKey WHERE COALESCE(keyDisplay, '') = ''")
-      if (columns.has('requestsPerMinuteLimit')) db.exec('UPDATE api_keys SET rateLimitRpm = requestsPerMinuteLimit')
-      if (columns.has('maxParallelRequests')) db.exec('UPDATE api_keys SET rateLimitConcurrency = maxParallelRequests')
       if (columns.has('apiKeyHash')) db.exec("UPDATE api_keys SET keyHash = apiKeyHash WHERE COALESCE(keyHash, '') = ''")
-      if (columns.has('queueTimeoutMilliseconds')) db.exec('UPDATE api_keys SET queueTimeoutMs = queueTimeoutMilliseconds')
     })()
     // The old index name pointed at apiKeyHash; it is recreated on keyHash below.
     db.exec('DROP INDEX IF EXISTS idx_api_keys_key_hash')
@@ -4148,7 +4123,8 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
       }),
     }
   }
-  if (isExpiredTimestamp(userRow?.planExpiresAt)) {
+  const userPlanSetup = safeJsonParse<Record<string, unknown> | null>(userRow?.planSetup, null)
+  if (isExpiredTimestamp(userPlanSetup?.expiresAt)) {
     return {
       ok: false,
       response: json(
@@ -4160,15 +4136,16 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
   }
 
   const plans = await ensureSeeded('plans')
+  const planNameFromSetup = String(userPlanSetup?.planName || userPlanSetup?.planId || '').trim()
   const matchedPlan =
     (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
-    (userRow?.planTier
-      ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
+    (planNameFromSetup
+      ? plans.find((p) => String(p.name || '').toLowerCase() === planNameFromSetup.toLowerCase() || String(p.id || '').toLowerCase() === planNameFromSetup.toLowerCase())
       : null)
   const unresolvedPlan =
     !matchedPlan &&
     (Boolean(String(keyRow?.planId || '').trim()) ||
-      (plans.length > 0 && Boolean(String(userRow?.planTier || '').trim())))
+      (plans.length > 0 && Boolean(planNameFromSetup)))
   if (unresolvedPlan) {
     return {
       ok: false,
@@ -4814,10 +4791,12 @@ Bun.serve({
       }
 
       const plans = await ensureSeeded('plans')
+      const userPlanSetupForMatch = safeJsonParse<Record<string, unknown> | null>(userRow?.planSetup, null)
+      const planNameFromSetup = String(userPlanSetupForMatch?.planName || userPlanSetupForMatch?.planId || '').trim()
       const matchedPlan =
         (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
-        (userRow?.planTier
-          ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
+        (planNameFromSetup
+          ? plans.find((p) => String(p.name || '').toLowerCase() === planNameFromSetup.toLowerCase() || String(p.id || '').toLowerCase() === planNameFromSetup.toLowerCase())
           : null)
       const projectId = String(matchedPlan?.websiteId || projectIdForUser(userRow) || '').trim()
 
@@ -4983,7 +4962,7 @@ Bun.serve({
       const unresolvedPlan =
         !matchedPlan &&
         (Boolean(String(keyRow?.planId || '').trim()) ||
-          (plans.length > 0 && Boolean(String(userRow?.planTier || '').trim())))
+          (plans.length > 0 && Boolean(planNameFromSetup)))
       if (unresolvedPlan) {
         return json(
           { error: { message: 'The plan assigned to this API key no longer exists', type: 'permission_error' } },
@@ -5068,14 +5047,120 @@ Bun.serve({
           )
         }
       }
+      // Read project-level OnExhaustionMsg directly from `projects` table (respects on/off toggle).
+      const readProjectExhaustionMsg = (pid: string): string | null => {
+        if (!pid) return null
+        try {
+          const row = db
+            .query('SELECT OnExhaustionMsg FROM projects WHERE id = ? LIMIT 1')
+            .get(pid) as { OnExhaustionMsg?: string | null } | null
+          const raw = row?.OnExhaustionMsg
+          if (!raw) return null
+          const parsed = safeJsonParse<unknown>(raw, raw)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const obj = parsed as Record<string, unknown>
+            if (obj.isOn === false || obj.enabled === false || obj.isActive === false) return null
+            const msg = String(obj.msg ?? obj.message ?? obj.errorMessage ?? '').trim()
+            return msg || null
+          }
+          const msg = String(parsed).trim()
+          return msg || null
+        } catch {
+          return null
+        }
+      }
+      const exhaustionMsgFor = (fallback: string): string => {
+        const pid = String(resolvedProjectId || userRow?.projectId || '').trim()
+        return readProjectExhaustionMsg(pid) || fallback
+      }
+
+      // Enforce per-model limits from `users.planSetup` (purchased plan snapshot).
+      const uid = String(userRow?.id || '')
+      const userPlanSetup = safeJsonParse<Record<string, unknown> | null>(userRow?.planSetup, null)
+      const setupRules = Array.isArray(userPlanSetup?.assignedModels)
+        ? (userPlanSetup.assignedModels as Array<Record<string, unknown>>)
+        : []
+      const matchedSetupRule = setupRules.find((r) => {
+        if (!r || typeof r !== 'object') return false
+        const refs = [r.selectedPipeModelId, r.modelId, r.modelName, r.model]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+        return refs.some(
+          (ref) =>
+            targetKeys.has(ref) ||
+            targetKeys.has(ref.replace('::', '/')) ||
+            targetKeys.has(ref.replace('/', '::')) ||
+            targetKeys.has(normalizeModelKey(ref)),
+        )
+      })
+      if (uid && matchedSetupRule) {
+        const ruleKey = normalizeModelKey(
+          String(matchedSetupRule.selectedPipeModelId || matchedSetupRule.modelId || matchedSetupRule.modelName || requestedModel),
+        )
+        const ruleRpm = Number(matchedSetupRule.rpmLimit || 0)
+        const ruleQueue = Number(matchedSetupRule.queueReq || 0)
+        if (ruleQueue > 0) {
+          verifyHeaders['X-Plan-Queue-Limit'] = String(ruleQueue)
+        }
+        if (ruleRpm > 0 && !consumeRpmLimit(`user-plan-model:${uid}:${ruleKey}`, ruleRpm)) {
+          return json(
+            {
+              error: {
+                message: exhaustionMsgFor(`Per-model RPM limit exceeded for "${requestedModel}"`),
+                type: 'rate_limit_error',
+              },
+            },
+            429,
+            { 'X-Status': 'model_rate_limited', 'X-User-Id': uid, 'X-Plan-Queue-Limit': String(ruleQueue) },
+          )
+        }
+        const ruleTokenLimit = Number(matchedSetupRule.tokenLimit || 0)
+        const isUnlimited = matchedSetupRule.isUnlimited === true || ruleTokenLimit <= 0
+        if (!isUnlimited && ruleTokenLimit > 0) {
+          const activatedAt = String(userPlanSetup?.activatedAt || '').trim()
+          const since = activatedAt && Number.isFinite(Date.parse(activatedAt)) ? activatedAt : ''
+          const rawModel = String(resolvedModelId || requestedModel)
+          const usedRow = (
+            since
+              ? db
+                  .query(
+                    'SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ? AND createdAt >= ? AND lower(model) = lower(?)',
+                  )
+                  .get(uid, since, rawModel)
+              : db
+                  .query(
+                    'SELECT COALESCE(SUM(promptTokens + completionTokens), 0) AS used FROM usage_logs WHERE userId = ? AND lower(model) = lower(?)',
+                  )
+                  .get(uid, rawModel)
+          ) as { used?: number } | null
+          const usedTotal = Math.max(Number(usedRow?.used || 0), Number(matchedSetupRule.usedTokens || 0))
+          if (usedTotal >= ruleTokenLimit) {
+            return json(
+              {
+                error: {
+                  message: exhaustionMsgFor(`Per-model token limit exhausted for "${requestedModel}"`),
+                  type: 'quota_exceeded',
+                },
+              },
+              429,
+              { 'X-Status': 'model_token_limit_exhausted', 'X-User-Id': uid },
+            )
+          }
+        }
+      }
+
       const userModelLimits = parseUserModelLimits(userRow?.modelLimits)
       const userModelLimit = matchingUserModelLimit(userModelLimits, targetKeys)
-      if (userModelLimit) {
-        const uid = String(userRow?.id || '')
+      if (!matchedSetupRule && userModelLimit) {
         if (uid && (userModelLimit.rpmLimit || 0) > 0) {
           if (!consumeRpmLimit(`user-model:${uid}:${normalizeModelKey(userModelLimit.targetId)}`, Number(userModelLimit.rpmLimit))) {
             return json(
-              { error: { message: `Per-model RPM limit exceeded for "${requestedModel}"`, type: 'rate_limit_error' } },
+              {
+                error: {
+                  message: exhaustionMsgFor(`Per-model RPM limit exceeded for "${requestedModel}"`),
+                  type: 'rate_limit_error',
+                },
+              },
               429,
               { 'X-Status': 'model_rate_limited', 'X-User-Id': uid },
             )
@@ -5083,7 +5168,7 @@ Bun.serve({
         }
         const tokenLimit = Number(userModelLimit.tokenLimit || 0)
         if (uid && userModelLimit.limitMode === 'limited' && tokenLimit > 0) {
-          const activatedAt = String(userRow?.planActivatedAt || '').trim()
+          const activatedAt = String(userPlanSetup?.activatedAt || '').trim()
           const since = activatedAt && Number.isFinite(Date.parse(activatedAt)) ? activatedAt : ''
           const usedRow = (
             since
@@ -5100,7 +5185,7 @@ Bun.serve({
             return json(
               {
                 error: {
-                  message: `Per-model token limit exhausted for "${requestedModel}"`,
+                  message: exhaustionMsgFor(`Per-model token limit exhausted for "${requestedModel}"`),
                   type: 'quota_exceeded',
                 },
               },
@@ -5186,7 +5271,7 @@ Bun.serve({
         return null
       }
 
-      const rpmCandidates = [keyRow?.rateLimitRpm, matchedPlan?.rpmLimit, userRow?.rpmLimit]
+      const rpmCandidates = [matchedPlan?.rpmLimit, userRow?.rpmLimit]
         .map((value) => Number(value || 0))
         .filter((value) => value > 0)
       const effectiveRpm = rpmCandidates.length > 0 ? Math.min(...rpmCandidates) : 0
@@ -5227,11 +5312,11 @@ Bun.serve({
           { ...quotaHeaders, 'X-Status': 'key_expired' },
         )
       }
-      if (isExpiredTimestamp(userRow?.planExpiresAt)) {
+      if (isExpiredTimestamp(userPlanSetup?.expiresAt)) {
         return json(
           {
             error: {
-              message: `Plan "${matchedPlan?.name || userRow.planTier || ''}" expired`,
+              message: `Plan "${matchedPlan?.name || userPlanSetup?.planName || ''}" expired`,
               type: 'permission_error',
             },
           },
@@ -5278,8 +5363,8 @@ Bun.serve({
           { ...quotaHeaders, 'X-Status': 'quota_exhausted' },
         )
       }
-      const keyQuota = Number(keyRow?.tokenQuota || 0)
-      const keyUsed = Number(keyRow?.usedTokens || 0)
+      const keyQuota = 0
+      const keyUsed = 0
       if (keyQuota > 0 && keyUsed >= keyQuota) {
         return json(
           {
@@ -5864,7 +5949,7 @@ Bun.serve({
       // Context limit is measured on the final upstream payload, after
       // translation and token-saver trimming, so it reflects what the provider
       // actually receives.
-      const keyContextLimit = Math.max(0, Number(keyRow?.contextLimit || 0))
+      const keyContextLimit = 0
       if (keyContextLimit > 0) {
         // FormData serialises to "{}" under JSON.stringify, so multipart
         // uploads (images/audio/files) used to bypass the context limit.
@@ -5978,9 +6063,8 @@ Bun.serve({
       const queueTimeoutMs = Math.max(
         0,
         Number(nodeLimits.queueTimeoutMs || 0),
-        Number(keyRow?.queueTimeoutMs || 0),
       )
-      const keyConcurrency = keyRow ? Math.max(0, Number(keyRow.rateLimitConcurrency || 0)) : 0
+      const keyConcurrency = 0
       if (keyConcurrency > 0) {
         const slot = await acquireConcurrencySlot(
           `key-concurrency:${String(keyRow?.id || '')}`,
@@ -6220,12 +6304,6 @@ Bun.serve({
             String(matchedCombo?.name || '') || null,
             nowIso,
           )
-          if (upstreamRes.ok && keyRow?.id) {
-            db.prepare('UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?').run(
-              totalTokensUsed,
-              String(keyRow.id),
-            )
-          }
           if (upstreamRes.ok && totalTokensUsed > 0) {
             consumeGrantTokens(grantUid, activeGrants, totalTokensUsed, nowIso)
           }
@@ -6550,10 +6628,10 @@ Bun.serve({
         if (Array.isArray(body.users)) {
           const insUser = db.prepare(`
             INSERT OR REPLACE INTO users (
-              id, projectId, userEmail, userName, planTier, planActivatedAt, planExpiresAt,
-              isBanned, usersCustomProvider, usersApiKeys, projectApiLink, projectName, planSetup,
+              id, projectId, userEmail, userName,
+              isBanned, usersCustomProvider, projectApiLink, projectName, planSetup,
               createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
           for (const raw of body.users) {
             if (!raw || typeof raw !== 'object') continue
@@ -6567,23 +6645,13 @@ Bun.serve({
                   ? u.planSetup
                   : JSON.stringify(u.planSetup)
                 : null
-            const usersApiKeysVal =
-              u.usersApiKeys !== undefined && u.usersApiKeys !== null
-                ? typeof u.usersApiKeys === 'string'
-                  ? u.usersApiKeys
-                  : JSON.stringify(u.usersApiKeys)
-                : null
             insUser.run(
               String(u.id || newUserId(isProjectIdentity(uEmail, uLink) ? 'project' : 'usr')),
               u.projectId ? String(u.projectId) : null,
               uEmail,
               uName,
-              String(u.planTier || 'free'),
-              u.planActivatedAt ? String(u.planActivatedAt) : null,
-              u.planExpiresAt ? String(u.planExpiresAt) : null,
               u.isBanned ? 1 : 0,
               Number(u.usersCustomProvider ?? u.customProviderKeysCount ?? 0),
-              usersApiKeysVal,
               uLink,
               u.projectName ? String(u.projectName) : null,
               planSetupVal,
@@ -6595,10 +6663,8 @@ Bun.serve({
         if (Array.isArray(body.api_keys)) {
           const insKey = db.prepare(`
             INSERT OR REPLACE INTO api_keys (
-              id, key, keyDisplay, name, userId, machineId, isActive,
-              rateLimitRpm, rateLimitConcurrency,
-              tokenQuota, contextLimit, usedTokens, usedCount, expiresAt, createdAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              id, key, keyDisplay, keyName, userId, projectId, isActive, expiresAt, createdAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
           for (const raw of body.api_keys) {
             if (!raw || typeof raw !== 'object') continue
@@ -6608,16 +6674,10 @@ Bun.serve({
               String(k.id || rawKey),
               rawKey,
               String(k.keyDisplay || maskKey(rawKey)),
-              String(k.name || 'Code Work'),
+              String(k.keyName || k.name || 'Code Work'),
               k.userId ? String(k.userId) : null,
-              k.machineId ? String(k.machineId) : null,
+              k.projectId ? String(k.projectId) : null,
               k.isActive === 0 || k.isActive === false ? 0 : 1,
-              Number(k.rateLimitRpm || 60),
-              Number(k.rateLimitConcurrency || 8),
-              Number(k.tokenQuota || 0),
-              Number(k.contextLimit || 0),
-              Number(k.usedTokens || 0),
-              Number(k.usedCount || 0),
               k.expiresAt ? String(k.expiresAt) : null,
               String(k.createdAt || now),
             )
@@ -6821,12 +6881,6 @@ Bun.serve({
           typeof body.id === 'string' && body.id.trim()
             ? body.id.trim()
             : newUserId(isProjectIdentity(uEmail, uLink) ? 'project' : 'usr')
-        const usersApiKeysVal =
-          body.usersApiKeys !== undefined && body.usersApiKeys !== null
-            ? typeof body.usersApiKeys === 'string'
-              ? body.usersApiKeys
-              : JSON.stringify(body.usersApiKeys)
-            : null
         const planSetupVal =
           body.planSetup !== undefined && body.planSetup !== null
             ? typeof body.planSetup === 'string'
@@ -6835,20 +6889,16 @@ Bun.serve({
             : null
         db.prepare(`
           INSERT INTO users (
-            id, projectId, userEmail, userName, planTier, planActivatedAt, planExpiresAt,
-            isBanned, usersCustomProvider, usersApiKeys, projectApiLink, projectName, planSetup,
+            id, projectId, userEmail, userName,
+            isBanned, usersCustomProvider, projectApiLink, projectName, planSetup,
             createdAt, updatedAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
         `).run(
           id,
           body.projectId ? String(body.projectId) : null,
           uEmail,
           uName || 'User',
-          String(body.planTier || 'free'),
-          body.planActivatedAt ? String(body.planActivatedAt) : null,
-          body.planExpiresAt ? String(body.planExpiresAt) : null,
           body.isBanned ? 1 : 0,
-          usersApiKeysVal,
           uLink,
           body.projectName ? String(body.projectName) : null,
           planSetupVal,
@@ -6898,31 +6948,19 @@ Bun.serve({
                 ? body.planSetup
                 : JSON.stringify(body.planSetup)
             : (existing.planSetup ?? null)
-        const nextUsersApiKeys =
-          body.usersApiKeys !== undefined
-            ? body.usersApiKeys === null
-              ? null
-              : typeof body.usersApiKeys === 'string'
-                ? body.usersApiKeys
-                : JSON.stringify(body.usersApiKeys)
-            : (existing.usersApiKeys ?? null)
         db.prepare(`
           UPDATE users SET
-            userEmail = ?, userName = ?, planTier = ?, planActivatedAt = ?, planExpiresAt = ?,
-            isBanned = ?, projectApiLink = ?, projectName = ?, planSetup = ?, usersApiKeys = ?,
+            userEmail = ?, userName = ?,
+            isBanned = ?, projectApiLink = ?, projectName = ?, planSetup = ?,
             updatedAt = ?
           WHERE id = ?
         `).run(
           nextEmail,
           nextName,
-          body.planTier !== undefined ? String(body.planTier) : String(existing.planTier),
-          body.planActivatedAt !== undefined ? (body.planActivatedAt ? String(body.planActivatedAt) : null) : existing.planActivatedAt,
-          body.planExpiresAt !== undefined ? (body.planExpiresAt ? String(body.planExpiresAt) : null) : existing.planExpiresAt,
           body.isBanned !== undefined ? (body.isBanned ? 1 : 0) : Number(existing.isBanned),
           nextLink,
           nextProjectName,
           nextPlanSetup,
-          nextUsersApiKeys,
           now,
           id,
         )
@@ -7216,39 +7254,43 @@ Bun.serve({
                 ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
                 : null
 
+        const planSetupObj = {
+          planId: String(matchedPlan.id || ''),
+          planName: String(matchedPlan.name || matchedPlan.id || ''),
+          period: String(matchedPlan.period || 'monthly'),
+          tokensUsed: 0,
+          limitTokens: Math.max(0, Number(matchedPlan.limitTokens || 0)),
+          rpmLimit: Math.max(0, Number(matchedPlan.rpmLimit || 0)),
+          allowedModels: Array.isArray(matchedPlan.allowedModels) ? matchedPlan.allowedModels : [],
+          assignedModels: Array.isArray(matchedPlan.assignedModels) ? matchedPlan.assignedModels : [],
+          activatedAt: nowIso,
+          expiresAt,
+        }
+        const planSetupJson = JSON.stringify(planSetupObj)
+
         if (!existing) {
           db.prepare(`
-            INSERT INTO users (id, userEmail, userName, planTier, planActivatedAt, planExpiresAt, isBanned, projectApiLink, usersCustomProvider, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)
+            INSERT INTO users (id, userEmail, userName, isBanned, projectApiLink, usersCustomProvider, planSetup, createdAt, updatedAt)
+            VALUES (?, ?, ?, 0, ?, '[]', ?, ?, ?)
           `).run(
             resolvedUserId,
             rawEmail || `${resolvedUserId}@external.local`,
             String(body.userName ?? body.name ?? rawEmail ?? 'User').trim(),
-            String(matchedPlan.name || matchedPlan.id),
-            nowIso,
-            expiresAt,
             projectApiLinkFor(scope.websiteId),
+            planSetupJson,
             nowIso,
             nowIso,
           )
         } else {
           db.prepare(
-            'UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, updatedAt = ? WHERE id = ?',
+            'UPDATE users SET planSetup = ?, updatedAt = ? WHERE id = ?',
           ).run(
-            String(matchedPlan.name || matchedPlan.id),
-            nowIso,
-            expiresAt,
+            planSetupJson,
             nowIso,
             resolvedUserId,
           )
         }
 
-        db.prepare('UPDATE api_keys SET planId = ?, rateLimitRpm = ?, tokenQuota = ? WHERE userId = ?').run(
-          String(matchedPlan.id),
-          Number(matchedPlan.rpmLimit || 0),
-          0,
-          resolvedUserId,
-        )
         user = db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null
         apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(resolvedUserId)
       }
@@ -7285,13 +7327,12 @@ Bun.serve({
       const userId = existing ? String(existing.id) : explicitId || `usr-${Date.now()}`
       if (!existing) {
         db.prepare(`
-          INSERT INTO users (id, userEmail, userName, planTier, isBanned, projectApiLink, usersCustomProvider, createdAt, updatedAt)
-          VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?)
+          INSERT INTO users (id, userEmail, userName, isBanned, projectApiLink, usersCustomProvider, createdAt, updatedAt)
+          VALUES (?, ?, ?, 0, ?, 0, ?, ?)
         `).run(
           userId,
           email || `${userId}@external.local`,
           name,
-          String(body.planTier || 'Free'),
           projectApiLinkFor(scope.websiteId),
           now,
           now,
@@ -7333,17 +7374,21 @@ Bun.serve({
             : plan.period === 'monthly'
               ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
               : null
-      db.prepare('UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, updatedAt = ? WHERE id = ?').run(
-        String(plan.name || plan.id),
-        nowIso,
+      const planSetupObj = {
+        planId: String(plan.id || ''),
+        planName: String(plan.name || plan.id || ''),
+        period: String(plan.period || 'monthly'),
+        tokensUsed: 0,
+        limitTokens: Math.max(0, Number(plan.limitTokens || 0)),
+        rpmLimit: Math.max(0, Number(plan.rpmLimit || 0)),
+        allowedModels: Array.isArray(plan.allowedModels) ? plan.allowedModels : [],
+        assignedModels: Array.isArray(plan.assignedModels) ? plan.assignedModels : [],
+        activatedAt: nowIso,
         expiresAt,
+      }
+      db.prepare('UPDATE users SET planSetup = ?, updatedAt = ? WHERE id = ?').run(
+        JSON.stringify(planSetupObj),
         nowIso,
-        userId,
-      )
-      db.prepare('UPDATE api_keys SET planId = ?, rateLimitRpm = ?, tokenQuota = ? WHERE userId = ?').run(
-        String(plan.id),
-        Number(plan.rpmLimit || 0),
-        0,
         userId,
       )
       const user = db.query('SELECT * FROM users WHERE id = ?').get(userId)
@@ -7399,9 +7444,11 @@ Bun.serve({
       if (!user || !userInWebsiteScope(user, scope)) return json({ error: 'User not found' }, 404)
       const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId) as Array<Record<string, unknown>>
       const plans = await ensureSeeded('plans')
+      const userPlanSetup = safeJsonParse<Record<string, unknown> | null>(user.planSetup, null)
+      const userPlanName = String(userPlanSetup?.planName || userPlanSetup?.planId || '').trim().toLowerCase()
       const assignedPlan =
         plans.find((p) => apiKeys.some((k) => String(k.planId || '') === String(p.id || ''))) ||
-        plans.find((p) => String(p.name || '').toLowerCase() === String(user.planTier || '').toLowerCase()) ||
+        (userPlanName ? plans.find((p) => String(p.name || '').toLowerCase() === userPlanName || String(p.id || '').toLowerCase() === userPlanName) : null) ||
         null
       const grantRows = db.query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC').all(`user-grants:${userId}`) as Array<{ data: string }>
       const grants = grantRows.map((r) => parseResourceData(r.data))
@@ -7421,7 +7468,7 @@ Bun.serve({
       const rawKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : generateCrKey()
       const id = newApiKeyId()
       const keyDisplay = maskKey(rawKey)
-      const name = String(body.name || 'Website Key').trim()
+      const keyName = String(body.keyName ?? body.name ?? 'Website Key').trim()
       const planId = typeof body.planId === 'string' ? body.planId.trim() : null
       let rateLimitRpm = Number(body.rateLimitRpm || user.rpmLimit || 60)
       let tokenQuota = Number(body.tokenQuota || user.tokenBudget || 0)
@@ -7437,28 +7484,19 @@ Bun.serve({
       }
       db.prepare(`
         INSERT INTO api_keys (
-          id, key, keyHash, keyDisplay, name, userId, machineId, isActive,
-          rateLimitRpm, rateLimitConcurrency,
-          tokenQuota, contextLimit, usedTokens, usedCount, expiresAt, createdAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, 0, 0, 0, ?, ?)
+          id, key, keyHash, keyDisplay, keyName, userId, projectId, isActive, expiresAt, createdAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       `).run(
         id,
         encryptApiKey(rawKey),
         hashApiKey(rawKey),
         keyDisplay,
-        name,
+        keyName,
         userId,
-        body.machineId ? String(body.machineId) : null,
-        rateLimitRpm,
-        tokenQuota,
+        body.projectId ? String(body.projectId) : null,
         body.expiresAt ? String(body.expiresAt) : null,
         now,
       )
-      if (planId) {
-        try {
-          db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(planId, id)
-        } catch {}
-      }
       return json({ ok: true, id, key: rawKey, keyDisplay, userId, planId, rateLimitRpm, tokenQuota })
     }
 
@@ -7501,7 +7539,8 @@ Bun.serve({
         const rawKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : generateCrKey()
         const id = newApiKeyId()
         const keyDisplay = maskKey(rawKey)
-        const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Code Work'
+        const rawKeyName = body.keyName ?? body.name
+        const keyName = typeof rawKeyName === 'string' && rawKeyName.trim() ? rawKeyName.trim() : 'Code Work'
         const userId = typeof body.userId === 'string' ? body.userId : null
         const machineId = typeof body.machineId === 'string' ? body.machineId : null
         const tokenQuota = Number(body.tokenQuota || 0)
@@ -7509,20 +7548,16 @@ Bun.serve({
 
         db.prepare(`
           INSERT INTO api_keys (
-            id, key, keyHash, keyDisplay, name, userId, machineId, isActive,
-            rateLimitRpm, rateLimitConcurrency,
-            tokenQuota, contextLimit, usedTokens, usedCount, createdAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 60, 8, ?, ?, 0, 0, ?)
+            id, key, keyHash, keyDisplay, keyName, userId, projectId, isActive, createdAt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
         `).run(
           id,
           encryptApiKey(rawKey),
           hashApiKey(rawKey),
           keyDisplay,
-          name,
+          keyName,
           userId,
-          machineId,
-          tokenQuota,
-          contextLimit,
+          body.projectId ? String(body.projectId) : null,
           now,
         )
 
@@ -7608,12 +7643,6 @@ Bun.serve({
             JSON.stringify({ id: apiKeyId, models }),
             now,
           )
-          // Mirror into the key row so the proxy can enforce the list without
-          // an extra resources lookup on every request.
-          db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?').run(
-            models.length > 0 ? JSON.stringify(models) : null,
-            apiKeyId,
-          )
           return json({ id: apiKeyId, models })
         }
       }
@@ -7651,24 +7680,9 @@ Bun.serve({
             return Number.isFinite(n) ? Math.max(0, n) : Math.max(0, Number(fallback || 0))
           }
           db.prepare(
-            `UPDATE api_keys SET rateLimitRpm = ?, rateLimitConcurrency = ?, tokenQuota = ?,
-             contextLimit = ?, queueTimeoutMs = ?, expiresAt = ?, planId = ?, allowedModels = ?
-             WHERE id = ?`,
+            `UPDATE api_keys SET expiresAt = ? WHERE id = ?`,
           ).run(
-            num(body.rateLimitRpm, keyRow.rateLimitRpm),
-            num(body.rateLimitConcurrency, keyRow.rateLimitConcurrency),
-            num(body.tokenQuota, keyRow.tokenQuota),
-            num(body.contextLimit, keyRow.contextLimit),
-            num(body.queueTimeoutMs, keyRow.queueTimeoutMs),
             body.expiresAt !== undefined ? (body.expiresAt ? String(body.expiresAt) : null) : keyRow.expiresAt,
-            body.planId !== undefined ? (body.planId ? String(body.planId) : null) : keyRow.planId,
-            body.allowedModels !== undefined
-              ? Array.isArray(body.allowedModels)
-                ? JSON.stringify(body.allowedModels)
-                : body.allowedModels
-                  ? String(body.allowedModels)
-                  : null
-              : keyRow.allowedModels,
             apiKeyId,
           )
           return json({ success: true, ...policyView() })
@@ -7712,16 +7726,13 @@ Bun.serve({
             JSON.stringify({ id: apiKeyId, ...body }),
             now,
           )
-          if (body.limitTokens !== undefined) {
-            db.prepare('UPDATE api_keys SET tokenQuota = ? WHERE id = ?').run(Number(body.limitTokens) || 0, apiKeyId)
-          }
           return json({ success: true, id: apiKeyId, ...body })
         }
       }
 
       if (action === 'reset-quota' && method === 'POST') {
-        const res = db.prepare('UPDATE api_keys SET usedTokens = 0, usedCount = 0 WHERE id = ?').run(apiKeyId)
-        if (res.changes === 0) return json({ error: 'api key not found' }, 404)
+        const existing = db.query('SELECT id FROM api_keys WHERE id = ?').get(apiKeyId)
+        if (!existing) return json({ error: 'api key not found' }, 404)
         return json({ status: 'ok', id: apiKeyId, usedTokens: 0 })
       }
 
@@ -7729,7 +7740,8 @@ Bun.serve({
         const body = await readBody(req)
         const existing = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as Record<string, unknown> | null
         if (!existing) return json({ error: 'api key not found' }, 404)
-        const name = typeof body.name === 'string' ? body.name : String(existing.name || 'API Key')
+        const rawKeyName = body.keyName ?? body.name
+        const keyName = typeof rawKeyName === 'string' ? rawKeyName : String(existing.keyName || 'API Key')
         const expiresAt = body.expiresAt !== undefined ? (body.expiresAt ? String(body.expiresAt) : null) : existing.expiresAt
         // Policy fields used to be silently dropped on edit, so an operator
         // could lower a key's limits in the UI while the proxy kept the old
@@ -7745,26 +7757,16 @@ Bun.serve({
         const contextLimit = num(body.contextLimit, existing.contextLimit)
         const queueTimeoutMs = num(body.queueTimeoutMs, existing.queueTimeoutMs)
         db.prepare(
-          'UPDATE api_keys SET name = ?, expiresAt = ?, rateLimitRpm = ?, rateLimitConcurrency = ?, tokenQuota = ?, contextLimit = ?, queueTimeoutMs = ? WHERE id = ?',
+          'UPDATE api_keys SET keyName = ?, expiresAt = ? WHERE id = ?',
         ).run(
-          name,
+          keyName,
           expiresAt,
-          rateLimitRpm,
-          rateLimitConcurrency,
-          tokenQuota,
-          contextLimit,
-          queueTimeoutMs,
           apiKeyId,
         )
-        if (body.planId !== undefined) {
-          try {
-            db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(body.planId ? String(body.planId) : null, apiKeyId)
-          } catch {}
-        }
         return json({
           success: true,
           id: apiKeyId,
-          name,
+          keyName,
           expiresAt,
           rateLimitRpm,
           rateLimitConcurrency,
@@ -8575,31 +8577,7 @@ Bun.serve({
               }
             } catch {}
 
-            // Propagate updated alias to API Keys allowedModels
-            if (newAlias) {
-              const keyRows = db
-                .query('SELECT id, allowedModels FROM api_keys WHERE allowedModels IS NOT NULL')
-                .all() as Array<{ id: string; allowedModels: string }>
-              const updateKey = db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?')
-              for (const kr of keyRows) {
-                try {
-                  const arr = JSON.parse(kr.allowedModels) as unknown
-                  if (!Array.isArray(arr)) continue
-                  let keyChanged = false
-                  const nextArr = arr.map((entry) => {
-                    const s = String(entry || '').trim()
-                    if (matchKeys.has(s.toLowerCase()) && s !== newAlias) {
-                      keyChanged = true
-                      return newAlias
-                    }
-                    return s
-                  })
-                  if (keyChanged) {
-                    updateKey.run(JSON.stringify(nextArr), kr.id)
-                  }
-                } catch {}
-              }
-            }
+            // allowedModels column was removed from api_keys.
           }
         }
         return json({ ok: true, success: true, providers: getProviders(models), models })
@@ -9536,11 +9514,7 @@ Bun.serve({
     }
 
     if (pathname.startsWith('/api/plans/') && pathname.endsWith('/keys') && method === 'GET') {
-      const planId = decodeURIComponent(pathname.slice('/api/plans/'.length, -'/keys'.length))
-      const keys = (db.query('SELECT * FROM api_keys WHERE planId = ? ORDER BY createdAt DESC').all(planId) as Array<
-        Record<string, unknown>
-      >).map(hydrateApiKeyRow)
-      return json({ keys })
+      return json({ keys: [] })
     }
 
     // Dedicated SQLite `plans` table CRUD (single source of truth)
@@ -9690,11 +9664,92 @@ Bun.serve({
       }
     }
 
+    // Dedicated SQLite `combos` table CRUD (single source of truth)
+    const serializeComboRow = (row: Record<string, unknown>) => ({
+      id: String(row.id || ''),
+      name: String(row.name || ''),
+      kind: String(row.kind || 'chat'),
+      strategy: String(row.strategy || 'round-robin'),
+      models: safeJsonParse<unknown[]>(row.models, Array.isArray(row.models) ? (row.models as unknown[]) : []),
+      projectId: row.projectId ? String(row.projectId) : null,
+      createdAt: String(row.createdAt || ''),
+      updatedAt: String(row.updatedAt || ''),
+    })
+    if (pathname === '/api/combos' && method === 'GET') {
+      const rows = (db.query('SELECT * FROM combos ORDER BY createdAt ASC').all() as Array<Record<string, unknown>>).map(
+        serializeComboRow,
+      )
+      return json({ combos: rows })
+    }
+    if (pathname === '/api/combos' && method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+      const now = new Date().toISOString()
+      const name = String(body.name || '').trim()
+      if (!name) return json({ error: 'Combo name is required' }, 400)
+      const id = String(body.id || `combo-${Date.now()}`).trim()
+      const kind = String(body.kind || 'chat').trim()
+      const strategy = String(body.strategy || 'round-robin').trim()
+      const models = Array.isArray(body.models) ? body.models : safeJsonParse<unknown[]>(body.models, [])
+      const projectIdRaw = body.projectId ?? body.websiteId ?? null
+      const projectId = projectIdRaw ? String(projectIdRaw).trim() : null
+      db.prepare(`
+        INSERT OR REPLACE INTO combos (id, name, kind, strategy, models, createdAt, updatedAt, projectId)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, name, kind, strategy, JSON.stringify(models), now, now, projectId)
+      const created = db.query('SELECT * FROM combos WHERE id = ?').get(id) as Record<string, unknown> | null
+      const combo = created ? serializeComboRow(created) : { id, name, kind, strategy, models, projectId, createdAt: now, updatedAt: now }
+      return json({ ...combo, combo }, 201)
+    }
+    if (
+      pathname.startsWith('/api/combos/') &&
+      !pathname.endsWith('/reorder') &&
+      !pathname.endsWith('/reconcile') &&
+      !pathname.endsWith('/test-models')
+    ) {
+      const comboId = decodeURIComponent(pathname.slice('/api/combos/'.length))
+      if (method === 'GET') {
+        const row = db.query('SELECT * FROM combos WHERE id = ?').get(comboId) as Record<string, unknown> | null
+        if (!row) return json({ error: 'Combo not found' }, 404)
+        const combo = serializeComboRow(row)
+        return json({ ...combo, combo })
+      }
+      if (method === 'PUT' || method === 'PATCH') {
+        const existing = db.query('SELECT * FROM combos WHERE id = ?').get(comboId) as Record<string, unknown> | null
+        if (!existing) return json({ error: 'Combo not found' }, 404)
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const now = new Date().toISOString()
+        const name = body.name !== undefined ? String(body.name).trim() || String(existing.name) : String(existing.name)
+        const kind = body.kind !== undefined ? String(body.kind).trim() || String(existing.kind || 'chat') : String(existing.kind || 'chat')
+        const strategy =
+          body.strategy !== undefined
+            ? String(body.strategy).trim() || String(existing.strategy || 'round-robin')
+            : String(existing.strategy || 'round-robin')
+        const models =
+          body.models !== undefined
+            ? (Array.isArray(body.models) ? body.models : safeJsonParse<unknown[]>(body.models, []))
+            : safeJsonParse<unknown[]>(existing.models, [])
+        const projectId =
+          body.projectId !== undefined || body.websiteId !== undefined
+            ? (body.projectId ?? body.websiteId ? String(body.projectId ?? body.websiteId).trim() : null)
+            : (existing.projectId ? String(existing.projectId) : null)
+        db.prepare(`
+          UPDATE combos SET name = ?, kind = ?, strategy = ?, models = ?, updatedAt = ?, projectId = ?
+          WHERE id = ?
+        `).run(name, kind, strategy, JSON.stringify(models), now, projectId, comboId)
+        const updated = db.query('SELECT * FROM combos WHERE id = ?').get(comboId) as Record<string, unknown> | null
+        const combo = updated ? serializeComboRow(updated) : { id: comboId, name, kind, strategy, models, projectId, updatedAt: now }
+        return json({ ...combo, combo })
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM combos WHERE id = ?').run(comboId)
+        return json({ ok: true, id: comboId })
+      }
+    }
+
     // Persist all core resource collections in SQLite + WAL
     const collections = [
       { collection: 'connections', basePath: '/api/connections', itemKey: 'connection' },
       { collection: 'provider-nodes', basePath: '/api/provider-nodes', wrapKey: 'nodes', itemKey: 'node' },
-      { collection: 'combos', basePath: '/api/combos', wrapKey: 'combos', itemKey: 'combo' },
       { collection: 'proxy-pools', basePath: '/api/proxy-pools', wrapKey: 'proxyPools', itemKey: 'proxyPool' },
       { collection: 'custom-models', basePath: '/api/models/custom', wrapKey: 'models', itemKey: 'model' },
       { collection: 'limits', basePath: '/api/limits', wrapKey: 'limits', itemKey: 'limit' },
@@ -11008,7 +11063,8 @@ Bun.serve({
       if (isExpiredTimestamp(keyRow?.expiresAt)) {
         return json({ error: 'API key expired' }, 401, { 'X-Status': 'key_expired' })
       }
-      if (isExpiredTimestamp(tagUser?.planExpiresAt)) {
+      const tagUserPlanSetup = safeJsonParse<Record<string, unknown> | null>(tagUser?.planSetup, null)
+      if (isExpiredTimestamp(tagUserPlanSetup?.expiresAt)) {
         return json({ error: 'Plan expired' }, 403, { 'X-Status': 'plan_expired' })
       }
       const [nodes, combos] = await Promise.all([
@@ -13213,12 +13269,12 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       const { userIds } = resolveUsageScope(targetUserId)
       const rows = (
         userIds && userIds.length > 0
-          ? db.query(`SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys WHERE userId IN (${userIds.map(() => '?').join(',')}) ORDER BY usedTokens DESC, usedCount DESC LIMIT 10`).all(...userIds)
-          : db.query('SELECT id, name, keyDisplay, userId, usedTokens, usedCount, tokenQuota, isActive FROM api_keys ORDER BY usedTokens DESC, usedCount DESC LIMIT 10').all()
+          ? db.query(`SELECT id, keyName, keyDisplay, userId, isActive FROM api_keys WHERE userId IN (${userIds.map(() => '?').join(',')}) ORDER BY createdAt DESC LIMIT 10`).all(...userIds)
+          : db.query('SELECT id, keyName, keyDisplay, userId, isActive FROM api_keys ORDER BY createdAt DESC LIMIT 10').all()
       ) as Array<Record<string, unknown>>
       const keys = rows.map((r) => ({
         id: String(r.id || ''),
-        name: String(r.name || ''),
+        keyName: String(r.keyName || ''),
         key: String(r.keyDisplay || ''),
         keyDisplay: String(r.keyDisplay || ''),
         active: r.isActive === 1,
@@ -15080,11 +15136,6 @@ function recordUsageEvent(ctx: {
       String(ctx.comboName || '') || null,
       nowIso,
     )
-    if (ctx.apiKeyId) {
-      db.prepare(
-        'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
-      ).run(billable, String(ctx.apiKeyId))
-    }
   } catch {
     // Usage accounting is best effort and must never fail the request.
   }
@@ -15223,7 +15274,8 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       'X-Status': 'key_expired',
     })
   }
-  if (isExpiredTimestamp(userRow?.planExpiresAt)) {
+  const userPlanSetup = safeJsonParse<Record<string, unknown> | null>(userRow?.planSetup, null)
+  if (isExpiredTimestamp(userPlanSetup?.expiresAt)) {
     return json({ error: { message: 'Plan expired', type: 'permission_error' } }, 403, {
       'X-Status': 'plan_expired',
     })
@@ -15237,8 +15289,8 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       'X-Status': 'quota_exhausted',
     })
   }
-  const quota = Number(keyRow?.tokenQuota || 0)
-  const keyUsed = Number(keyRow?.usedTokens || 0)
+  const quota = 0
+  const keyUsed = 0
   if (quota > 0 && keyUsed >= quota) {
     return json({ error: { message: 'API key token quota exhausted', type: 'quota_exceeded' } }, 403, {
       'X-Status': 'key_quota_exhausted',
@@ -15246,21 +15298,22 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
   }
 
   const plans = await ensureSeeded('plans')
+  const planNameFromSetup = String(userPlanSetup?.planName || userPlanSetup?.planId || '').trim()
   const matchedPlan =
     (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
-    (userRow?.planTier
-      ? plans.find((p) => String(p.name || '').toLowerCase() === String(userRow.planTier).toLowerCase())
+    (planNameFromSetup
+      ? plans.find((p) => String(p.name || '').toLowerCase() === planNameFromSetup.toLowerCase() || String(p.id || '').toLowerCase() === planNameFromSetup.toLowerCase())
       : null)
   const unresolvedPlan =
     !matchedPlan &&
     (Boolean(String(keyRow?.planId || '').trim()) ||
-      (plans.length > 0 && Boolean(String(userRow?.planTier || '').trim())))
+      (plans.length > 0 && Boolean(planNameFromSetup)))
   if (unresolvedPlan) {
     return json({ error: { message: 'The plan assigned to this API key no longer exists', type: 'permission_error' } }, 403, {
       'X-Status': 'plan_not_found',
     })
   }
-  const rpmCandidates = [keyRow?.rateLimitRpm, matchedPlan?.rpmLimit, userRow?.rpmLimit]
+  const rpmCandidates = [matchedPlan?.rpmLimit, userRow?.rpmLimit]
     .map((value) => Number(value || 0))
     .filter((value) => value > 0)
   const effectiveRpm = rpmCandidates.length > 0 ? Math.min(...rpmCandidates) : 0
@@ -15484,7 +15537,7 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       }
       const tokenLimit = Number(userModelLimit.tokenLimit || 0)
       if (uid && userModelLimit.limitMode === 'limited' && tokenLimit > 0) {
-        const activatedAt = String(userRow?.planActivatedAt || '').trim()
+        const activatedAt = String(userPlanSetup?.activatedAt || '').trim()
         const since = activatedAt && Number.isFinite(Date.parse(activatedAt)) ? activatedAt : ''
         const usedRow = (
           since
@@ -15545,9 +15598,8 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
   const queueTimeoutMs = Math.max(
     0,
     Number(nodeLimits.queueTimeoutMs || 0),
-    Number(keyRow?.queueTimeoutMs || 0),
   )
-  const keyConcurrency = keyRow ? Math.max(0, Number(keyRow.rateLimitConcurrency || 0)) : 0
+  const keyConcurrency = 0
   if (keyConcurrency > 0) {
     const slot = await acquireConcurrencySlot(
       `key-concurrency:${String(keyRow?.id || '')}`,
@@ -15848,11 +15900,6 @@ async function recordStreamUsage(
       String(ctx.comboName || '') || null,
       nowIso,
     )
-    if (ctx.apiKeyId) {
-      db.prepare(
-        'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
-      ).run(total, String(ctx.apiKeyId))
-    }
     consumeGrantTokens(ctx.grantUid, ctx.grants, total, nowIso)
   } catch {
     // non-fatal usage logging error

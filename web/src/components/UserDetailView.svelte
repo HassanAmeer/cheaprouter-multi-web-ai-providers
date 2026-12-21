@@ -108,12 +108,12 @@
     formName = u.userName || ''
     formEmail = u.userEmail || ''
     formApiLink = u.projectApiLink || ''
-    formPlanTier = u.planTier || 'Free'
-    formPlanActivatedAt = toDateInput(u.planActivatedAt || u.createdAt)
-    formPlanExpiresAt = toDateInput(u.planExpiresAt)
+    formPlanTier = String(setup.planName || 'Free')
+    formPlanActivatedAt = toDateInput(String(setup.planActivatedAt || u.createdAt || ''))
+    formPlanExpiresAt = toDateInput(setup.planExpiresAt ? String(setup.planExpiresAt) : undefined)
     formRpmLimit = String(setup.rpmLimit ?? 60)
     formIsBanned = !!u.isBanned
-    const tierLower = (u.planTier || '').trim().toLowerCase()
+    const tierLower = String(setup.planName || '').trim().toLowerCase()
     const matchedPlan = availablePlans.find(
       (p) => p.id.toLowerCase() === tierLower || p.name.toLowerCase() === tierLower,
     )
@@ -478,7 +478,8 @@
   })
 
   let purchasedPlanId = $derived.by(() => {
-    const tierLower = (user?.planTier || '').trim().toLowerCase()
+    const setup = user ? parseUserPlanSetup(user.planSetup) : null
+    const tierLower = String(setup?.planName || '').trim().toLowerCase()
     if (!tierLower) return ''
     return (
       availablePlans.find(
@@ -660,11 +661,12 @@
             : resetModelLimits.map((m) => m.targetId).join(', ')
         await api.updateResellerUser({
           id: user.id,
-          planTier: targetPlan.name,
           planMode: resetMode,
-          planActivatedAt: activatedIso,
-          planExpiresAt: expiresIso,
           planSetup: JSON.stringify({
+            planId: targetPlan.id,
+            planName: targetPlan.name,
+            planActivatedAt: activatedIso,
+            planExpiresAt: expiresIso,
             tokenBudget: resetBudget,
             tokensUsed: 0,
             rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
@@ -789,15 +791,15 @@
         userName: formName.trim(),
         userEmail: formEmail.trim(),
         projectApiLink: formApiLink.trim() || undefined,
-        planTier: formPlanTier,
         planMode: effectivePlanMode,
-        planActivatedAt: formPlanActivatedAt
-          ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString()
-          : undefined,
-        planExpiresAt: formPlanExpiresAt
-          ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString()
-          : undefined,
         planSetup: JSON.stringify({
+          planName: formPlanTier,
+          planActivatedAt: formPlanActivatedAt
+            ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString()
+            : undefined,
+          planExpiresAt: formPlanExpiresAt
+            ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString()
+            : undefined,
           tokenBudget: computedTokenBudget,
           tokensUsed: parseUserPlanSetup(user.planSetup).tokensUsed,
           rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
@@ -1157,9 +1159,9 @@
         <div class="space-y-1">
           <div class="flex items-center justify-between gap-2">
             <span class="text-[11px] font-medium text-text-muted">Assign Plan</span>
-            {#if user?.planTier}
+            {#if user && parseUserPlanSetup(user.planSetup).planName}
               <span class="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                Purchased: {user.planTier}
+                Purchased: {String(parseUserPlanSetup(user.planSetup).planName)}
               </span>
             {/if}
           </div>

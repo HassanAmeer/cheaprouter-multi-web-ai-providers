@@ -367,9 +367,10 @@
     let list = scopedUsers
     const q = searchQuery.trim().toLowerCase()
     if (q) {
-      list = list.filter((u) =>
-        [u.id, u.userName, u.userEmail, u.projectApiLink, u.projectName, u.projectId, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
-      )
+      list = list.filter((u) => {
+        const planName = String(parseUserPlanSetup(u.planSetup).planName || '')
+        return [u.id, u.userName, u.userEmail, u.projectApiLink, u.projectName, u.projectId, planName].some((v) => (v || '').toLowerCase().includes(q))
+      })
     }
     if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
     else if (statusFilter === 'banned') list = list.filter((u) => u.isBanned)
@@ -381,13 +382,14 @@
       const days = statusFilter === '7d' ? 7 : statusFilter === '15d' ? 15 : 30
       const cutoff = Date.now() - days * 86_400_000
       list = list.filter((u) => {
-        const ts = Date.parse(u.planActivatedAt || u.createdAt || '')
+        const setup = parseUserPlanSetup(u.planSetup)
+        const ts = Date.parse(String(setup.planActivatedAt || u.createdAt || ''))
         return Number.isFinite(ts) && ts >= cutoff
       })
     }
     if (planFilter !== 'all') {
       const target = planFilter.toLowerCase()
-      list = list.filter((u) => (u.planTier || '').toLowerCase() === target)
+      list = list.filter((u) => String(parseUserPlanSetup(u.planSetup).planName || '').toLowerCase() === target)
     }
     if (statusFilter === 'max_token_usage') {
       list = [...list].sort((a, b) => parseUserPlanSetup(b.planSetup).tokensUsed - parseUserPlanSetup(a.planSetup).tokensUsed)
@@ -412,7 +414,7 @@
       }
     }
     for (const u of users) {
-      const tier = (u.planTier || '').trim()
+      const tier = String(parseUserPlanSetup(u.planSetup).planName || '').trim()
       if (tier && !seen.has(tier.toLowerCase())) {
         seen.set(tier.toLowerCase(), tier)
       }
@@ -425,7 +427,7 @@
     unlimitedModelsCount: number
   } {
     const setup = parseUserPlanSetup(u.planSetup)
-    const tier = (u.planTier || '').trim().toLowerCase()
+    const tier = String(setup.planName || '').trim().toLowerCase()
     const matched =
       realPlans.find((p) => (p.name || '').trim().toLowerCase() === tier && p.websiteId === u.id) ||
       realPlans.find((p) => (p.name || '').trim().toLowerCase() === tier && !p.websiteId) ||
@@ -526,11 +528,11 @@
           id: editingUser.id,
           userEmail: formEmail.trim(),
           userName: formName.trim(),
-          planTier: formPlanTier,
-          planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
-          planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
           planSetup: JSON.stringify({
             ...prevSetup,
+            planName: formPlanTier,
+            planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
+            planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
             tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
             rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
             allowedModels: formAllowedModels.trim(),
@@ -569,10 +571,11 @@
           userEmail: `${slug || newId}@user.local`,
           projectApiLink: projectLink,
           projectName: scope.activeWebsite?.projectName || scope.activeWebsite?.userName || '',
-          planTier: chosenPlan?.name || formPlanTier || 'Free',
-          planActivatedAt: nowIso,
-          planExpiresAt: expiresAt,
           planSetup: JSON.stringify({
+            planId: chosenPlan?.id || '',
+            planName: chosenPlan?.name || formPlanTier || 'Free',
+            planActivatedAt: nowIso,
+            planExpiresAt: expiresAt,
             tokenBudget,
             tokensUsed: 0,
             rpmLimit: Number(chosenPlan?.rpmLimit || 0),
@@ -691,7 +694,7 @@
     try {
       const label = newKeyName.trim() || 'Code Work'
       const created = await api.createApiKey({
-        name: label,
+        keyName: label,
         userId: keyModalUser.id,
       })
       if (newKeyExpiry && created?.id) {
@@ -715,7 +718,7 @@
 
   async function handleDeleteUserApiKey(k: APIKey) {
     if (!keyModalUser || deletingUserKeyId) return
-    const label = k.keyDisplay || k.key || k.name || k.id
+    const label = k.keyDisplay || k.key || k.keyName || k.name || k.id
     if (!confirm(`Delete API key "${label}"? This cannot be undone.`)) return
     const apiKeyId = k.id
     deletingUserKeyId = apiKeyId
@@ -1020,17 +1023,22 @@
                 {/if}
               </td>
               <td class="px-4 py-3">
+                {#if true}
+                {@const uSetup = parseUserPlanSetup(u.planSetup)}
+                {@const uPlanName = String(uSetup.planName || 'Free')}
+                {@const uActivatedAt = String(uSetup.planActivatedAt || u.createdAt || '')}
+                {@const uExpiresAt = uSetup.planExpiresAt ? String(uSetup.planExpiresAt) : ''}
                 <div>
-                  <p class="text-xs font-semibold {planTextClass(u.planTier)}">
-                    {u.planTier || 'Free'}
+                  <p class="text-xs font-semibold {planTextClass(uPlanName)}">
+                    {uPlanName}
                   </p>
                   <div class="text-[10px] leading-tight text-text-muted">
-                    <div>Active: <span class="font-code text-text-main">{formatShortDate(u.planActivatedAt || u.createdAt)}</span></div>
+                    <div>Active: <span class="font-code text-text-main">{formatShortDate(uActivatedAt)}</span></div>
                     <div>
                       Expires:
-                      {#if u.planExpiresAt}
-                        <span class="font-code {isExpiredDate(u.planExpiresAt) ? 'text-red-400 font-semibold' : 'text-text-main'}">
-                          {formatShortDate(u.planExpiresAt)}{isExpiredDate(u.planExpiresAt) ? ' (Expired)' : ''}
+                      {#if uExpiresAt}
+                        <span class="font-code {isExpiredDate(uExpiresAt) ? 'text-red-400 font-semibold' : 'text-text-main'}">
+                          {formatShortDate(uExpiresAt)}{isExpiredDate(uExpiresAt) ? ' (Expired)' : ''}
                         </span>
                       {:else}
                         <span class="text-text-subtle">No expiry</span>
@@ -1038,6 +1046,7 @@
                     </div>
                   </div>
                 </div>
+                {/if}
               </td>
               <td class="px-4 py-3 font-code">
                 <div class="space-y-1 min-w-[130px]">
@@ -1325,7 +1334,7 @@
             {userApiKeys.length}
           </span>
           <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-brand-300">
-            {keyModalUser.planTier || 'free'}
+            {String(parseUserPlanSetup(keyModalUser.planSetup).planName || 'free')}
           </span>
         </div>
         <button
@@ -1439,9 +1448,9 @@
                       >
                         {isKeyExpired(k) ? 'Expired' : k.isActive === 1 ? 'Enabled' : 'Disabled'}
                       </span>
-                      {#if k.name}
+                      {#if k.keyName || k.name}
                         <span class="truncate rounded border border-border bg-surface-1 px-1.5 py-0 text-[10px] font-medium text-text-muted">
-                          {k.name}
+                          {k.keyName || k.name}
                         </span>
                       {/if}
                     </div>

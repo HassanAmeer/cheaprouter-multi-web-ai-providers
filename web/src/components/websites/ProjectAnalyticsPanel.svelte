@@ -295,8 +295,14 @@
       const pidLower = plan.id.toLowerCase()
       const pnameLower = plan.name.toLowerCase()
       const matchedUsers = users.filter((u) => {
-        const tier = (u.planTier || '').trim().toLowerCase()
-        return tier === pidLower || tier === pnameLower
+        try {
+          const p = u.planSetup ? (JSON.parse(u.planSetup) as Record<string, unknown>) : null
+          const pid = String(p?.planId || '').trim().toLowerCase()
+          const pname = String(p?.planName || '').trim().toLowerCase()
+          return pid === pidLower || pname === pnameLower
+        } catch {
+          return false
+        }
       })
       const matchedUserIds = new Set(matchedUsers.map((u) => u.id))
       const matchedKeys = apiKeys.filter((k) => {

@@ -89,16 +89,12 @@ export interface ResellerUser {
   id: string
   userEmail: string
   userName: string
-  planTier: string
   planMode?: 'limited' | 'unlimited'
-  planActivatedAt?: string
-  planExpiresAt?: string
   isBanned: boolean
   projectId?: string | null
   projectName?: string
   projectApiLink?: string
   planSetup?: string
-  usersApiKeys?: string
   usersCustomProvider?: number | string
   OnExhaustionMsg?: string
   systemMsg?: string
@@ -139,7 +135,8 @@ export interface ProviderConnection {
   id: string
   provider: string
   authType: string
-  name: string | null
+  keyName: string | null
+  name?: string | null
   email: string | null
   priority: number | null
   isActive: number // 1 or 0
@@ -264,7 +261,8 @@ export interface APIKey {
   key: string
   /** True when the row still has a stored secret that can be revealed. */
   hasKey?: boolean
-  name: string | null
+  keyName: string | null
+  name?: string | null
   machineId: string | null
   isActive: number
   createdAt: string
@@ -1978,12 +1976,12 @@ export const api = {
       `/api/keys/${encodeURIComponent(id)}/reveal`,
     ),
   lookupApiKey: (key: string) =>
-    request<{ found: boolean; id: string; userId: string | null; name: string | null; keyDisplay: string }>(
+    request<{ found: boolean; id: string; userId: string | null; keyName: string | null; keyDisplay: string }>(
       '/api/keys/lookup',
       { method: 'POST', body: JSON.stringify({ key }) },
     ),
   createApiKey: (payload: {
-    name?: string
+    keyName?: string
     machineId?: string
     key?: string
     /** Lifetime token budget. 0 means unlimited. */
