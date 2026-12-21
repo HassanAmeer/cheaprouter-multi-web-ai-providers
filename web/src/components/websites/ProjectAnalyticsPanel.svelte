@@ -305,7 +305,14 @@
         return false
       })
       const keyTokens = matchedKeys.reduce((acc, k) => acc + (Number(k.usedTokens) || 0), 0)
-      const userTokens = matchedUsers.reduce((acc, u) => acc + (Number(u.tokensUsed) || 0), 0)
+      const userTokens = matchedUsers.reduce((acc, u) => {
+        try {
+          const p = u.planSetup ? (JSON.parse(u.planSetup) as Record<string, unknown>) : null
+          return acc + (Number(p?.tokensUsed) || 0)
+        } catch {
+          return acc
+        }
+      }, 0)
       const tokensUsed = Math.max(keyTokens, userTokens)
       const requestsCount = matchedKeys.reduce((acc, k) => acc + (Number(k.usedCount) || 0), 0)
       const activeKeysCount = matchedKeys.filter((k) => k.isActive !== 0).length
@@ -324,7 +331,14 @@
       const perUserPlanLimit = limitedRuleTokens > 0 ? limitedRuleTokens : Number(plan.limitTokens || 0)
       const budgetTokens =
         (perUserPlanLimit > 0 ? perUserPlanLimit * Math.max(1, matchedUsers.length) : 0) ||
-        matchedUsers.reduce((acc, u) => acc + (Number(u.tokenBudget) || 0), 0)
+        matchedUsers.reduce((acc, u) => {
+          try {
+            const p = u.planSetup ? (JSON.parse(u.planSetup) as Record<string, unknown>) : null
+            return acc + (Number(p?.tokenBudget) || 0)
+          } catch {
+            return acc
+          }
+        }, 0)
       const usedPct = budgetTokens > 0 ? Math.min(100, Math.round((tokensUsed / budgetTokens) * 100)) : 0
       return {
         id: plan.id,

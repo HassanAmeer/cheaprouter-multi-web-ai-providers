@@ -125,7 +125,7 @@
   }
 
   function getBrandedErrorMessage(code: ErrorStatusCode): string {
-    const brand = (selectedProject?.name || '').trim() || 'CheapRouter'
+    const brand = (selectedProject?.projectName || selectedProject?.userName || '').trim() || 'CheapRouter'
     return ERROR_STATUS_DEFAULTS[code].message.replaceAll('CheapRouter', brand)
   }
 
@@ -337,7 +337,7 @@
           ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
           : limitByKey.get(`model::${m.providerId.toLowerCase()}/${m.originalModelId.toLowerCase()}`) ||
             limitByKey.get(`model-raw::${m.originalModelId.toLowerCase()}`) ||
-            (m.customAlias ? limitByKey.get(`model-raw::${m.customAlias.toLowerCase()}`) : undefined)
+            (m.forShowModelName ? limitByKey.get(`model-raw::${m.forShowModelName.toLowerCase()}`) : undefined)
       nextLimitDrafts[k] = {
         id: matchedLim?.id || '',
         totalTokenPool: matchedLim?.totalTokenPool || 0,
@@ -377,7 +377,7 @@
             ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
             targetType: m.providerId === 'combo' ? 'combo' : 'model',
             targetId: m.providerId === 'combo' ? m.originalModelId : `${m.providerId}/${m.originalModelId}`,
-            targetName: m.customName || m.displayName || m.originalModelId,
+            targetName: m.forShowModelId || m.originalModelName || m.originalModelId,
             providerId: m.providerId,
             totalTokenPool: Number(draft?.totalTokenPool) || 0,
             rpmLimit: Number(draft?.rpmLimit) || 0,
@@ -468,21 +468,25 @@
       if (editingProject) {
         await api.updateResellerUser({
           ...editingProject,
-          name: title,
-          email: parsed.host,
-          apiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
+          userName: title,
+          projectName: title,
+          userEmail: parsed.host,
+          projectApiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
         })
         notifications.success(`Project "${title}" updated!`)
         await scope.loadWebsites()
       } else {
         const res = await api.createResellerUser({
-          name: title,
-          email: parsed.host,
-          apiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
-          allowedModels: '*',
+          userName: title,
+          projectName: title,
+          userEmail: parsed.host,
+          projectApiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
           planTier: 'pro',
-          tokenBudget: 50_000_000,
-          rpmLimit: 60,
+          planSetup: JSON.stringify({
+            allowedModels: '*',
+            tokenBudget: 50_000_000,
+            rpmLimit: 60,
+          }),
           isBanned: false,
         })
         notifications.success(`Project "${title}" added!`)
@@ -649,12 +653,12 @@
 
     for (const m of curationModels) {
       if (m.providerId?.toLowerCase() === pidLower && m.originalModelId) {
-        const label = m.customName || m.displayName || m.originalModelId
+        const label = m.forShowModelId || m.originalModelName || m.originalModelId
         const prev = byId.get(m.originalModelId)
         byId.set(m.originalModelId, {
           id: m.originalModelId,
           name: label,
-          contextWindow: Number(m.contextWindow) || prev?.contextWindow || 0,
+          contextWindow: Number(m.forShowContextWindow ?? m.originalContextWindow) || prev?.contextWindow || 0,
         })
       }
     }
@@ -851,8 +855,8 @@
   function startEdit(e: MouseEvent, w: ResellerUser) {
     e.stopPropagation()
     editingProject = w
-    newTitle = w.name || ''
-    newLink = w.email || ''
+    newTitle = w.projectName || w.userName || ''
+    newLink = w.projectApiLink || w.userEmail || ''
     showInlineAdd = true
   }
 
@@ -868,7 +872,7 @@
     if (!trimmed || isSaving) return
     isSaving = true
     try {
-      await api.updateResellerUser({ ...w, name: trimmed })
+      await api.updateResellerUser({ ...w, userName: trimmed, projectName: trimmed })
       await scope.loadWebsites()
       editingId = null
     } catch (err) {
@@ -1058,7 +1062,7 @@
           <button
             type="button"
             class="card-hit"
-            aria-label={`Select project ${w.name || w.email || w.id}`}
+            aria-label={`Select project ${w.projectName || w.userName || w.userEmail || w.id}`}
             aria-pressed={isSelected}
             onclick={() => (scope.selectedWebsiteId = w.id)}
           ></button>
@@ -1069,7 +1073,7 @@
                   ? 'bg-red-500/15 text-red-400'
                   : 'bg-emerald-500/15 text-emerald-400'}"
               >
-                {w.name.trim().charAt(0).toUpperCase() || '?'}
+                {(w.projectName || w.userName || '').trim().charAt(0).toUpperCase() || '?'}
               </span>
               <div class="min-w-0 flex-1">
                 {#if editingId === w.id}
@@ -1099,7 +1103,7 @@
                   </div>
                 {:else}
                   <div class="flex items-center gap-2 relative z-[2]">
-                    <p class="text-sm font-semibold text-text-main truncate">{w.name || 'Unnamed Project'}</p>
+                    <p class="text-sm font-semibold text-text-main truncate">{w.projectName || w.userName || 'Unnamed Project'}</p>
                     <button
                       type="button"
                       onclick={(e) => void togglePause(e, w)}
@@ -1111,7 +1115,7 @@
                       {w.isBanned ? 'Paused' : 'Active'}
                     </button>
                   </div>
-                  <p class="text-[11px] text-text-muted truncate">{w.apiLink || (w.email && !w.email.includes('@') ? w.email : '') || w.id}</p>
+                  <p class="text-[11px] text-text-muted truncate">{w.projectApiLink || (w.userEmail && !w.userEmail.includes('@') ? w.userEmail : '') || w.id}</p>
                 {/if}
               </div>
             </div>
@@ -1297,14 +1301,14 @@
               ? 'bg-red-500/15 text-red-400'
               : 'bg-emerald-500/15 text-emerald-400'}"
           >
-            {selectedProject.name.trim().charAt(0).toUpperCase() || '?'}
+            {(selectedProject.projectName || selectedProject.userName || '').trim().charAt(0).toUpperCase() || '?'}
           </span>
           <div class="min-w-0">
             <h2 class="text-base font-bold text-text-main truncate">
-              {selectedProject.name || 'Unnamed Project'}
+              {selectedProject.projectName || selectedProject.userName || 'Unnamed Project'}
             </h2>
             <p class="text-xs text-text-muted truncate mt-0.5">
-              {selectedProject.apiLink || (selectedProject.email && !selectedProject.email.includes('@') ? selectedProject.email : '') || selectedProject.id}
+              {selectedProject.projectApiLink || (selectedProject.userEmail && !selectedProject.userEmail.includes('@') ? selectedProject.userEmail : '') || selectedProject.id}
             </p>
           </div>
         </div>
@@ -1575,7 +1579,7 @@
       <!-- Project Plans (Create, Edit, Per-Model Limits & External API) -->
       <ProjectPlansSection
         projectId={selectedProject.id}
-        projectName={selectedProject.name || selectedProject.id}
+        projectName={selectedProject.projectName || selectedProject.userName || selectedProject.id}
         availableModels={selectedProviderModelsForProject.map((m) => `${m.providerId}/${m.modelId}`)}
       />
       </div>
@@ -1601,7 +1605,7 @@
     <div class="relative z-10 flex h-full w-[90vw] sm:w-[40%] sm:min-w-[380px] flex-col border-l border-border-subtle bg-surface shadow-[-16px_0_48px_-12px_rgba(0,0,0,0.75)]">
       <div class="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-2.5">
         <div class="flex items-center gap-2.5 min-w-0">
-          <h2 class="text-sm font-bold text-text-main truncate">Manage Providers — {proj.name}</h2>
+          <h2 class="text-sm font-bold text-text-main truncate">Manage Providers — {proj.projectName || proj.userName || proj.id}</h2>
           <span class="shrink-0 rounded-full bg-surface-2 border border-border-subtle px-2 py-0.5 text-[11px] text-text-muted">
             Selected: <span class="font-code font-semibold text-text-main">{selected.length}</span>
           </span>

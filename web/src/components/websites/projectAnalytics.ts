@@ -162,6 +162,28 @@ function resolveCatalogContextWindow(providerId: string, modelId: string): numbe
   return Number(hit.contextLength || (hit as Record<string, unknown>).contextWindow || 0) || 0
 }
 
+function parseUserPlanSetup(raw?: string): {
+  rpmLimit: number
+  tokenBudget: number
+  tokensUsed: number
+  allowedModels: string
+} {
+  if (!raw || typeof raw !== 'string') {
+    return { rpmLimit: 0, tokenBudget: 0, tokensUsed: 0, allowedModels: '*' }
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return {
+      rpmLimit: Number(parsed?.rpmLimit ?? 0) || 0,
+      tokenBudget: Number(parsed?.tokenBudget ?? 0) || 0,
+      tokensUsed: Number(parsed?.tokensUsed ?? 0) || 0,
+      allowedModels: typeof parsed?.allowedModels === 'string' ? parsed.allowedModels : '*',
+    }
+  } catch {
+    return { rpmLimit: 0, tokenBudget: 0, tokensUsed: 0, allowedModels: '*' }
+  }
+}
+
 export function computeProjectAnalytics(params: {
   project: ResellerUser
   selectedProviderIds: string[]
@@ -223,8 +245,8 @@ export function computeProjectAnalytics(params: {
     if (stripped && stripped !== mid) {
       curationByKey.set(`${pid}::${stripped}`, m)
     }
-    if (m.customAlias) {
-      curationByKey.set(`${pid}::${m.customAlias.toLowerCase()}`, m)
+    if (m.forShowModelName) {
+      curationByKey.set(`${pid}::${m.forShowModelName.toLowerCase()}`, m)
     }
   }
 
@@ -253,6 +275,8 @@ export function computeProjectAnalytics(params: {
     }
   }
 
+  const projectSetup = parseUserPlanSetup(project.planSetup)
+
   let scopedPipeModels: CurationModelItem[] = []
   if (selectedProviderSet.size > 0) {
     if (selectedProviderModels && selectedProviderModels.length > 0) {
@@ -267,16 +291,19 @@ export function computeProjectAnalytics(params: {
           const hit = curationByKey.get(key) || curationByKey.get(strippedKey)
           const hint = priceHintByKey.get(key) || priceHintByKey.get(strippedKey)
           const rawIn =
-            (Number(hit?.inputPrice) || 0) ||
+            (Number(hit?.forShowInputPrice) || 0) ||
+            (Number(hit?.originalInputPrice) || 0) ||
             (Number(hit?.origInputPrice) || 0) ||
             (hint?.inputPrice || 0)
           const rawOut =
-            (Number(hit?.outputPrice) || 0) ||
+            (Number(hit?.forShowOutputPrice) || 0) ||
+            (Number(hit?.originalOutputPrice) || 0) ||
             (Number(hit?.origOutputPrice) || 0) ||
             (hint?.outputPrice || 0)
           const rawCtx =
+            (Number(hit?.forShowContextWindow) || 0) ||
             (Number(hit?.customContextWindow) || 0) ||
-            (Number(hit?.contextWindow) || 0) ||
+            (Number(hit?.originalContextWindow) || 0) ||
             (hint?.contextWindow || 0) ||
             (Number(sm.contextWindow) || 0) ||
             resolveCatalogContextWindow(sm.providerId, sm.modelId)
@@ -284,9 +311,9 @@ export function computeProjectAnalytics(params: {
           if (hit) {
             return {
               ...hit,
-              contextWindow: rawCtx,
-              inputPrice: rawIn,
-              outputPrice: rawOut,
+              originalContextWindow: rawCtx,
+              originalInputPrice: rawIn,
+              originalOutputPrice: rawOut,
               isFree,
             }
           }
@@ -294,12 +321,12 @@ export function computeProjectAnalytics(params: {
             providerId: sm.providerId,
             providerName: sm.providerId,
             originalModelId: sm.modelId,
-            displayName: hint?.name || sm.name || sm.modelId,
-            customName: hint?.name || sm.name || sm.modelId,
-            customAlias: '',
-            contextWindow: rawCtx,
-            inputPrice: rawIn,
-            outputPrice: rawOut,
+            originalModelName: hint?.name || sm.name || sm.modelId,
+            forShowModelId: hint?.name || sm.name || sm.modelId,
+            forShowModelName: '',
+            originalContextWindow: rawCtx,
+            originalInputPrice: rawIn,
+            originalOutputPrice: rawOut,
             isActive: true,
             isFree,
           }
@@ -314,20 +341,21 @@ export function computeProjectAnalytics(params: {
             ? `${m.providerId}/${m.originalModelId}`
             : m.originalModelId
           return (
-            isModelAllowedForProject(m.originalModelId, project.allowedModels) ||
-            isModelAllowedForProject(fullId, project.allowedModels)
+            isModelAllowedForProject(m.originalModelId, projectSetup.allowedModels) ||
+            isModelAllowedForProject(fullId, projectSetup.allowedModels)
           )
         })
         .map((m) => {
           const key = `${(m.providerId || '').toLowerCase()}::${m.originalModelId.toLowerCase()}`
           const hint = priceHintByKey.get(key)
           const rawCtx =
+            (Number(m.forShowContextWindow) || 0) ||
             (Number(m.customContextWindow) || 0) ||
-            (Number(m.contextWindow) || 0) ||
+            (Number(m.originalContextWindow) || 0) ||
             (hint?.contextWindow || 0) ||
             resolveCatalogContextWindow(m.providerId || '', m.originalModelId)
-          return rawCtx !== (Number(m.contextWindow) || 0)
-            ? { ...m, contextWindow: rawCtx }
+          return rawCtx !== (Number(m.originalContextWindow) || 0)
+            ? { ...m, originalContextWindow: rawCtx }
             : m
         })
     }
@@ -344,11 +372,15 @@ export function computeProjectAnalytics(params: {
   let minContextModel: ModelContextSummary | null = null
 
   for (const m of scopedPipeModels) {
-    const ctxWindow = Number(m.customContextWindow) || Number(m.contextWindow) || 0
+    const ctxWindow =
+      Number(m.forShowContextWindow) ||
+      Number(m.customContextWindow) ||
+      Number(m.originalContextWindow) ||
+      0
     if (ctxWindow > 0) {
       const ctxCandidate: ModelContextSummary = {
         id: m.originalModelId,
-        name: m.customName || m.displayName || m.originalModelId,
+        name: m.forShowModelId || m.originalModelName || m.originalModelId,
         providerId: m.providerId,
         contextWindow: ctxWindow,
       }
@@ -361,9 +393,13 @@ export function computeProjectAnalytics(params: {
     }
 
     const inputPrice =
-      (Number(m.inputPrice) || 0) || (Number(m.origInputPrice) || 0)
+      (Number(m.forShowInputPrice) || 0) ||
+      (Number(m.originalInputPrice) || 0) ||
+      (Number(m.origInputPrice) || 0)
     const outputPrice =
-      (Number(m.outputPrice) || 0) || (Number(m.origOutputPrice) || 0)
+      (Number(m.forShowOutputPrice) || 0) ||
+      (Number(m.originalOutputPrice) || 0) ||
+      (Number(m.origOutputPrice) || 0)
     const isFree = inputPrice === 0 && outputPrice === 0
 
     if (isFree) {
@@ -375,7 +411,7 @@ export function computeProjectAnalytics(params: {
     const combinedRate = inputPrice + outputPrice
     const candidate: ModelRateSummary = {
       id: m.originalModelId,
-      name: m.customName || m.displayName || m.originalModelId,
+      name: m.forShowModelId || m.originalModelName || m.originalModelId,
       providerId: m.providerId,
       inputPrice,
       outputPrice,
@@ -468,9 +504,9 @@ export function computeProjectAnalytics(params: {
 
   const planTier = project.planTier || 'free'
   const planMode = project.planMode === 'unlimited' ? 'unlimited' : 'limited'
-  const rpmLimit = Number(project.rpmLimit) || 0
-  const tokenBudget = Number(project.tokenBudget) || 0
-  const budgetUsedTokens = Math.max(Number(project.tokensUsed) || 0, totalTokens)
+  const rpmLimit = projectSetup.rpmLimit
+  const tokenBudget = projectSetup.tokenBudget
+  const budgetUsedTokens = Math.max(projectSetup.tokensUsed, totalTokens)
   const budgetUsedPct =
     planMode === 'unlimited' || tokenBudget <= 0
       ? 0

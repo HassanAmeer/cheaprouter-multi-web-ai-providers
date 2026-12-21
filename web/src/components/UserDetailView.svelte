@@ -79,14 +79,39 @@
     return String(tokens)
   }
 
+  function parseUserPlanSetup(raw?: string): {
+    tokenBudget: number
+    tokensUsed: number
+    rpmLimit: number
+    allowedModels: string
+    modelLimits: UserModelLimit[]
+  } {
+    if (!raw || typeof raw !== 'string') {
+      return { tokenBudget: 0, tokensUsed: 0, rpmLimit: 60, allowedModels: '', modelLimits: [] }
+    }
+    try {
+      const p = JSON.parse(raw) as Record<string, unknown>
+      return {
+        tokenBudget: Number(p?.tokenBudget ?? 0) || 0,
+        tokensUsed: Number(p?.tokensUsed ?? 0) || 0,
+        rpmLimit: p?.rpmLimit !== undefined ? Number(p.rpmLimit) || 0 : 60,
+        allowedModels: typeof p?.allowedModels === 'string' ? p.allowedModels : '',
+        modelLimits: Array.isArray(p?.modelLimits) ? (p.modelLimits as UserModelLimit[]) : [],
+      }
+    } catch {
+      return { tokenBudget: 0, tokensUsed: 0, rpmLimit: 60, allowedModels: '', modelLimits: [] }
+    }
+  }
+
   function hydrateFromUser(u: ResellerUser) {
-    formName = u.name || ''
-    formEmail = u.email || ''
-    formApiLink = u.apiLink || ''
+    const setup = parseUserPlanSetup(u.planSetup)
+    formName = u.userName || ''
+    formEmail = u.userEmail || ''
+    formApiLink = u.projectApiLink || ''
     formPlanTier = u.planTier || 'Free'
     formPlanActivatedAt = toDateInput(u.planActivatedAt || u.createdAt)
     formPlanExpiresAt = toDateInput(u.planExpiresAt)
-    formRpmLimit = String(u.rpmLimit ?? 60)
+    formRpmLimit = String(setup.rpmLimit ?? 60)
     formIsBanned = !!u.isBanned
     const tierLower = (u.planTier || '').trim().toLowerCase()
     const matchedPlan = availablePlans.find(
@@ -94,10 +119,10 @@
     )
     selectedPlanId = matchedPlan ? matchedPlan.id : ''
 
-    const hasModelLimits = Array.isArray(u.modelLimits) && u.modelLimits.length > 0
+    const hasModelLimits = Array.isArray(setup.modelLimits) && setup.modelLimits.length > 0
     const nextMap: Record<string, UserModelLimit> = {}
     if (hasModelLimits) {
-      for (const ml of u.modelLimits!) {
+      for (const ml of setup.modelLimits) {
         nextMap[ml.targetId] = {
           targetId: ml.targetId,
           targetName: ml.targetName || ml.targetId,
@@ -107,12 +132,12 @@
           rpmLimit: ml.rpmLimit ?? 0,
         }
       }
-    } else if (u.allowedModels && u.allowedModels.trim() && u.allowedModels.trim() !== '*') {
-      const ids = u.allowedModels
+    } else if (setup.allowedModels && setup.allowedModels.trim() && setup.allowedModels.trim() !== '*') {
+      const ids = setup.allowedModels
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-      const perModel = u.tokenBudget > 0 && ids.length > 0 ? Math.round(u.tokenBudget / ids.length) : 0
+      const perModel = setup.tokenBudget > 0 && ids.length > 0 ? Math.round(setup.tokenBudget / ids.length) : 0
       for (const id of ids) {
         nextMap[id] = {
           targetId: id,
@@ -276,15 +301,15 @@
               providerId: canonicalP,
               providerName: canonicalP,
               originalModelId: cm.id,
-              displayName: cm.name || cm.id,
-              customName: cm.name || cm.id,
-              customAlias: cm.id,
+              originalModelName: cm.name || cm.id,
+              forShowModelId: cm.name || cm.id,
+              forShowModelName: cm.id,
               isActive: true,
               isFree: true,
-              contextWindow: 0,
-              inputPrice: 0,
-              cachePrice: 0,
-              outputPrice: 0,
+              originalContextWindow: 0,
+              originalInputPrice: 0,
+              originalCachePrice: 0,
+              originalOutputPrice: 0,
             })
           }
           const matchedNode = customNodes.find(
@@ -308,15 +333,15 @@
                 providerId: canonicalP,
                 providerName: canonicalP,
                 originalModelId: mIdStr,
-                displayName: mIdStr,
-                customName: mIdStr,
-                customAlias: mIdStr,
+                originalModelName: mIdStr,
+                forShowModelId: mIdStr,
+                forShowModelName: mIdStr,
                 isActive: true,
                 isFree: true,
-                contextWindow: 0,
-                inputPrice: 0,
-                cachePrice: 0,
-                outputPrice: 0,
+                originalContextWindow: 0,
+                originalInputPrice: 0,
+                originalCachePrice: 0,
+                originalOutputPrice: 0,
               })
             }
           }
@@ -332,8 +357,8 @@
         if (m.originalModelId) {
           activePipeModelSet.add(m.originalModelId.toLowerCase())
         }
-        if (m.customAlias) {
-          activePipeModelSet.add(m.customAlias.toLowerCase())
+        if (m.forShowModelName) {
+          activePipeModelSet.add(m.forShowModelName.toLowerCase())
         }
       }
 
@@ -385,13 +410,13 @@
           merged.set(key, {
             id: `pipe-${fullId}`,
             targetType: 'model',
-            targetId: (m.customAlias || '').trim() || fullId,
-            targetName: (m.customName || '').trim() || m.displayName || m.originalModelId || fullId,
+            targetId: (m.forShowModelName || '').trim() || fullId,
+            targetName: (m.forShowModelId || '').trim() || m.originalModelName || m.originalModelId || fullId,
             providerId: m.providerId,
-            customAlias: (m.customAlias || '').trim() || undefined,
+            customAlias: (m.forShowModelName || '').trim() || undefined,
           })
-        } else if (m.customAlias && !existing.customAlias) {
-          existing.customAlias = m.customAlias.trim()
+        } else if (m.forShowModelName && !existing.customAlias) {
+          existing.customAlias = m.forShowModelName.trim()
         }
       }
 
@@ -604,8 +629,8 @@
     const targetPlan =
       selectedPlan || availablePlans.find((p) => p.id === purchasedPlanId) || null
     const confirmMsg = targetPlan
-      ? `Reset ${user.name || user.email || 'this user'}'s token usage to 0 and restore default limits for the "${targetPlan.name}" plan?`
-      : `Reset ${user.name || user.email || 'this user'}'s token usage and limits?`
+      ? `Reset ${user.userName || user.userEmail || 'this user'}'s token usage to 0 and restore default limits for the "${targetPlan.name}" plan?`
+      : `Reset ${user.userName || user.userEmail || 'this user'}'s token usage and limits?`
     if (typeof window !== 'undefined' && !window.confirm(confirmMsg)) {
       return
     }
@@ -639,10 +664,13 @@
           planMode: resetMode,
           planActivatedAt: activatedIso,
           planExpiresAt: expiresIso,
-          tokenBudget: resetBudget,
-          tokensUsed: 0,
-          allowedModels: resetAllowed,
-          modelLimits: resetModelLimits,
+          planSetup: JSON.stringify({
+            tokenBudget: resetBudget,
+            tokensUsed: 0,
+            rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+            allowedModels: resetAllowed,
+            modelLimits: resetModelLimits,
+          }),
         })
         notifications.success(`Usage & limits reset to ${targetPlan.name} plan defaults`)
       } else {
@@ -650,10 +678,13 @@
         await api.updateResellerUser({
           id: user.id,
           planMode: 'unlimited',
-          tokenBudget: 0,
-          tokensUsed: 0,
-          allowedModels: '*',
-          modelLimits: [],
+          planSetup: JSON.stringify({
+            tokenBudget: 0,
+            tokensUsed: 0,
+            rpmLimit: 0,
+            allowedModels: '*',
+            modelLimits: [],
+          }),
         })
         notifications.success('User token usage & limits reset')
       }
@@ -755,9 +786,9 @@
 
       const payload: Partial<ResellerUser> = {
         id: user.id,
-        name: formName.trim(),
-        email: formEmail.trim(),
-        apiLink: formApiLink.trim() || undefined,
+        userName: formName.trim(),
+        userEmail: formEmail.trim(),
+        projectApiLink: formApiLink.trim() || undefined,
         planTier: formPlanTier,
         planMode: effectivePlanMode,
         planActivatedAt: formPlanActivatedAt
@@ -766,11 +797,14 @@
         planExpiresAt: formPlanExpiresAt
           ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString()
           : undefined,
-        tokenBudget: computedTokenBudget,
-        rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+        planSetup: JSON.stringify({
+          tokenBudget: computedTokenBudget,
+          tokensUsed: parseUserPlanSetup(user.planSetup).tokensUsed,
+          rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+          allowedModels,
+          modelLimits,
+        }),
         isBanned: formIsBanned,
-        allowedModels,
-        modelLimits,
       }
 
       await api.updateResellerUser(payload)
@@ -814,7 +848,7 @@
       {:else if user}
         <div>
           <div class="flex items-center gap-2.5">
-            <h1 class="text-xl font-bold text-text-main">{user.name || 'Unnamed User'}</h1>
+            <h1 class="text-xl font-bold text-text-main">{user.userName || 'Unnamed User'}</h1>
             <span
               class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {formIsBanned
                 ? 'border-red-500/40 bg-red-500/10 text-red-400'
@@ -825,7 +859,7 @@
             </span>
           </div>
           <p class="mt-0.5 font-code text-xs text-text-muted">
-            {user.id} · {user.email}
+            {user.id} · {user.userEmail}
           </p>
         </div>
       {/if}
@@ -974,7 +1008,7 @@
           </button>
         </div>
         <div class="mt-1.5 font-code text-base font-bold text-text-main">
-          {formatNumber(user.tokensUsed)}
+          {formatNumber(parseUserPlanSetup(user.planSetup).tokensUsed)}
           <span class="text-xs font-normal text-text-muted">
             / {computedTokenBudget === 0 ? 'Unlimited' : formatTokensCompact(computedTokenBudget)}
           </span>
@@ -1009,7 +1043,7 @@
         <div class="mt-1.5 flex items-center gap-2 text-xs">
           <Server class="h-4 w-4 text-sky-400" />
           <span class="font-code text-base font-bold text-text-main">
-            {userCustomProviders.length > 0 ? userCustomProviders.length : (user.customProviderKeysCount ?? 0)}
+            {userCustomProviders.length > 0 ? userCustomProviders.length : (user.usersCustomProvider ?? 0)}
           </span>
         </div>
         <div class="mt-0.5 text-[10px] text-text-subtle">User base URL & external keys</div>

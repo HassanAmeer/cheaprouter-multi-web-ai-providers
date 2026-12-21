@@ -21,24 +21,35 @@ export interface CurationModelItem {
   providerId: string
   providerName: string
   originalModelId: string
-  displayName: string
-  customName: string
-  customAlias: string
-  contextWindow: number
+  originalModelName: string
+  forShowModelId: string
+  forShowModelName: string
+  originalContextWindow: number | string
   maxInputTokens?: number
   maxCacheTokens?: number
   maxOutputTokens?: number
+  forShowContextWindow?: number | string
+  forShowInputContext?: number | string
+  forShowCacheContext?: number | string
+  forShowOutputContext?: number | string
+  originalInputContext?: number | string
+  originalCacheContext?: number | string
+  originalOutputContext?: number | string
   customContextWindow?: number
   customMaxInputTokens?: number
   customCacheContext?: number
   customMaxOutputTokens?: number
   origContextWindow?: number
-  inputPrice?: number
-  cachePrice?: number
-  outputPrice?: number
+  originalInputPrice?: number | string
+  originalCachePrice?: number | string
+  originalOutputPrice?: number | string
+  forShowInputPrice?: number | string
+  forShowCachePrice?: number | string
+  forShowOutputPrice?: number | string
   origInputPrice?: number
   origCachePrice?: number
   origOutputPrice?: number
+  offerMsg?: string
   isActive: boolean
   isFree: boolean
   priceLabel?: string
@@ -84,25 +95,25 @@ export interface UserModelLimit {
 
 export interface ResellerUser {
   id: string
-  email: string
-  name: string
+  userEmail: string
+  userName: string
   planTier: string
   planMode?: 'limited' | 'unlimited'
   planActivatedAt?: string
   planExpiresAt?: string
-  tokenBudget: number
-  tokensUsed: number
-  rpmLimit: number
   isBanned: boolean
-  apiLink?: string
   projectId?: string | null
-  allowedModels?: string
-  modelLimits?: UserModelLimit[]
+  projectName?: string
+  projectApiLink?: string
+  planSetup?: string
+  usersApiKeys?: string
+  usersCustomProvider?: number | string
+  OnExhaustionMsg?: string
+  systemMsg?: string
   apiKey?: string
   keysCount?: number
   activeKeysCount?: number
   inactiveKeysCount?: number
-  customProviderKeysCount?: number
   activeCustomProvidersCount?: number
   inactiveCustomProvidersCount?: number
   createdAt: string
@@ -371,6 +382,7 @@ export interface PlanModelRule {
   modelName?: string
   model?: string
   rpmLimit?: number
+  queueReq?: number
   tokenLimit?: number
   period?: PlanPeriod
 }
@@ -391,7 +403,6 @@ export interface Plan {
   oldLimitMicros?: number
   limitTokens: number
   rpmLimit: number
-  queueReq: number
   period: PlanPeriod
   alertPercentage: number
   isLimitExceeded: boolean
@@ -400,8 +411,9 @@ export interface Plan {
   couponEnabled?: boolean
   coupons?: PlanCoupon[]
   offerLabel?: string
+  discountBadge?: string
   isRecommended?: boolean
-  announcement?: string
+  announcementMsg?: string
   showAnnouncement?: boolean
   createdAt: string
   updatedAt: string
@@ -3336,20 +3348,32 @@ export const api = {
     action: string
     providerId?: string
     originalModelId?: string
+    originalModelName?: string
     modelIds?: string[]
-    customName?: string
-    customAlias?: string
-    contextWindow?: number
+    forShowModelId?: string
+    forShowModelName?: string
+    originalContextWindow?: number | string
     maxInputTokens?: number
     maxCacheTokens?: number
     maxOutputTokens?: number
+    originalInputContext?: number | string
+    originalCacheContext?: number | string
+    originalOutputContext?: number | string
+    forShowContextWindow?: number | string
+    forShowInputContext?: number | string
+    forShowCacheContext?: number | string
+    forShowOutputContext?: number | string
     customContextWindow?: number
     customMaxInputTokens?: number
     customCacheContext?: number
     customMaxOutputTokens?: number
-    inputPrice?: number
-    cachePrice?: number
-    outputPrice?: number
+    originalInputPrice?: number | string
+    originalCachePrice?: number | string
+    originalOutputPrice?: number | string
+    forShowInputPrice?: number | string
+    forShowCachePrice?: number | string
+    forShowOutputPrice?: number | string
+    offerMsg?: string
     isActive?: boolean
     prompt?: string
   }) =>

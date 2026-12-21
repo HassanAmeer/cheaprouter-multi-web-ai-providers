@@ -201,16 +201,16 @@
   }
 
   let filteredNewestUsers = $derived.by(() => {
-    // Exclude top-level project rows (e.g. usr-1 / usr-2 whose email is a domain without '@')
-    let list = allUsers.filter((u) => Boolean(u.email && u.email.includes('@')) || u.id.startsWith('usr_'))
+    // Exclude top-level project rows (e.g. usr-1 / usr-2 whose userEmail is a domain without '@')
+    let list = allUsers.filter((u) => Boolean(u.userEmail && u.userEmail.includes('@')) || u.id.startsWith('usr_'))
     if (scope.selectedWebsiteId !== 'all') {
-      const projSub = scope.activeWebsite?.apiLink || ''
+      const projSub = scope.activeWebsite?.projectApiLink || ''
       list = list.filter((u) => {
         const uWebsiteId = (u as unknown as { websiteId?: string | null }).websiteId
         return (
-          u.apiLink === scope.selectedWebsiteId ||
+          u.projectApiLink === scope.selectedWebsiteId ||
           u.projectId === scope.selectedWebsiteId ||
-          (projSub && u.apiLink === projSub) ||
+          (projSub && u.projectApiLink === projSub) ||
           uWebsiteId === scope.selectedWebsiteId
         )
       })
@@ -218,7 +218,7 @@
     const q = userSearch.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
-        [u.name, u.id, u.email, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+        [u.userName, u.id, u.userEmail, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
       )
     }
     return list.slice(0, 10)
@@ -251,7 +251,7 @@
       const full = `${cm.providerId}/${cm.originalModelId}`.toLowerCase()
       byKey.set(full, cm)
       byKey.set(cm.originalModelId.toLowerCase(), cm)
-      if (cm.customAlias) byKey.set(cm.customAlias.toLowerCase(), cm)
+      if (cm.forShowModelName) byKey.set(cm.forShowModelName.toLowerCase(), cm)
     }
 
     const toOption = (
@@ -259,18 +259,18 @@
       rule?: { rpmLimit?: number; tokenLimit?: number },
     ): PlaygroundModelOption => {
       const cm = byKey.get(rawTarget.toLowerCase())
-      const id = cm ? ((cm.customAlias || '').trim() || cm.originalModelId) : rawTarget
+      const id = cm ? ((cm.forShowModelName || '').trim() || cm.originalModelId) : rawTarget
       const name = cm
-        ? (cm.customName || cm.displayName || cm.originalModelId)
+        ? (cm.forShowModelId || cm.originalModelName || cm.originalModelId)
         : rawTarget.includes('/')
           ? rawTarget.slice(rawTarget.indexOf('/') + 1)
           : rawTarget
-      const contextWindow = cm ? Number(cm.customContextWindow || cm.contextWindow || 0) : 0
+      const contextWindow = cm ? Number(cm.forShowContextWindow || cm.customContextWindow || cm.originalContextWindow || 0) : 0
       const rawCaps = (cm as unknown as { capabilities?: string[] } | undefined)?.capabilities
       return {
         id,
         name,
-        alias: cm?.customAlias || '',
+        alias: cm?.forShowModelName || '',
         providerId: cm?.providerId || (rawTarget.includes('/') ? rawTarget.split('/')[0] : ''),
         contextWindow,
         rpmLimit: rule?.rpmLimit,
@@ -957,7 +957,7 @@
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-surface">
       <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-2.5 py-1.5 lg:hidden">
         <div class="min-w-0 truncate text-xs text-text-muted">
-          <span class="font-semibold text-text-main">{selectedUser?.name || 'No user'}</span>
+          <span class="font-semibold text-text-main">{selectedUser?.userName || 'No user'}</span>
           <span class="mx-1">·</span>
           <span class="font-code text-[11px]">{selectedModelMeta?.name || model || 'No model'}</span>
         </div>
@@ -1290,7 +1290,7 @@
         class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main transition-colors hover:border-brand-500/50 cursor-pointer"
       >
         <span class="truncate font-medium">
-          {selectedUser ? `${selectedUser.name || selectedUser.id} (${selectedUser.planTier || 'Free'})` : 'Select user (auto-fills key)…'}
+          {selectedUser ? `${selectedUser.userName || selectedUser.id} (${selectedUser.planTier || 'Free'})` : 'Select user (auto-fills key)…'}
         </span>
         <span class="material-symbols-outlined text-[16px] text-text-muted transition-transform {openMenu === 'user' ? 'rotate-180' : ''}">expand_more</span>
       </button>
@@ -1313,7 +1313,7 @@
                   class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {selectedUserId === u.id ? 'bg-brand-500/15 font-semibold text-brand-400' : 'text-text-main hover:bg-surface-3'}"
                 >
                   <div class="min-w-0">
-                    <div class="truncate">{u.name || u.id}</div>
+                    <div class="truncate">{u.userName || u.id}</div>
                     <div class="truncate text-[10px] text-text-subtle font-code">{u.id} · {u.planTier || 'Free'}</div>
                   </div>
                   {#if selectedUserId === u.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}

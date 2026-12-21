@@ -38,8 +38,8 @@ export function getWebsiteScope() {
       try {
         const res = await api.getResellerUsers()
         const allRows = res.users || []
-        // Projects are website/domain rows (email has no '@'); end-users have '@' in email
-        websites = allRows.filter((u) => !u.email || !u.email.includes('@'))
+        // Projects are website/domain rows (userEmail has no '@'); end-users have '@' in userEmail
+        websites = allRows.filter((u) => !u.userEmail || !u.userEmail.includes('@'))
         // Restore from localStorage if valid
         if (typeof window !== 'undefined') {
           const stored = localStorage.getItem('cheaprouter_selected_website')
@@ -66,10 +66,19 @@ export function getWebsiteScope() {
     isModelAllowed(modelId: string): boolean {
       if (selectedWebsiteId === 'all') return true
       const active = websites.find((w) => w.id === selectedWebsiteId)
-      if (!active || !active.allowedModels || active.allowedModels.trim() === '*' || active.allowedModels.trim() === '') {
+      let allowedModels = ''
+      try {
+        if (active?.planSetup) {
+          const parsed = JSON.parse(active.planSetup) as Record<string, unknown>
+          if (typeof parsed?.allowedModels === 'string') allowedModels = parsed.allowedModels
+        }
+      } catch {
+        allowedModels = ''
+      }
+      if (!active || !allowedModels || allowedModels.trim() === '*' || allowedModels.trim() === '') {
         return true
       }
-      const patterns = active.allowedModels.split(',').map((p) => p.trim().toLowerCase())
+      const patterns = allowedModels.split(',').map((p) => p.trim().toLowerCase())
       const m = modelId.toLowerCase()
       return patterns.some((p) => {
         if (p === '*' || p === m) return true
