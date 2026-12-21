@@ -161,8 +161,39 @@ db.exec(`
     name TEXT NOT NULL,
     apiLink TEXT NOT NULL DEFAULT '',
     isActive INTEGER NOT NULL DEFAULT 1,
+    OnExhaustionMsg TEXT,
+    systemMsg TEXT,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS pipe_models (
+    id TEXT PRIMARY KEY,
+    projectId TEXT REFERENCES projects(id),
+    providerId TEXT,
+    providerName TEXT,
+    originalModelId TEXT,
+    originalModelName TEXT,
+    forShowModelId TEXT,
+    forShowModelName TEXT,
+    originalContextWindow INTEGER,
+    originalInputPrice REAL,
+    originalCachePrice REAL,
+    originalOutputPrice REAL,
+    forShowContextWindow TEXT,
+    forShowInputPrice TEXT,
+    forShowCachePrice TEXT,
+    forShowOutputPrice TEXT,
+    originalInputContext TEXT,
+    originalCacheContext TEXT,
+    originalOutputContext TEXT,
+    forShowInputContext TEXT,
+    forShowCacheContext TEXT,
+    forShowOutputContext TEXT,
+    offerMsg TEXT,
+    isActive INTEGER NOT NULL DEFAULT 1,
+    isFree INTEGER NOT NULL DEFAULT 0,
+    updatedAt TEXT
   );
 
   CREATE TABLE IF NOT EXISTS plans (
@@ -173,13 +204,12 @@ db.exec(`
     period TEXT NOT NULL DEFAULT 'monthly',
     oldPrice INTEGER NOT NULL DEFAULT 0,
     currentPrice INTEGER NOT NULL DEFAULT 0,
-    queueReq INTEGER NOT NULL DEFAULT 0,
     isLimitExceeded INTEGER NOT NULL DEFAULT 0,
     isRecommended INTEGER NOT NULL DEFAULT 0,
     assignedModels TEXT,
     coupons TEXT,
-    promoBadge TEXT,
-    announcement TEXT,
+    discountBadge TEXT,
+    announcementMsg TEXT,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
@@ -189,19 +219,17 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     projectId TEXT REFERENCES projects(id),
-    email TEXT NOT NULL,
-    name TEXT NOT NULL,
+    userEmail TEXT NOT NULL,
+    userName TEXT NOT NULL,
     planTier TEXT NOT NULL DEFAULT 'free',
     planActivatedAt TEXT,
     planExpiresAt TEXT,
-    tokenBudget INTEGER NOT NULL DEFAULT 0,
-    tokensUsed INTEGER NOT NULL DEFAULT 0,
-    rpmLimit INTEGER NOT NULL DEFAULT 60,
     isBanned INTEGER NOT NULL DEFAULT 0,
-    apiLink TEXT DEFAULT '',
-    customProviderKeysCount INTEGER NOT NULL DEFAULT 0,
-    allowedModels TEXT,
-    modelLimits TEXT,
+    usersCustomProvider INTEGER NOT NULL DEFAULT 0,
+    usersApiKeys TEXT,
+    projectApiLink TEXT DEFAULT '',
+    projectName TEXT,
+    planSetup TEXT,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
@@ -311,24 +339,99 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_concurrency_slots_bucket ON concurrency_slots(bucket, expiresAt);
 `)
 
-// Project API links used to live in `users.subdomain`. Rename the column in
-// place so existing installations keep their data while the API exposes the
-// clearer `apiLink` name everywhere.
+// Project API links used to live in `users.subdomain` / `users.apiLink`. Rename in
+// place so existing installations keep their data while using `projectApiLink`.
 {
   const userColumns = db.query('PRAGMA table_info(users)').all() as Array<{ name?: string }>
-  const hasSubdomain = userColumns.some((c) => c.name === 'subdomain')
-  const hasApiLink = userColumns.some((c) => c.name === 'apiLink')
-  if (hasSubdomain && !hasApiLink) {
-    db.exec('ALTER TABLE users RENAME COLUMN subdomain TO apiLink')
+  const userColNames = new Set(userColumns.map((c) => String(c.name || '')))
+  if (userColNames.has('subdomain') && !userColNames.has('projectApiLink') && !userColNames.has('apiLink')) {
+    db.exec('ALTER TABLE users RENAME COLUMN subdomain TO projectApiLink')
+    userColNames.add('projectApiLink')
   }
-  const hasProjectId = userColumns.some((c) => c.name === 'projectId')
-  if (!hasProjectId) {
+  if (userColNames.has('apiLink') && !userColNames.has('projectApiLink')) {
+    db.exec('ALTER TABLE users RENAME COLUMN apiLink TO projectApiLink')
+    userColNames.add('projectApiLink')
+  }
+  if (userColNames.has('email') && !userColNames.has('userEmail')) {
+    db.exec('ALTER TABLE users RENAME COLUMN email TO userEmail')
+    userColNames.add('userEmail')
+  }
+  if (userColNames.has('name') && !userColNames.has('userName')) {
+    db.exec('ALTER TABLE users RENAME COLUMN name TO userName')
+    userColNames.add('userName')
+  }
+  if (userColNames.has('customProviderKeysCount') && !userColNames.has('usersCustomProvider')) {
+    db.exec('ALTER TABLE users RENAME COLUMN customProviderKeysCount TO usersCustomProvider')
+    userColNames.add('usersCustomProvider')
+  }
+  if (!userColNames.has('projectId')) {
     db.exec('ALTER TABLE users ADD COLUMN projectId TEXT REFERENCES projects(id)')
+  }
+  for (const [col, def] of [
+    ['usersApiKeys', 'TEXT'],
+    ['projectApiLink', "TEXT DEFAULT ''"],
+    ['projectName', 'TEXT'],
+    ['planSetup', 'TEXT'],
+  ] as const) {
+    if (!userColNames.has(col)) {
+      db.exec(`ALTER TABLE users ADD COLUMN ${col} ${def}`)
+    }
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_project_id ON users(projectId)')
 
+  // Ensure new columns exist on `projects`.
+  {
+    const projectCols = new Set(
+      (db.query('PRAGMA table_info(projects)').all() as Array<{ name?: string }>).map((c) => String(c.name || '')),
+    )
+    if (!projectCols.has('OnExhaustionMsg')) {
+      db.exec('ALTER TABLE projects ADD COLUMN OnExhaustionMsg TEXT')
+    }
+    if (!projectCols.has('systemMsg')) {
+      db.exec('ALTER TABLE projects ADD COLUMN systemMsg TEXT')
+    }
+  }
+
+  // Ensure new columns exist on `pipe_models`.
+  {
+    const pmCols = new Set(
+      (db.query('PRAGMA table_info(pipe_models)').all() as Array<{ name?: string }>).map((c) => String(c.name || '')),
+    )
+    for (const [oldCol, newCol] of [
+      ['displayName', 'originalModelName'],
+      ['customName', 'forShowModelId'],
+      ['customAlias', 'forShowModelName'],
+      ['contextWindow', 'originalContextWindow'],
+      ['inputPrice', 'originalInputPrice'],
+      ['cachePrice', 'originalCachePrice'],
+      ['outputPrice', 'originalOutputPrice'],
+    ] as const) {
+      if (pmCols.has(oldCol) && !pmCols.has(newCol)) {
+        db.exec(`ALTER TABLE pipe_models RENAME COLUMN ${oldCol} TO ${newCol}`)
+        pmCols.add(newCol)
+      }
+    }
+    for (const col of [
+      'forShowContextWindow',
+      'forShowInputPrice',
+      'forShowCachePrice',
+      'forShowOutputPrice',
+      'originalInputContext',
+      'originalCacheContext',
+      'originalOutputContext',
+      'forShowInputContext',
+      'forShowCacheContext',
+      'forShowOutputContext',
+      'offerMsg',
+    ] as const) {
+      if (!pmCols.has(col)) {
+        db.exec(`ALTER TABLE pipe_models ADD COLUMN ${col} TEXT`)
+      }
+    }
+  }
+
   // Backfill dedicated `projects` table from legacy project rows in `users`
-  // and link end-users via `users.projectId` instead of raw `apiLink` strings.
+  // and link end-users via `users.projectId` instead of raw `projectApiLink` strings.
   const normLink = (v: unknown) =>
     String(v || '')
       .trim()
@@ -338,7 +441,9 @@ db.exec(`
       .replace(/\/+$/, '')
 
   const legacyProjectRows = db
-    .query("SELECT id, name, email, apiLink, isBanned, createdAt, updatedAt FROM users WHERE id LIKE 'project-%' OR (email IS NOT NULL AND email <> '' AND email NOT LIKE '%@%')")
+    .query(
+      "SELECT id, userName, userEmail, projectApiLink, isBanned, createdAt, updatedAt FROM users WHERE id LIKE 'project-%' OR (userEmail IS NOT NULL AND userEmail <> '' AND userEmail NOT LIKE '%@%')",
+    )
     .all() as Array<Record<string, unknown>>
   const upsertProject = db.prepare(`
     INSERT OR IGNORE INTO projects (id, name, apiLink, isActive, createdAt, updatedAt)
@@ -350,13 +455,13 @@ db.exec(`
     if (!pid) continue
     upsertProject.run(
       pid,
-      String(p.name || ''),
-      String(p.apiLink || ''),
+      String(p.userName || ''),
+      String(p.projectApiLink || ''),
       Number(p.isBanned || 0) ? 0 : 1,
       String(p.createdAt || new Date().toISOString()),
       String(p.updatedAt || new Date().toISOString()),
     )
-    const nl = normLink(p.apiLink) || normLink(p.email)
+    const nl = normLink(p.projectApiLink) || normLink(p.userEmail)
     if (nl) linkToProjectId.set(nl, pid)
   }
   const allProjects = db.query('SELECT id, apiLink FROM projects').all() as Array<Record<string, unknown>>
@@ -366,21 +471,20 @@ db.exec(`
     if (pid && nl) linkToProjectId.set(nl, pid)
   }
   const unlinkedUsers = db
-    .query("SELECT id, apiLink FROM users WHERE projectId IS NULL AND id NOT LIKE 'project-%' AND email LIKE '%@%'")
-    .all() as Array<{ id: string; apiLink?: string }>
+    .query("SELECT id, projectApiLink FROM users WHERE projectId IS NULL AND id NOT LIKE 'project-%' AND userEmail LIKE '%@%'")
+    .all() as Array<{ id: string; projectApiLink?: string }>
   const setUserProject = db.prepare('UPDATE users SET projectId = ? WHERE id = ?')
   for (const u of unlinkedUsers) {
-    const pid = linkToProjectId.get(normLink(u.apiLink))
+    const pid = linkToProjectId.get(normLink(u.projectApiLink))
     if (pid) setUserProject.run(pid, u.id)
   }
 
-  // Ensure legacy `modelRules` column is renamed before backfill inserts.
+  // Ensure legacy `plans` columns are migrated before backfill inserts.
   {
     const planCols = (db.query('PRAGMA table_info(plans)').all() as Array<{ name?: string }>).map((c) =>
       String(c.name || ''),
     )
     if (planCols.includes('rpmLimit')) db.exec('ALTER TABLE plans DROP COLUMN rpmLimit')
-    if (planCols.includes('queueLimit') && !planCols.includes('queueReq')) db.exec('ALTER TABLE plans RENAME COLUMN queueLimit TO queueReq')
     if (planCols.includes('stopAtLimit') && !planCols.includes('isLimitExceeded')) db.exec('ALTER TABLE plans RENAME COLUMN stopAtLimit TO isLimitExceeded')
     if (planCols.includes('modelRules') && !planCols.includes('assignedModels')) {
       db.exec('ALTER TABLE plans RENAME COLUMN modelRules TO assignedModels')
@@ -388,11 +492,11 @@ db.exec(`
     if (!planCols.includes('coupons')) {
       db.exec('ALTER TABLE plans ADD COLUMN coupons TEXT')
     }
-    if (!planCols.includes('promoBadge')) {
-      db.exec('ALTER TABLE plans ADD COLUMN promoBadge TEXT')
+    if (!planCols.includes('discountBadge')) {
+      db.exec('ALTER TABLE plans ADD COLUMN discountBadge TEXT')
     }
-    if (!planCols.includes('announcement')) {
-      db.exec('ALTER TABLE plans ADD COLUMN announcement TEXT')
+    if (!planCols.includes('announcementMsg')) {
+      db.exec('ALTER TABLE plans ADD COLUMN announcementMsg TEXT')
     }
     if (!planCols.includes('oldPrice')) {
       db.exec('ALTER TABLE plans ADD COLUMN oldPrice INTEGER NOT NULL DEFAULT 0')
@@ -412,14 +516,42 @@ db.exec(`
   const upsertPlan = db.prepare(`
     INSERT OR IGNORE INTO plans (
       id, projectId, name, description, period, oldPrice, currentPrice,
-      queueReq, isLimitExceeded,
-      isRecommended, assignedModels, coupons, promoBadge, announcement, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      isLimitExceeded, isRecommended, assignedModels, coupons,
+      discountBadge, announcementMsg, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   for (const row of legacyPlanRows) {
     try {
       const p = JSON.parse(row.data) as Record<string, unknown>
       const nowIso = new Date().toISOString()
+      const normalizedAssigned = Array.isArray(p.assignedModels)
+        ? p.assignedModels.map((entry) => {
+            if (!entry || typeof entry !== 'object') return entry
+            const m = entry as Record<string, unknown>
+            return {
+              ...m,
+              selectedPipeModelId: String(m.selectedPipeModelId ?? m.modelId ?? ''),
+              queueReq: Number(m.queueReq ?? p.queueReq ?? 0),
+            }
+          })
+        : null
+      const rawBadge = p.discountBadge ?? p.promoBadge
+      const badgeVal =
+        p.offerLabel || rawBadge
+          ? JSON.stringify(
+              typeof rawBadge === 'object' && rawBadge !== null
+                ? rawBadge
+                : { enabled: Boolean(p.offerLabel || rawBadge), text: String(p.offerLabel ?? rawBadge ?? '') },
+            )
+          : null
+      const rawAnn = p.announcementMsg ?? p.announcement
+      const annVal = rawAnn
+        ? JSON.stringify(
+            typeof rawAnn === 'object' && rawAnn !== null
+              ? rawAnn
+              : { enabled: Boolean(p.showAnnouncement ?? rawAnn), text: String(rawAnn || '') },
+          )
+        : null
       upsertPlan.run(
         String(p.id || row.id),
         p.websiteId ? String(p.websiteId) : p.projectId ? String(p.projectId) : null,
@@ -428,13 +560,12 @@ db.exec(`
         String(p.period || 'monthly'),
         Number(p.oldPrice ?? p.originalLimitMicros ?? 0),
         Number(p.currentPrice ?? p.planCost ?? p.totalBudget ?? p.limitMicros ?? 0),
-        Number(p.queueReq ?? 0),
         (p.isLimitExceeded ?? p.hardCutoff) ? 1 : 0,
         p.isRecommended ? 1 : 0,
-        Array.isArray(p.assignedModels) ? JSON.stringify(p.assignedModels) : null,
+        normalizedAssigned ? JSON.stringify(normalizedAssigned) : null,
         Array.isArray(p.coupons) ? JSON.stringify(p.coupons) : null,
-        p.offerLabel || p.promoBadge ? JSON.stringify(typeof p.promoBadge === 'object' ? p.promoBadge : { enabled: Boolean(p.offerLabel), text: String(p.offerLabel || '') }) : null,
-        p.announcement ? JSON.stringify(typeof p.announcement === 'object' ? p.announcement : { enabled: Boolean(p.showAnnouncement), text: String(p.announcement || '') }) : null,
+        badgeVal,
+        annVal,
         String(p.createdAt || nowIso),
         String(p.updatedAt || nowIso),
       )
@@ -494,11 +625,11 @@ db.exec(`
     WHERE collection = 'limits'
       AND (
         json_extract(data, '$.userId') = NEW.userId
-        OR json_extract(data, '$.userId') = (SELECT apiLink FROM users WHERE id = NEW.userId)
+        OR json_extract(data, '$.userId') = (SELECT projectApiLink FROM users WHERE id = NEW.userId)
         OR json_extract(data, '$.userId') IN (
           SELECT id FROM users
-          WHERE apiLink = (SELECT apiLink FROM users WHERE id = NEW.userId)
-            AND COALESCE(apiLink, '') <> ''
+          WHERE projectApiLink = (SELECT projectApiLink FROM users WHERE id = NEW.userId)
+            AND COALESCE(projectApiLink, '') <> ''
         )
       )
       AND (
@@ -1589,6 +1720,86 @@ function applyClaudeCacheTtl<T>(value: T, ttl: string): T {
   return out as T
 }
 
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined || raw === '') return fallback
+  if (typeof raw !== 'string') return raw as T
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+function normalizeAssignedModels(raw: unknown): Array<Record<string, unknown>> {
+  const parsed = safeJsonParse<unknown>(raw, [])
+  if (!Array.isArray(parsed)) return []
+  return parsed.map((entry) => {
+    if (!entry || typeof entry !== 'object') return { selectedPipeModelId: '', queueReq: 0 }
+    const m = entry as Record<string, unknown>
+    return {
+      ...m,
+      selectedPipeModelId: String(m.selectedPipeModelId ?? m.modelId ?? ''),
+      queueReq: Number(m.queueReq ?? 0),
+    }
+  })
+}
+
+function serializePlanRow(raw: Record<string, unknown>): Record<string, unknown> {
+  const { tpmLimit: _dropTpm, concurrencyLimit: _dropConc, ...rest } = raw
+  const assignedModels = normalizeAssignedModels(rest.assignedModels)
+  const coupons = safeJsonParse<unknown[]>(rest.coupons, Array.isArray(rest.coupons) ? (rest.coupons as unknown[]) : [])
+  const discountBadge = safeJsonParse<unknown>(rest.discountBadge ?? rest.promoBadge, null)
+  const announcementMsg = safeJsonParse<unknown>(rest.announcementMsg ?? rest.announcement, null)
+  return {
+    ...rest,
+    assignedModels,
+    coupons,
+    discountBadge: discountBadge ?? null,
+    announcementMsg: announcementMsg ?? null,
+    // Backwards-friendly aliases with safe defaults
+    promoBadge: discountBadge ?? null,
+    announcement: announcementMsg ?? null,
+    queueReq: Number(rest.queueReq ?? assignedModels[0]?.queueReq ?? 0),
+  }
+}
+
+function serializePipeModelRow(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...raw,
+    originalModelName: raw.originalModelName ?? raw.displayName ?? '',
+    forShowModelId: raw.forShowModelId ?? raw.customName ?? '',
+    forShowModelName: raw.forShowModelName ?? raw.customAlias ?? '',
+    originalContextWindow: raw.originalContextWindow ?? raw.contextWindow ?? null,
+    originalInputPrice: raw.originalInputPrice ?? raw.inputPrice ?? null,
+    originalCachePrice: raw.originalCachePrice ?? raw.cachePrice ?? null,
+    originalOutputPrice: raw.originalOutputPrice ?? raw.outputPrice ?? null,
+    forShowContextWindow: raw.forShowContextWindow ?? null,
+    forShowInputPrice: raw.forShowInputPrice ?? null,
+    forShowCachePrice: raw.forShowCachePrice ?? null,
+    forShowOutputPrice: raw.forShowOutputPrice ?? null,
+    originalInputContext: raw.originalInputContext ?? null,
+    originalCacheContext: raw.originalCacheContext ?? null,
+    originalOutputContext: raw.originalOutputContext ?? null,
+    forShowInputContext: raw.forShowInputContext ?? null,
+    forShowCacheContext: raw.forShowCacheContext ?? null,
+    forShowOutputContext: raw.forShowOutputContext ?? null,
+    offerMsg: raw.offerMsg ?? null,
+  }
+}
+
+function serializeProjectRow(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: String(raw.id || ''),
+    name: String(raw.name ?? raw.userName ?? ''),
+    apiLink: String(raw.apiLink ?? raw.projectApiLink ?? ''),
+    isActive: raw.isActive !== undefined ? Boolean(raw.isActive) : !Boolean(raw.isBanned),
+    OnExhaustionMsg: raw.OnExhaustionMsg ?? null,
+    systemMsg: raw.systemMsg ?? null,
+    createdAt: raw.createdAt ?? null,
+    updatedAt: raw.updatedAt ?? null,
+  }
+}
+
 function listUsersWithStats() {
   const rows = db.query('SELECT * FROM users ORDER BY createdAt DESC').all() as Array<Record<string, unknown>>
   const keyCounts = db
@@ -1610,12 +1821,12 @@ function listUsersWithStats() {
   // project id next to the API link instead of leaving it hidden.
   const projectIdByKey = new Map<string, string>()
   for (const row of rows) {
-    const email = String(row.email || '')
+    const email = String(row.userEmail ?? row.email ?? '')
     if (email.includes('@')) continue
     const id = String(row.id || '')
     if (!id) continue
     projectIdByKey.set(normalizeWebsiteKey(id), id)
-    const link = String(row.apiLink || '').trim()
+    const link = String(row.projectApiLink ?? row.apiLink ?? '').trim()
     if (link) projectIdByKey.set(normalizeWebsiteKey(link), id)
   }
 
@@ -1644,10 +1855,7 @@ function listUsersWithStats() {
     customProvCountMap.set(uid, entry)
   }
 
-  const allPlans = listResourceData('plans').map(({ tpmLimit: _dropTpm, concurrencyLimit: _dropConc, ...rest }) => ({
-    ...rest,
-    queueReq: Number(rest.queueReq ?? 0),
-  }))
+  const allPlans = listResourceData('plans').map(serializePlanRow)
   const planByNameOrId = new Map<string, Record<string, unknown>>()
   for (const p of allPlans) {
     const pid = String(p.id || '').trim().toLowerCase()
@@ -1659,29 +1867,52 @@ function listUsersWithStats() {
   const users = rows.map((u) => {
     const counts = countMap.get(String(u.id))
     const cpCounts = customProvCountMap.get(String(u.id))
-    const projectId = isProjectIdentity(u.email, u.apiLink)
-      ? String(u.id)
-      : projectIdByKey.get(normalizeWebsiteKey(u.apiLink)) || null
-    const parsedAllowedModels =
-      typeof u.allowedModels === 'string' && u.allowedModels ? JSON.parse(u.allowedModels) : undefined
-    const parsedModelLimits =
-      typeof u.modelLimits === 'string' && u.modelLimits ? JSON.parse(u.modelLimits) : undefined
-    const tokenBudget = Number(u.tokenBudget || 0)
-    const tokensUsed = Number(u.tokensUsed || 0)
-    const tokensRemaining = tokenBudget > 0 ? Math.max(0, tokenBudget - tokensUsed) : null
+    const userEmail = String(u.userEmail ?? u.email ?? '')
+    const userName = String(u.userName ?? u.name ?? '')
+    const projectApiLink = String(u.projectApiLink ?? u.apiLink ?? '')
+    const projectId =
+      (u.projectId ? String(u.projectId) : null) ||
+      (isProjectIdentity(userEmail, projectApiLink)
+        ? String(u.id)
+        : projectIdByKey.get(normalizeWebsiteKey(projectApiLink)) || null)
+    const parsedPlanSetup = safeJsonParse<Record<string, unknown> | null>(u.planSetup, null)
+    const parsedUsersApiKeys = safeJsonParse<unknown[]>(u.usersApiKeys, [])
     const matchedPlan = planByNameOrId.get(String(u.planTier || '').trim().toLowerCase()) || null
+    const tokenBudget = Number(parsedPlanSetup?.tokenBudget ?? u.tokenBudget ?? 0)
+    const tokensUsed = Number(parsedPlanSetup?.tokensUsed ?? u.tokensUsed ?? 0)
+    const tokensRemaining = tokenBudget > 0 ? Math.max(0, tokenBudget - tokensUsed) : null
+    const allowedModelsList = Array.isArray(parsedPlanSetup?.allowedModels)
+      ? parsedPlanSetup.allowedModels
+      : Array.isArray(u.allowedModels)
+        ? u.allowedModels
+        : []
     const activeCp = cpCounts?.active ?? 0
     const inactiveCp = cpCounts?.inactive ?? 0
+    const usersCustomProvider = Number(u.usersCustomProvider ?? u.customProviderKeysCount ?? activeCp + inactiveCp)
     const totalKeys = counts?.total ?? 0
     const activeKeys = counts?.active ?? 0
     const inactiveKeys = counts?.inactive ?? 0
-    const allowedModelsList = Array.isArray(parsedAllowedModels) ? parsedAllowedModels : []
     return {
       ...u,
+      userEmail,
+      userName,
+      projectApiLink,
+      projectName: u.projectName ?? null,
+      usersCustomProvider,
+      usersApiKeys: parsedUsersApiKeys,
+      planSetup: parsedPlanSetup,
       projectId,
       isBanned: Boolean(u.isBanned),
-      allowedModels: parsedAllowedModels,
-      modelLimits: parsedModelLimits,
+      // Backwards-friendly aliases for existing UI consumers
+      email: userEmail,
+      name: userName,
+      apiLink: projectApiLink,
+      customProviderKeysCount: usersCustomProvider,
+      tokenBudget,
+      tokensUsed,
+      rpmLimit: Number(parsedPlanSetup?.rpmLimit ?? u.rpmLimit ?? 0),
+      allowedModels: allowedModelsList.length > 0 ? allowedModelsList : undefined,
+      modelLimits: parsedPlanSetup?.modelLimits ?? undefined,
       totalAllowedModels: allowedModelsList.length,
       tokensRemaining,
       plan: matchedPlan,
@@ -1704,7 +1935,7 @@ function listUsersWithStats() {
     }
   })
 
-  const endUsers = users.filter((u) => typeof u.email === 'string' && u.email.includes('@'))
+  const endUsers = users.filter((u) => typeof u.userEmail === 'string' && u.userEmail.includes('@'))
   const stats = {
     totalUsers: endUsers.length,
     activeUsers: endUsers.filter((u) => !u.isBanned).length,
@@ -2101,7 +2332,7 @@ const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\
  */
 function migrateProjectIds(): void {
   const projects = db
-    .query("SELECT id FROM users WHERE id NOT LIKE 'project-%' AND email IS NOT NULL AND email <> '' AND email NOT LIKE '%@%'")
+    .query("SELECT id FROM users WHERE id NOT LIKE 'project-%' AND userEmail IS NOT NULL AND userEmail <> '' AND userEmail NOT LIKE '%@%'")
     .all() as Array<{ id: string }>
   if (projects.length === 0) return
 
@@ -2147,7 +2378,7 @@ function migrateProjectIds(): void {
   db.transaction(() => {
     for (const [oldId, newId] of idMap) {
       db.prepare('UPDATE users SET id = ? WHERE id = ?').run(newId, oldId)
-      db.prepare('UPDATE users SET apiLink = ? WHERE apiLink = ?').run(newId, oldId)
+      db.prepare('UPDATE users SET projectApiLink = ? WHERE projectApiLink = ?').run(newId, oldId)
       db.prepare('UPDATE api_keys SET userId = ? WHERE userId = ?').run(newId, oldId)
       db.prepare('UPDATE usage_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
       db.prepare('UPDATE trace_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
@@ -2235,21 +2466,21 @@ function publicApiKeyRows(rows: unknown[]): Record<string, unknown>[] {
  * real link (or its domain email) so scoping and the users list stay correct.
  */
 function normalizeProjectApiLinks(): void {
-  const rows = db.query('SELECT id, apiLink, email FROM users').all() as Array<{
+  const rows = db.query('SELECT id, projectApiLink, userEmail FROM users').all() as Array<{
     id: string
-    apiLink?: string | null
-    email?: string | null
+    projectApiLink?: string | null
+    userEmail?: string | null
   }>
   const byId = new Map(rows.map((row) => [String(row.id), row]))
   const updates: Array<{ id: string; link: string }> = []
   for (const row of rows) {
-    const current = String(row.apiLink || '').trim()
+    const current = String(row.projectApiLink || '').trim()
     if (!current) continue
     const project = byId.get(current)
     if (!project) continue
     const projectId = String(project.id || '')
-    const projectLink = String(project.apiLink || '').trim()
-    const projectEmail = String(project.email || '').trim()
+    const projectLink = String(project.projectApiLink || '').trim()
+    const projectEmail = String(project.userEmail || '').trim()
     const next =
       projectLink && projectLink !== projectId
         ? projectLink
@@ -2261,7 +2492,7 @@ function normalizeProjectApiLinks(): void {
   if (updates.length === 0) return
   db.transaction(() => {
     for (const update of updates) {
-      db.prepare('UPDATE users SET apiLink = ? WHERE id = ?').run(update.link, update.id)
+      db.prepare('UPDATE users SET projectApiLink = ? WHERE id = ?').run(update.link, update.id)
     }
   })()
 }
@@ -2296,20 +2527,33 @@ function reconcileLegacySchema(): void {
     }
   }
 
-  // users: requestsPerMinuteLimit -> rpmLimit, providerKeysCount -> customProviderKeysCount.
-  if (columnsOf('plans').has('limitTokens')) db.exec('ALTER TABLE plans DROP COLUMN limitTokens')
-  if (columnsOf('plans').has('allowedModels')) db.exec('ALTER TABLE plans DROP COLUMN allowedModels')
-  if (columnsOf('plans').has('modelRules') && !columnsOf('plans').has('assignedModels')) db.exec('ALTER TABLE plans RENAME COLUMN modelRules TO assignedModels')
-  addColumn('users', 'rpmLimit', 'INTEGER NOT NULL DEFAULT 60')
-  addColumn('users', 'customProviderKeysCount', 'INTEGER NOT NULL DEFAULT 0')
+  // plans & users: migrate legacy column names without re-adding removed columns.
+  {
+    const planCols = columnsOf('plans')
+    if (planCols.has('limitTokens')) db.exec('ALTER TABLE plans DROP COLUMN limitTokens')
+    if (planCols.has('allowedModels')) db.exec('ALTER TABLE plans DROP COLUMN allowedModels')
+    if (planCols.has('modelRules') && !planCols.has('assignedModels')) db.exec('ALTER TABLE plans RENAME COLUMN modelRules TO assignedModels')
+    addColumn('plans', 'discountBadge', 'TEXT')
+    addColumn('plans', 'announcementMsg', 'TEXT')
+  }
   {
     const columns = columnsOf('users')
-    db.transaction(() => {
-      if (columns.has('requestsPerMinuteLimit')) db.exec('UPDATE users SET rpmLimit = requestsPerMinuteLimit')
-      if (columns.has('providerKeysCount')) db.exec('UPDATE users SET customProviderKeysCount = providerKeysCount')
-    })()
+    if (columns.has('email') && !columns.has('userEmail')) db.exec('ALTER TABLE users RENAME COLUMN email TO userEmail')
+    if (columns.has('name') && !columns.has('userName')) db.exec('ALTER TABLE users RENAME COLUMN name TO userName')
+    if (columns.has('apiLink') && !columns.has('projectApiLink')) db.exec('ALTER TABLE users RENAME COLUMN apiLink TO projectApiLink')
+    if (columns.has('customProviderKeysCount') && !columns.has('usersCustomProvider')) {
+      db.exec('ALTER TABLE users RENAME COLUMN customProviderKeysCount TO usersCustomProvider')
+    }
+    if (columns.has('providerKeysCount') && columnsOf('users').has('usersCustomProvider')) {
+      db.exec('UPDATE users SET usersCustomProvider = providerKeysCount')
+    }
     if (columns.has('requestsPerMinuteLimit')) db.exec('ALTER TABLE users DROP COLUMN requestsPerMinuteLimit')
     if (columns.has('providerKeysCount')) db.exec('ALTER TABLE users DROP COLUMN providerKeysCount')
+    addColumn('users', 'usersCustomProvider', 'INTEGER NOT NULL DEFAULT 0')
+    addColumn('users', 'usersApiKeys', 'TEXT')
+    addColumn('users', 'projectApiLink', "TEXT DEFAULT ''")
+    addColumn('users', 'projectName', 'TEXT')
+    addColumn('users', 'planSetup', 'TEXT')
   }
 
   // api_keys: copy every legacy value into its current column before dropping.
@@ -2879,18 +3123,18 @@ interface WebsiteScope {
 function resolveWebsiteScope(raw: string): WebsiteScope | null {
   const key = normalizeWebsiteKey(raw)
   if (!key) return null
-  const rows = db.query('SELECT id, apiLink FROM users').all() as Array<{ id: string; apiLink?: string | null }>
+  const rows = db.query('SELECT id, projectApiLink FROM users').all() as Array<{ id: string; projectApiLink?: string | null }>
   const project =
-    rows.find((r) => normalizeWebsiteKey(r.id) === key || normalizeWebsiteKey(r.apiLink) === key) || null
+    rows.find((r) => normalizeWebsiteKey(r.id) === key || normalizeWebsiteKey(r.projectApiLink) === key) || null
   const keys = new Set<string>([key])
   if (project) {
     keys.add(normalizeWebsiteKey(project.id))
-    if (project.apiLink) keys.add(normalizeWebsiteKey(project.apiLink))
+    if (project.projectApiLink) keys.add(normalizeWebsiteKey(project.projectApiLink))
   }
   const userIds = new Set<string>()
   for (const row of rows) {
     const id = normalizeWebsiteKey(row.id)
-    const link = normalizeWebsiteKey(row.apiLink)
+    const link = normalizeWebsiteKey(row.projectApiLink)
     if (keys.has(id) || (link !== '' && keys.has(link))) userIds.add(String(row.id))
   }
   return { websiteId: String(project?.id || raw.trim()), keys, userIds }
@@ -2899,7 +3143,7 @@ function resolveWebsiteScope(raw: string): WebsiteScope | null {
 function userInWebsiteScope(user: Record<string, unknown> | null | undefined, scope: WebsiteScope): boolean {
   if (!user) return false
   if (scope.userIds.has(String(user.id || ''))) return true
-  return scope.keys.has(normalizeWebsiteKey(user.apiLink))
+  return scope.keys.has(normalizeWebsiteKey(user.projectApiLink ?? user.apiLink))
 }
 
 /**
@@ -2907,30 +3151,30 @@ function userInWebsiteScope(user: Record<string, unknown> | null | undefined, sc
  * fall back to the project's domain email when no explicit link is stored.
  */
 function projectApiLinkFor(websiteId: string): string {
-  const row = db.query('SELECT id, apiLink, email FROM users WHERE id = ?').get(websiteId) as
-    | { id?: string; apiLink?: string | null; email?: string | null }
+  const row = db.query('SELECT id, projectApiLink, userEmail FROM users WHERE id = ?').get(websiteId) as
+    | { id?: string; projectApiLink?: string | null; userEmail?: string | null }
     | null
   if (!row) return websiteId
   const id = String(row.id || '')
-  const link = String(row.apiLink || '').trim()
+  const link = String(row.projectApiLink || '').trim()
   if (link && link !== id) return link
-  const email = String(row.email || '').trim()
+  const email = String(row.userEmail || '').trim()
   if (email && !email.includes('@')) return email
   return websiteId
 }
 
 /**
- * The owning project row id for a user. `apiLink` is a link, so it must be
+ * The owning project row id for a user. `projectApiLink` is a link, so it must be
  * resolved back to the project instead of being used as `projectProviders_*`
  * settings key.
  */
 function projectIdForUser(user: Record<string, unknown> | null | undefined): string {
   if (!user) return ''
   const id = String(user.id || '').trim()
-  if (isProjectIdentity(user.email, user.apiLink)) return id
-  const link = String(user.apiLink || '').trim()
+  if (isProjectIdentity(user.userEmail ?? user.email, user.projectApiLink ?? user.apiLink)) return id
+  const link = String(user.projectApiLink ?? user.apiLink ?? '').trim()
   if (!link) return id
-  const project = db.query('SELECT id FROM users WHERE id = ? OR apiLink = ?').get(link, link) as
+  const project = db.query('SELECT id FROM users WHERE id = ? OR projectApiLink = ?').get(link, link) as
     | { id?: string }
     | null
   return String(project?.id || id)
@@ -5248,13 +5492,13 @@ Bun.serve({
         resolvedProjectId = String(matchedPlan.websiteId).trim()
       }
       if (!resolvedProjectId && userRow) {
-        const uEmail = String(userRow.email || '')
+        const uEmail = String(userRow.userEmail ?? userRow.email ?? '')
         if (!uEmail.includes('@')) {
           resolvedProjectId = String(userRow.id || '').trim()
-        } else if (userRow.apiLink) {
-          const sub = String(userRow.apiLink).trim()
+        } else if (userRow.projectApiLink ?? userRow.apiLink) {
+          const sub = String(userRow.projectApiLink ?? userRow.apiLink).trim()
           const proj = db
-            .query("SELECT id FROM users WHERE (id = ? OR apiLink = ?) AND (email IS NULL OR email NOT LIKE '%@%')")
+            .query("SELECT id FROM users WHERE (id = ? OR projectApiLink = ?) AND (userEmail IS NULL OR userEmail NOT LIKE '%@%')")
             .get(sub, sub) as { id?: string } | null
           if (proj?.id) resolvedProjectId = String(proj.id).trim()
         }
@@ -5262,7 +5506,7 @@ Bun.serve({
       if (!resolvedProjectId && keyRow?.userId) {
         const kUid = String(keyRow.userId).trim()
         const proj = db
-          .query("SELECT id FROM users WHERE id = ? AND (email IS NULL OR email NOT LIKE '%@%')")
+          .query("SELECT id FROM users WHERE id = ? AND (userEmail IS NULL OR userEmail NOT LIKE '%@%')")
           .get(kUid) as { id?: string } | null
         if (proj?.id) resolvedProjectId = String(proj.id).trim()
       }
@@ -5823,13 +6067,6 @@ Bun.serve({
             String(matchedCombo?.name || '') || null,
             nowIso,
           )
-          if (upstreamRes.ok && userRow?.id && totalTokensUsed > 0) {
-            db.prepare('UPDATE users SET tokensUsed = COALESCE(tokensUsed, 0) + ?, updatedAt = ? WHERE id = ?').run(
-              totalTokensUsed,
-              nowIso,
-              String(userRow.id),
-            )
-          }
           if (upstreamRes.ok && keyRow?.id) {
             db.prepare('UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?').run(
               totalTokensUsed,
@@ -6061,8 +6298,8 @@ Bun.serve({
     // Database Management: Overview, Export/Backup, Import, Seed Demo Data, Format
     if (pathname === '/api/database/overview' && method === 'GET') {
       const counts: Record<string, number> = {
-        projects: (db.query("SELECT COUNT(*) as cnt FROM users WHERE email IS NULL OR email NOT LIKE '%@%'").get() as { cnt: number }).cnt,
-        users: (db.query("SELECT COUNT(*) as cnt FROM users WHERE email LIKE '%@%'").get() as { cnt: number }).cnt,
+        projects: (db.query("SELECT COUNT(*) as cnt FROM users WHERE userEmail IS NULL OR userEmail NOT LIKE '%@%'").get() as { cnt: number }).cnt,
+        users: (db.query("SELECT COUNT(*) as cnt FROM users WHERE userEmail LIKE '%@%'").get() as { cnt: number }).cnt,
         apiKeys: (db.query('SELECT COUNT(*) as cnt FROM api_keys').get() as { cnt: number }).cnt,
         settings: (db.query('SELECT COUNT(*) as cnt FROM settings').get() as { cnt: number }).cnt,
         usageLogs: (db.query('SELECT COUNT(*) as cnt FROM usage_logs').get() as { cnt: number }).cnt,
@@ -6154,29 +6391,43 @@ Bun.serve({
         if (Array.isArray(body.users)) {
           const insUser = db.prepare(`
             INSERT OR REPLACE INTO users (
-              id, email, name, planTier, planActivatedAt, planExpiresAt,
-              tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink,
-              customProviderKeysCount, allowedModels, modelLimits, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              id, projectId, userEmail, userName, planTier, planActivatedAt, planExpiresAt,
+              isBanned, usersCustomProvider, usersApiKeys, projectApiLink, projectName, planSetup,
+              createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
           for (const raw of body.users) {
             if (!raw || typeof raw !== 'object') continue
             const u = raw as Record<string, unknown>
+            const uEmail = String(u.userEmail ?? u.email ?? '')
+            const uLink = String(u.projectApiLink ?? u.apiLink ?? '')
+            const uName = String(u.userName ?? u.name ?? '')
+            const planSetupVal =
+              u.planSetup !== undefined && u.planSetup !== null
+                ? typeof u.planSetup === 'string'
+                  ? u.planSetup
+                  : JSON.stringify(u.planSetup)
+                : null
+            const usersApiKeysVal =
+              u.usersApiKeys !== undefined && u.usersApiKeys !== null
+                ? typeof u.usersApiKeys === 'string'
+                  ? u.usersApiKeys
+                  : JSON.stringify(u.usersApiKeys)
+                : null
             insUser.run(
-              String(u.id || newUserId(isProjectIdentity(u.email, u.apiLink) ? 'project' : 'usr')),
-              String(u.email || ''),
-              String(u.name || ''),
+              String(u.id || newUserId(isProjectIdentity(uEmail, uLink) ? 'project' : 'usr')),
+              u.projectId ? String(u.projectId) : null,
+              uEmail,
+              uName,
               String(u.planTier || 'free'),
               u.planActivatedAt ? String(u.planActivatedAt) : null,
               u.planExpiresAt ? String(u.planExpiresAt) : null,
-              Number(u.tokenBudget || 0),
-              Number(u.tokensUsed || 0),
-              Number(u.rpmLimit || 60),
               u.isBanned ? 1 : 0,
-              String(u.apiLink || ''),
-              Number(u.customProviderKeysCount || 0),
-              u.allowedModels ? (typeof u.allowedModels === 'string' ? u.allowedModels : JSON.stringify(u.allowedModels)) : null,
-              u.modelLimits ? (typeof u.modelLimits === 'string' ? u.modelLimits : JSON.stringify(u.modelLimits)) : null,
+              Number(u.usersCustomProvider ?? u.customProviderKeysCount ?? 0),
+              usersApiKeysVal,
+              uLink,
+              u.projectName ? String(u.projectName) : null,
+              planSetupVal,
               String(u.createdAt || now),
               String(u.updatedAt || now),
             )
@@ -6351,10 +6602,10 @@ Bun.serve({
           }
           if (cat === 'projects') {
             db.prepare('DELETE FROM resources WHERE collection = ?').run('websites')
-            db.exec("DELETE FROM users WHERE email IS NULL OR email NOT LIKE '%@%';")
+            db.exec("DELETE FROM users WHERE userEmail IS NULL OR userEmail NOT LIKE '%@%';")
           }
           if (cat === 'users') {
-            db.exec("DELETE FROM users WHERE email LIKE '%@%';")
+            db.exec("DELETE FROM users WHERE userEmail LIKE '%@%';")
           }
           if (cat === 'apiKeys') {
             db.exec('DELETE FROM api_keys;')
@@ -6392,29 +6643,44 @@ Bun.serve({
       if (method === 'POST') {
         const body = await readBody(req)
         const now = new Date().toISOString()
+        const uEmail = String(body.userEmail ?? body.email ?? '')
+        const uName = String(body.userName ?? body.name ?? uEmail ?? 'User')
+        const uLink = String(body.projectApiLink ?? body.apiLink ?? '')
         const id =
           typeof body.id === 'string' && body.id.trim()
             ? body.id.trim()
-            : newUserId(isProjectIdentity(body.email, body.apiLink) ? 'project' : 'usr')
+            : newUserId(isProjectIdentity(uEmail, uLink) ? 'project' : 'usr')
+        const usersApiKeysVal =
+          body.usersApiKeys !== undefined && body.usersApiKeys !== null
+            ? typeof body.usersApiKeys === 'string'
+              ? body.usersApiKeys
+              : JSON.stringify(body.usersApiKeys)
+            : null
+        const planSetupVal =
+          body.planSetup !== undefined && body.planSetup !== null
+            ? typeof body.planSetup === 'string'
+              ? body.planSetup
+              : JSON.stringify(body.planSetup)
+            : null
         db.prepare(`
           INSERT INTO users (
-            id, email, name, planTier, planActivatedAt, planExpiresAt,
-            tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink,
-            customProviderKeysCount, allowedModels, modelLimits, createdAt, updatedAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?)
+            id, projectId, userEmail, userName, planTier, planActivatedAt, planExpiresAt,
+            isBanned, usersCustomProvider, usersApiKeys, projectApiLink, projectName, planSetup,
+            createdAt, updatedAt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
         `).run(
           id,
-          String(body.email || ''),
-          String(body.name || body.email || 'User'),
+          body.projectId ? String(body.projectId) : null,
+          uEmail,
+          uName || 'User',
           String(body.planTier || 'free'),
           body.planActivatedAt ? String(body.planActivatedAt) : null,
           body.planExpiresAt ? String(body.planExpiresAt) : null,
-          Number(body.tokenBudget || 0),
-          Number(body.rpmLimit || 60),
           body.isBanned ? 1 : 0,
-          String(body.apiLink || ''),
-          body.allowedModels ? JSON.stringify(body.allowedModels) : null,
-          body.modelLimits ? JSON.stringify(body.modelLimits) : null,
+          usersApiKeysVal,
+          uLink,
+          body.projectName ? String(body.projectName) : null,
+          planSetupVal,
           now,
           now,
         )
@@ -6429,25 +6695,63 @@ Bun.serve({
         const existing = db.query('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown> | null
         if (!existing) return json({ error: 'user not found' }, 404)
         const now = new Date().toISOString()
+        const nextEmail =
+          body.userEmail !== undefined
+            ? String(body.userEmail)
+            : body.email !== undefined
+              ? String(body.email)
+              : String(existing.userEmail ?? existing.email ?? '')
+        const nextName =
+          body.userName !== undefined
+            ? String(body.userName)
+            : body.name !== undefined
+              ? String(body.name)
+              : String(existing.userName ?? existing.name ?? '')
+        const nextLink =
+          body.projectApiLink !== undefined
+            ? String(body.projectApiLink)
+            : body.apiLink !== undefined
+              ? String(body.apiLink)
+              : String(existing.projectApiLink ?? existing.apiLink ?? '')
+        const nextProjectName =
+          body.projectName !== undefined
+            ? body.projectName
+              ? String(body.projectName)
+              : null
+            : (existing.projectName ?? null)
+        const nextPlanSetup =
+          body.planSetup !== undefined
+            ? body.planSetup === null
+              ? null
+              : typeof body.planSetup === 'string'
+                ? body.planSetup
+                : JSON.stringify(body.planSetup)
+            : (existing.planSetup ?? null)
+        const nextUsersApiKeys =
+          body.usersApiKeys !== undefined
+            ? body.usersApiKeys === null
+              ? null
+              : typeof body.usersApiKeys === 'string'
+                ? body.usersApiKeys
+                : JSON.stringify(body.usersApiKeys)
+            : (existing.usersApiKeys ?? null)
         db.prepare(`
           UPDATE users SET
-            email = ?, name = ?, planTier = ?, planActivatedAt = ?, planExpiresAt = ?,
-            tokenBudget = ?, tokensUsed = ?, rpmLimit = ?, isBanned = ?, apiLink = ?,
-            allowedModels = ?, modelLimits = ?, updatedAt = ?
+            userEmail = ?, userName = ?, planTier = ?, planActivatedAt = ?, planExpiresAt = ?,
+            isBanned = ?, projectApiLink = ?, projectName = ?, planSetup = ?, usersApiKeys = ?,
+            updatedAt = ?
           WHERE id = ?
         `).run(
-          body.email !== undefined ? String(body.email) : String(existing.email),
-          body.name !== undefined ? String(body.name) : String(existing.name),
+          nextEmail,
+          nextName,
           body.planTier !== undefined ? String(body.planTier) : String(existing.planTier),
           body.planActivatedAt !== undefined ? (body.planActivatedAt ? String(body.planActivatedAt) : null) : existing.planActivatedAt,
           body.planExpiresAt !== undefined ? (body.planExpiresAt ? String(body.planExpiresAt) : null) : existing.planExpiresAt,
-          body.tokenBudget !== undefined ? Number(body.tokenBudget) : Number(existing.tokenBudget),
-          body.tokensUsed !== undefined ? Number(body.tokensUsed) : Number(existing.tokensUsed || 0),
-          body.rpmLimit !== undefined ? Number(body.rpmLimit) : Number(existing.rpmLimit),
           body.isBanned !== undefined ? (body.isBanned ? 1 : 0) : Number(existing.isBanned),
-          body.apiLink !== undefined ? String(body.apiLink) : String(existing.apiLink || ''),
-          body.allowedModels !== undefined ? JSON.stringify(body.allowedModels) : existing.allowedModels,
-          body.modelLimits !== undefined ? JSON.stringify(body.modelLimits) : existing.modelLimits,
+          nextLink,
+          nextProjectName,
+          nextPlanSetup,
+          nextUsersApiKeys,
           now,
           id,
         )
@@ -6504,13 +6808,13 @@ Bun.serve({
             now,
           )
           const cntRow = db.query('SELECT COUNT(*) as cnt FROM resources WHERE collection = ?').get(collection) as { cnt: number }
-          db.prepare('UPDATE users SET customProviderKeysCount = ? WHERE id = ?').run(cntRow.cnt, userId)
+          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(cntRow.cnt, userId)
           return json({ ok: true, key: item })
         }
         if (connId && method === 'DELETE') {
           db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, connId)
           const cntRow = db.query('SELECT COUNT(*) as cnt FROM resources WHERE collection = ?').get(collection) as { cnt: number }
-          db.prepare('UPDATE users SET customProviderKeysCount = ? WHERE id = ?').run(cntRow.cnt, userId)
+          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(cntRow.cnt, userId)
           return json({ ok: true })
         }
       }
@@ -6710,7 +7014,7 @@ Bun.serve({
       if (rawUserId || rawEmail) {
         let existing = rawUserId
           ? (db.query('SELECT * FROM users WHERE id = ?').get(rawUserId) as Record<string, unknown> | null)
-          : (db.query('SELECT * FROM users WHERE email = ?').get(rawEmail) as Record<string, unknown> | null)
+          : (db.query('SELECT * FROM users WHERE userEmail = ?').get(rawEmail) as Record<string, unknown> | null)
         if (existing && !userInWebsiteScope(existing, scope)) {
           return json({ error: 'User not found' }, 404)
         }
@@ -6726,30 +7030,26 @@ Bun.serve({
 
         if (!existing) {
           db.prepare(`
-            INSERT INTO users (id, email, name, planTier, planActivatedAt, planExpiresAt, tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink, customProviderKeysCount, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?)
+            INSERT INTO users (id, userEmail, userName, planTier, planActivatedAt, planExpiresAt, isBanned, projectApiLink, usersCustomProvider, createdAt, updatedAt)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)
           `).run(
             resolvedUserId,
             rawEmail || `${resolvedUserId}@external.local`,
-            String(body.name || rawEmail || 'User').trim(),
+            String(body.userName ?? body.name ?? rawEmail ?? 'User').trim(),
             String(matchedPlan.name || matchedPlan.id),
             nowIso,
             expiresAt,
-            0,
-            Number(matchedPlan.rpmLimit || 0),
             projectApiLinkFor(scope.websiteId),
             nowIso,
             nowIso,
           )
         } else {
           db.prepare(
-            'UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, tokenBudget = ?, rpmLimit = ?, updatedAt = ? WHERE id = ?',
+            'UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, updatedAt = ? WHERE id = ?',
           ).run(
             String(matchedPlan.name || matchedPlan.id),
             nowIso,
             expiresAt,
-            0,
-            Number(matchedPlan.rpmLimit || 0),
             nowIso,
             resolvedUserId,
           )
@@ -6783,13 +7083,13 @@ Bun.serve({
       if (!scope) return json({ error: 'Unauthorized external API secret' }, 401)
       const body = await readBody(req)
       const now = new Date().toISOString()
-      const email = String(body.email || '').trim()
-      const name = String(body.name || email || 'User').trim()
+      const email = String(body.userEmail ?? body.email ?? '').trim()
+      const name = String(body.userName ?? body.name ?? email ?? 'User').trim()
       const explicitId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : ''
       let existing = explicitId
         ? (db.query('SELECT * FROM users WHERE id = ?').get(explicitId) as Record<string, unknown> | null)
         : email
-          ? (db.query('SELECT * FROM users WHERE email = ?').get(email) as Record<string, unknown> | null)
+          ? (db.query('SELECT * FROM users WHERE userEmail = ?').get(email) as Record<string, unknown> | null)
           : null
       if (existing && !userInWebsiteScope(existing, scope)) {
         return json({ error: 'User not found' }, 404)
@@ -6797,22 +7097,24 @@ Bun.serve({
       const userId = existing ? String(existing.id) : explicitId || `usr-${Date.now()}`
       if (!existing) {
         db.prepare(`
-          INSERT INTO users (id, email, name, planTier, tokenBudget, tokensUsed, rpmLimit, isBanned, apiLink, customProviderKeysCount, createdAt, updatedAt)
-          VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?)
+          INSERT INTO users (id, userEmail, userName, planTier, isBanned, projectApiLink, usersCustomProvider, createdAt, updatedAt)
+          VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?)
         `).run(
           userId,
           email || `${userId}@external.local`,
           name,
           String(body.planTier || 'Free'),
-          Number(body.tokenBudget || 0),
-          Number(body.rpmLimit || 0),
           projectApiLinkFor(scope.websiteId),
           now,
           now,
         )
         existing = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>
       } else {
-        db.prepare('UPDATE users SET name = ?, updatedAt = ? WHERE id = ?').run(name || existing.name, now, userId)
+        db.prepare('UPDATE users SET userName = ?, updatedAt = ? WHERE id = ?').run(
+          name || String(existing.userName ?? existing.name ?? ''),
+          now,
+          userId,
+        )
         existing = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>
       }
       const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId)
@@ -6843,12 +7145,10 @@ Bun.serve({
             : plan.period === 'monthly'
               ? new Date(now.getTime() + 30 * 86_400_000).toISOString()
               : null
-      db.prepare('UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, tokenBudget = ?, rpmLimit = ?, updatedAt = ? WHERE id = ?').run(
+      db.prepare('UPDATE users SET planTier = ?, planActivatedAt = ?, planExpiresAt = ?, updatedAt = ? WHERE id = ?').run(
         String(plan.name || plan.id),
         nowIso,
         expiresAt,
-        0,
-        Number(plan.rpmLimit || 0),
         nowIso,
         userId,
       )
@@ -11526,13 +11826,13 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       const pid = targetUserId && targetUserId !== 'all' ? targetUserId.trim() : ''
       if (!pid) return { userIds: null as string[] | null, allowedProviders: null as Set<string> | null }
       const ids = new Set<string>([pid])
-      const projRow = db.query('SELECT id, apiLink FROM users WHERE id = ?').get(pid) as { id?: string; apiLink?: string } | null
-      const projLinkNorm = projRow?.apiLink ? normalizeApiLinkKey(String(projRow.apiLink)) : ''
-      const allUsers = db.query('SELECT id, apiLink FROM users').all() as Array<{ id: string; apiLink?: string }>
+      const projRow = db.query('SELECT id, projectApiLink FROM users WHERE id = ?').get(pid) as { id?: string; projectApiLink?: string } | null
+      const projLinkNorm = projRow?.projectApiLink ? normalizeApiLinkKey(String(projRow.projectApiLink)) : ''
+      const allUsers = db.query('SELECT id, projectApiLink FROM users').all() as Array<{ id: string; projectApiLink?: string }>
       for (const r of allUsers) {
-        if (!r.id || !r.apiLink) continue
-        const userLinkNorm = normalizeApiLinkKey(String(r.apiLink))
-        if (r.apiLink === pid || (projLinkNorm && userLinkNorm === projLinkNorm)) {
+        if (!r.id || !r.projectApiLink) continue
+        const userLinkNorm = normalizeApiLinkKey(String(r.projectApiLink))
+        if (r.projectApiLink === pid || (projLinkNorm && userLinkNorm === projLinkNorm)) {
           ids.add(String(r.id))
         }
       }
@@ -11886,7 +12186,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       // Mirrors the dashboard's "Users & API Keys" card, which counts project
       // rows (website domains) rather than end users stored under them.
       const projectRows = db
-        .query("SELECT id, isBanned FROM users WHERE email IS NULL OR email NOT LIKE '%@%'")
+        .query("SELECT id, isBanned FROM users WHERE userEmail IS NULL OR userEmail NOT LIKE '%@%'")
         .all() as Array<{ id: string; isBanned?: number }>
       const usersTotal = projectRows.length
       const usersBanned = projectRows.filter((u) => Boolean(u.isBanned)).length
@@ -11903,16 +12203,17 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       const apiKeysDisabled = apiKeysTotal - apiKeysActive
       const projectLimits = listResourceData('limits').filter((l) => String(l.userId || '') === projectId)
 
+      const projectPlanSetup = safeJsonParse<Record<string, unknown> | null>(projectRow.planSetup, null)
       const planTier = String(projectRow.planTier || 'free')
-      const rpmLimit = Number(projectRow.rpmLimit || 0)
-      const tokenBudget = Number(projectRow.tokenBudget || 0)
-      const budgetUsedTokens = Math.max(Number(projectRow.tokensUsed || 0), totalTokens)
+      const rpmLimit = Number(projectPlanSetup?.rpmLimit ?? projectRow.rpmLimit ?? 0)
+      const tokenBudget = Number(projectPlanSetup?.tokenBudget ?? projectRow.tokenBudget ?? 0)
+      const budgetUsedTokens = Math.max(Number(projectPlanSetup?.tokensUsed ?? projectRow.tokensUsed ?? 0), totalTokens)
       const budgetUsedPct =
         tokenBudget <= 0 ? 0 : Math.min(100, Math.round((budgetUsedTokens / tokenBudget) * 1000) / 10)
 
-      const plans = listResourceData('plans').filter(
-        (plan) => !plan.websiteId || String(plan.websiteId) === projectId,
-      )
+      const plans = listResourceData('plans')
+        .filter((plan) => !plan.websiteId || String(plan.websiteId) === projectId)
+        .map(serializePlanRow)
 
       const customProviderNodes = listResourceData('provider-nodes').map((node) => ({
         id: String(node.id || ''),
@@ -11927,11 +12228,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       return json({
         ok: true,
         period,
-        project: {
-          id: String(projectRow.id || ''),
-          name: String(projectRow.name || ''),
-          apiLink: String(projectRow.apiLink || ''),
-        },
+        project: serializeProjectRow(projectRow),
         plans: {
           total: plans.length,
           items: plans,
@@ -14392,13 +14689,6 @@ function recordUsageEvent(ctx: {
       String(ctx.comboName || '') || null,
       nowIso,
     )
-    if (ctx.userId && billable > 0) {
-      db.prepare('UPDATE users SET tokensUsed = COALESCE(tokensUsed, 0) + ?, updatedAt = ? WHERE id = ?').run(
-        billable,
-        nowIso,
-        String(ctx.userId),
-      )
-    }
     if (ctx.apiKeyId) {
       db.prepare(
         'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
@@ -15167,13 +15457,6 @@ async function recordStreamUsage(
       String(ctx.comboName || '') || null,
       nowIso,
     )
-    if (ctx.userId && total > 0) {
-      db.prepare('UPDATE users SET tokensUsed = COALESCE(tokensUsed, 0) + ?, updatedAt = ? WHERE id = ?').run(
-        total,
-        nowIso,
-        String(ctx.userId),
-      )
-    }
     if (ctx.apiKeyId) {
       db.prepare(
         'UPDATE api_keys SET usedTokens = COALESCE(usedTokens, 0) + ?, usedCount = COALESCE(usedCount, 0) + 1 WHERE id = ?',
