@@ -76,6 +76,7 @@
   interface SelectedModelLimit {
     selected: boolean
     rpmLimit: string
+    queueReq: string
     tokensM: string
     period: PlanPeriod
   }
@@ -334,17 +335,17 @@
           dedupedCuration.set(key, m)
         } else {
           const existingScore =
-            (Number(existing.inputPrice) > 0 ? 1 : 0) +
-            (Number(existing.outputPrice) > 0 ? 1 : 0) +
-            (Number(existing.customContextWindow) > 0 ? 1 : 0) +
-            (existing.customName ? 1 : 0) +
-            (existing.customAlias ? 1 : 0)
+            (Number(existing.forShowInputPrice ?? existing.originalInputPrice) > 0 ? 1 : 0) +
+            (Number(existing.forShowOutputPrice ?? existing.originalOutputPrice) > 0 ? 1 : 0) +
+            (Number(existing.forShowContextWindow ?? existing.customContextWindow) > 0 ? 1 : 0) +
+            (existing.forShowModelId ? 1 : 0) +
+            (existing.forShowModelName ? 1 : 0)
           const nextScore =
-            (Number(m.inputPrice) > 0 ? 1 : 0) +
-            (Number(m.outputPrice) > 0 ? 1 : 0) +
-            (Number(m.customContextWindow) > 0 ? 1 : 0) +
-            (m.customName ? 1 : 0) +
-            (m.customAlias ? 1 : 0)
+            (Number(m.forShowInputPrice ?? m.originalInputPrice) > 0 ? 1 : 0) +
+            (Number(m.forShowOutputPrice ?? m.originalOutputPrice) > 0 ? 1 : 0) +
+            (Number(m.forShowContextWindow ?? m.customContextWindow) > 0 ? 1 : 0) +
+            (m.forShowModelId ? 1 : 0) +
+            (m.forShowModelName ? 1 : 0)
           if (nextScore >= existingScore) {
             dedupedCuration.set(key, m)
           }
@@ -356,8 +357,8 @@
         const rawPidLower = (m.providerId || '').toLowerCase()
         const isCombo = rawPidLower === 'combo'
         const originalTarget = isCombo ? m.originalModelId : `${m.providerId}/${m.originalModelId}`
-        const customAlias = (m.customAlias || '').trim()
-        const customName = (m.customName || '').trim()
+        const customAlias = (m.forShowModelName || '').trim()
+        const customName = (m.forShowModelId || '').trim()
         const modelTarget = !isCombo && customAlias ? customAlias : originalTarget
         const comboMeta = isCombo ? comboByName.get((m.originalModelId || '').toLowerCase()) : undefined
         const lim = isCombo
@@ -370,26 +371,34 @@
           customModelMetaByKey.get((m.originalModelId || '').toLowerCase())
 
         const ctx =
-          Number(m.customContextWindow) > 0
-            ? Number(m.customContextWindow)
-            : Number(m.contextWindow || m.origContextWindow || fallbackMeta?.contextWindow || 0)
+          Number(m.forShowContextWindow) > 0
+            ? Number(m.forShowContextWindow)
+            : Number(m.customContextWindow) > 0
+              ? Number(m.customContextWindow)
+              : Number(m.originalContextWindow || m.origContextWindow || fallbackMeta?.contextWindow || 0)
         const maxIn =
-          Number(m.customMaxInputTokens) > 0
-            ? Number(m.customMaxInputTokens)
-            : Number(m.maxInputTokens || fallbackMeta?.maxInputTokens || 0)
+          Number(m.forShowInputContext) > 0
+            ? Number(m.forShowInputContext)
+            : Number(m.customMaxInputTokens) > 0
+              ? Number(m.customMaxInputTokens)
+              : Number(m.originalInputContext || m.maxInputTokens || fallbackMeta?.maxInputTokens || 0)
         const maxCache =
-          Number(m.customCacheContext) > 0
-            ? Number(m.customCacheContext)
-            : Number(m.maxCacheTokens || 0)
+          Number(m.forShowCacheContext) > 0
+            ? Number(m.forShowCacheContext)
+            : Number(m.customCacheContext) > 0
+              ? Number(m.customCacheContext)
+              : Number(m.originalCacheContext || m.maxCacheTokens || 0)
         const maxOut =
-          Number(m.customMaxOutputTokens) > 0
-            ? Number(m.customMaxOutputTokens)
-            : Number(m.maxOutputTokens || fallbackMeta?.maxOutputTokens || 0)
-        const inPrice = m.inputPrice ?? m.origInputPrice ?? fallbackMeta?.inputPrice ?? 0
-        const cPrice = m.cachePrice ?? m.origCachePrice ?? fallbackMeta?.cachePrice ?? 0
-        const outPrice = m.outputPrice ?? m.origOutputPrice ?? fallbackMeta?.outputPrice ?? 0
+          Number(m.forShowOutputContext) > 0
+            ? Number(m.forShowOutputContext)
+            : Number(m.customMaxOutputTokens) > 0
+              ? Number(m.customMaxOutputTokens)
+              : Number(m.originalOutputContext || m.maxOutputTokens || fallbackMeta?.maxOutputTokens || 0)
+        const inPrice = Number(m.forShowInputPrice ?? m.originalInputPrice ?? m.origInputPrice ?? fallbackMeta?.inputPrice ?? 0) || 0
+        const cPrice = Number(m.forShowCachePrice ?? m.originalCachePrice ?? m.origCachePrice ?? fallbackMeta?.cachePrice ?? 0) || 0
+        const outPrice = Number(m.forShowOutputPrice ?? m.originalOutputPrice ?? m.origOutputPrice ?? fallbackMeta?.outputPrice ?? 0) || 0
         const isFree = (Number(inPrice) || 0) === 0 && (Number(outPrice) || 0) === 0
-        const offerMsg = offerMap[key]?.trim() || ''
+        const offerMsg = (m.offerMsg || offerMap[key] || '').trim()
 
         deduped.set(key, {
           key,
@@ -397,7 +406,7 @@
           isCombo,
           providerId: m.providerId,
           providerLabel: isCombo ? 'Combo' : m.providerName || m.providerId,
-          displayName: customName || m.displayName?.trim() || m.originalModelId,
+          displayName: customName || m.originalModelName?.trim() || m.originalModelId,
           originalModelId: m.originalModelId,
           customAlias,
           contextWindow: ctx,
@@ -539,6 +548,7 @@
         [modelTarget]: {
           selected: true,
           rpmLimit: existing?.rpmLimit ?? '',
+          queueReq: existing?.queueReq ?? formQueueLimit,
           tokensM: existing?.tokensM ?? '',
           period: existing?.period ?? formPeriod,
         },
@@ -550,6 +560,7 @@
     const existing = selectedModelsMap[modelTarget] ?? {
       selected: true,
       rpmLimit: '',
+      queueReq: formQueueLimit,
       tokensM: '',
       period: formPeriod,
     }
@@ -566,6 +577,7 @@
       next[m.modelTarget] = {
         selected: true,
         rpmLimit: existing?.rpmLimit ?? '',
+        queueReq: existing?.queueReq ?? formQueueLimit,
         tokensM: existing?.tokensM ?? '',
         period: existing?.period ?? formPeriod,
       }
@@ -638,9 +650,9 @@
     formShowOldPrice = Boolean(plan.oldLimitMicros && plan.oldLimitMicros > 0)
     formBudgetUsd = String((plan.limitMicros ?? 0) / 1_000_000)
     formShowCurrentPrice = Boolean(plan.limitMicros && plan.limitMicros > 0)
-    formQueueLimit = String(plan.queueReq ?? 0)
+    formQueueLimit = String(plan.assignedModels?.[0]?.queueReq ?? 0)
     formHardCutoff = plan.isLimitExceeded ?? true
-    formOfferLabel = plan.offerLabel ?? ''
+    formOfferLabel = plan.discountBadge ?? plan.offerLabel ?? ''
     formIsRecommended = Boolean(plan.isRecommended)
     formCouponEnabled = Boolean(plan.couponEnabled)
     formCoupons = (plan.coupons ?? []).map((c) => ({
@@ -651,17 +663,19 @@
     }))
     newCouponCode = ''
     newCouponMaxUses = ''
-    formAnnouncement = plan.announcement ?? ''
+    formAnnouncement = plan.announcementMsg ?? ''
     formShowAnnouncement = Boolean(plan.showAnnouncement)
     showDescPreview = false
     modelSearch = ''
     const nextMap: Record<string, SelectedModelLimit> = {}
     for (const r of plan.assignedModels ?? []) {
-      if (!r.model) continue
-      const target = resolvePlanModelTarget(r.model)
+      const rawModel = r.model || r.modelId || r.selectedPipeModelId
+      if (!rawModel) continue
+      const target = resolvePlanModelTarget(rawModel)
       nextMap[target] = {
         selected: true,
         rpmLimit: r.rpmLimit && r.rpmLimit > 0 ? String(r.rpmLimit) : '',
+        queueReq: r.queueReq && r.queueReq > 0 ? String(r.queueReq) : '',
         tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '',
         period: r.period ?? plan.period ?? 'monthly',
       }
@@ -673,6 +687,7 @@
         nextMap[target] = {
           selected: true,
           rpmLimit: '',
+          queueReq: '',
           tokensM: '',
           period: plan.period ?? 'monthly',
         }
@@ -694,14 +709,19 @@
     const oldUsdVal = Number(formOldPriceUsd) || 0
     const usdVal = Number(formBudgetUsd) || 0
     const selectedEntries = Object.entries(selectedModelsMap).filter(([, v]) => v.selected)
+    const defaultQueueReq = Math.max(0, Math.floor(Number(formQueueLimit) || 0))
     const rules: PlanModelRule[] = selectedEntries
       .map(([modelTarget, v]): PlanModelRule | null => {
         const model = modelTarget.trim()
         if (!model) return null
+        const matched = findPipeModel(model)
         const mTokens = Number(v.tokensM) || 0
+        const ruleQueueReq = v.queueReq !== '' ? Math.max(0, Math.floor(Number(v.queueReq) || 0)) : defaultQueueReq
         return {
+          selectedPipeModelId: matched?.key || model,
           model,
           rpmLimit: Math.max(0, Math.floor(Number(v.rpmLimit) || 0)),
+          queueReq: ruleQueueReq,
           tokenLimit: mTokens > 0 ? Math.floor(mTokens * 1_000_000) : 0,
           period: formPeriod,
         }
@@ -716,13 +736,13 @@
       oldLimitMicros: formShowOldPrice && oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
       limitMicros: formShowCurrentPrice && usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
       rpmLimit: 0,
-      queueReq: Math.max(0, Math.floor(Number(formQueueLimit) || 0)),
       limitTokens: 0,
       alertPercentage: 80,
       isLimitExceeded: formHardCutoff,
-      allowedModels: rules.map((r) => r.model),
+      allowedModels: rules.map((r) => r.model || r.selectedPipeModelId || '').filter(Boolean),
       assignedModels: rules,
       offerLabel: formOfferLabel.trim(),
+      discountBadge: formOfferLabel.trim(),
       isRecommended: formIsRecommended,
       couponEnabled: formCouponEnabled,
       coupons: formCoupons.map((c) => ({
@@ -731,7 +751,7 @@
         usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
         enabled: c.enabled !== false,
       })),
-      announcement: formAnnouncement.trim(),
+      announcementMsg: formAnnouncement.trim(),
       showAnnouncement: formShowAnnouncement,
     }
     saving = true
@@ -922,9 +942,9 @@
                       Recommended
                     </span>
                   {/if}
-                  {#if plan.offerLabel}
+                  {#if plan.discountBadge || plan.offerLabel}
                     <span class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                      {plan.offerLabel}
+                      {plan.discountBadge || plan.offerLabel}
                     </span>
                   {/if}
                 </div>
@@ -933,9 +953,9 @@
                     {@html sanitizePlanHtml(plan.description)}
                   </div>
                 {/if}
-                {#if plan.showAnnouncement && plan.announcement}
+                {#if plan.showAnnouncement && plan.announcementMsg}
                   <p class="text-[11px] text-emerald-300/90 mt-1 rounded bg-emerald-500/10 border border-emerald-500/20 px-2 py-1">
-                    {plan.announcement}
+                    {plan.announcementMsg}
                   </p>
                 {/if}
               </div>

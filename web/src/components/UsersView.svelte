@@ -317,16 +317,40 @@
 
   onMount(loadUsers)
 
+  function parseUserPlanSetup(raw?: string): {
+    tokenBudget: number
+    tokensUsed: number
+    rpmLimit: number
+    allowedModels: string
+    modelLimits: unknown[]
+  } {
+    if (!raw || typeof raw !== 'string') {
+      return { tokenBudget: 0, tokensUsed: 0, rpmLimit: 0, allowedModels: '', modelLimits: [] }
+    }
+    try {
+      const p = JSON.parse(raw) as Record<string, unknown>
+      return {
+        tokenBudget: Number(p?.tokenBudget ?? 0) || 0,
+        tokensUsed: Number(p?.tokensUsed ?? 0) || 0,
+        rpmLimit: Number(p?.rpmLimit ?? 0) || 0,
+        allowedModels: typeof p?.allowedModels === 'string' ? p.allowedModels : '',
+        modelLimits: Array.isArray(p?.modelLimits) ? p.modelLimits : [],
+      }
+    } catch {
+      return { tokenBudget: 0, tokensUsed: 0, rpmLimit: 0, allowedModels: '', modelLimits: [] }
+    }
+  }
+
   let scopedUsers = $derived.by(() => {
-    // Only count end-users (with '@' email), excluding top-level project/website rows
-    let list = users.filter((u) => Boolean(u.email && u.email.includes('@')))
+    // Only count end-users (with '@' userEmail), excluding top-level project/website rows
+    let list = users.filter((u) => Boolean(u.userEmail && u.userEmail.includes('@')))
     if (scope.selectedWebsiteId !== 'all') {
-      const projSub = scope.activeWebsite?.apiLink || ''
+      const projSub = scope.activeWebsite?.projectApiLink || ''
       list = list.filter(
         (u) =>
-          u.apiLink === scope.selectedWebsiteId ||
+          u.projectApiLink === scope.selectedWebsiteId ||
           u.projectId === scope.selectedWebsiteId ||
-          (projSub && u.apiLink === projSub),
+          (projSub && u.projectApiLink === projSub),
       )
     }
     return list
@@ -336,7 +360,7 @@
     totalUsers: scopedUsers.length,
     activeUsers: scopedUsers.filter((u) => !u.isBanned).length,
     bannedUsers: scopedUsers.filter((u) => u.isBanned).length,
-    totalTokensUsed: scopedUsers.reduce((sum, u) => sum + Number(u.tokensUsed || 0), 0),
+    totalTokensUsed: scopedUsers.reduce((sum, u) => sum + parseUserPlanSetup(u.planSetup).tokensUsed, 0),
   })
 
   let filteredUsers = $derived.by(() => {
@@ -344,7 +368,7 @@
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       list = list.filter((u) =>
-        [u.id, u.name, u.email, u.apiLink, u.projectId, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
+        [u.id, u.userName, u.userEmail, u.projectApiLink, u.projectName, u.projectId, u.planTier].some((v) => (v || '').toLowerCase().includes(q)),
       )
     }
     if (statusFilter === 'active') list = list.filter((u) => !u.isBanned)
@@ -366,7 +390,7 @@
       list = list.filter((u) => (u.planTier || '').toLowerCase() === target)
     }
     if (statusFilter === 'max_token_usage') {
-      list = [...list].sort((a, b) => (b.tokensUsed || 0) - (a.tokensUsed || 0))
+      list = [...list].sort((a, b) => parseUserPlanSetup(b.planSetup).tokensUsed - parseUserPlanSetup(a.planSetup).tokensUsed)
     }
     return list
   })
@@ -400,6 +424,7 @@
     totalTokens: number
     unlimitedModelsCount: number
   } {
+    const setup = parseUserPlanSetup(u.planSetup)
     const tier = (u.planTier || '').trim().toLowerCase()
     const matched =
       realPlans.find((p) => (p.name || '').trim().toLowerCase() === tier && p.websiteId === u.id) ||
@@ -408,7 +433,7 @@
 
     if (!matched) {
       return {
-        totalTokens: Number(u.tokenBudget || 0),
+        totalTokens: setup.tokenBudget,
         unlimitedModelsCount: 0,
       }
     }
@@ -425,11 +450,11 @@
           unlimitedModelsCount += 1
         }
       }
-      const totalTokens = limitedTokens > 0 ? limitedTokens : Number(matched.limitTokens || u.tokenBudget || 0)
+      const totalTokens = limitedTokens > 0 ? limitedTokens : Number(matched.limitTokens || setup.tokenBudget || 0)
       return { totalTokens, unlimitedModelsCount }
     }
 
-    const totalTokens = Number(matched.limitTokens || 0) > 0 ? Number(matched.limitTokens) : Number(u.tokenBudget || 0)
+    const totalTokens = Number(matched.limitTokens || 0) > 0 ? Number(matched.limitTokens) : setup.tokenBudget
     const unlimitedModelsCount = totalTokens === 0 ? (matched.allowedModels?.length ?? 0) : 0
     return { totalTokens, unlimitedModelsCount }
   }
@@ -496,17 +521,21 @@
     formError = null
     try {
       if (editingUser) {
+        const prevSetup = parseUserPlanSetup(editingUser.planSetup)
         const payload: Partial<ResellerUser> = {
           id: editingUser.id,
-          email: formEmail.trim(),
-          name: formName.trim(),
+          userEmail: formEmail.trim(),
+          userName: formName.trim(),
           planTier: formPlanTier,
           planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
           planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
-          tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
-          rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+          planSetup: JSON.stringify({
+            ...prevSetup,
+            tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
+            rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+            allowedModels: formAllowedModels.trim(),
+          }),
           isBanned: formIsBanned,
-          allowedModels: formAllowedModels.trim(),
         }
         await api.updateResellerUser(payload)
         notifications.success('User updated')
@@ -533,19 +562,23 @@
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '.')
           .replace(/^\.+|\.+$/g, '')
-        const projectLink = scope.activeWebsite?.apiLink || scope.activeWebsite?.email || ''
+        const projectLink = scope.activeWebsite?.projectApiLink || scope.activeWebsite?.userEmail || ''
         const payload: Partial<ResellerUser> = {
           id: newId,
-          name: formName.trim(),
-          email: `${slug || newId}@user.local`,
-          apiLink: projectLink,
+          userName: formName.trim(),
+          userEmail: `${slug || newId}@user.local`,
+          projectApiLink: projectLink,
+          projectName: scope.activeWebsite?.projectName || scope.activeWebsite?.userName || '',
           planTier: chosenPlan?.name || formPlanTier || 'Free',
           planActivatedAt: nowIso,
           planExpiresAt: expiresAt,
-          tokenBudget,
-          rpmLimit: Number(chosenPlan?.rpmLimit || 0),
+          planSetup: JSON.stringify({
+            tokenBudget,
+            tokensUsed: 0,
+            rpmLimit: Number(chosenPlan?.rpmLimit || 0),
+            allowedModels: (chosenPlan?.allowedModels ?? []).join(','),
+          }),
           isBanned: false,
-          allowedModels: (chosenPlan?.allowedModels ?? []).join(','),
         }
         await api.createResellerUser(payload)
         notifications.success('User created')
@@ -575,7 +608,7 @@
   }
 
   async function confirmDelete(u: ResellerUser) {
-    const label = u.name || u.email || u.id
+    const label = u.userName || u.userEmail || u.id
     if (
       typeof window !== 'undefined' &&
       !window.confirm(`Delete "${label}"? All linked API keys and model access rules will be revoked. This cannot be undone.`)
@@ -952,21 +985,22 @@
         </thead>
         <tbody>
           {#each paginatedUsers as u (u.id)}
-            {@const webLink = u.apiLink || (u.email && !u.email.includes('@') ? u.email : '')}
+            {@const webLink = u.projectApiLink || (u.userEmail && !u.userEmail.includes('@') ? u.userEmail : '')}
+            {@const userSetup = parseUserPlanSetup(u.planSetup)}
             {@const planUsage = getUserPlanUsageSummary(u)}
             <tr
               class="border-b border-border-subtle/60 last:border-0 hover:bg-surface-2/40 cursor-pointer"
               onclick={() => onSelectUser?.(u)}
             >
               <td class="px-4 py-3">
-                <p class="font-semibold text-text-main">{u.name || 'Unnamed User'}</p>
+                <p class="font-semibold text-text-main">{u.userName || 'Unnamed User'}</p>
                 <p class="mt-0.5 font-code text-[11px] text-text-muted">{u.id}</p>
-                {#if u.email && u.email.includes('@')}
-                  <p class="mt-0.5 text-[11px] text-text-subtle">{u.email}</p>
+                {#if u.userEmail && u.userEmail.includes('@')}
+                  <p class="mt-0.5 text-[11px] text-text-subtle">{u.userEmail}</p>
                 {/if}
               </td>
               <td class="px-4 py-3">
-                <p class="font-medium text-text-main truncate max-w-[180px]">{u.name || u.id}</p>
+                <p class="font-medium text-text-main truncate max-w-[180px]">{u.projectName || u.userName || u.id}</p>
                 {#if webLink}
                   <a
                     href={webLink.startsWith('http://') || webLink.startsWith('https://') ? webLink : `https://${webLink}`}
@@ -1008,7 +1042,7 @@
               <td class="px-4 py-3 font-code">
                 <div class="space-y-1 min-w-[130px]">
                   <div class="text-[11px] flex flex-wrap items-center gap-1">
-                    <span class="font-semibold text-emerald-400">used {formatNumber(u.tokensUsed)}</span>
+                    <span class="font-semibold text-emerald-400">used {formatNumber(userSetup.tokensUsed)}</span>
                     <span class="text-text-subtle">/</span>
                     <span class="text-zinc-300">limit {planUsage.totalTokens > 0 ? formatNumber(planUsage.totalTokens) : 'Unlimited'}</span>
                     {#if planUsage.unlimitedModelsCount > 0}
@@ -1017,7 +1051,7 @@
                     {/if}
                   </div>
                   {#if planUsage.totalTokens > 0}
-                    {@const pct = Math.min(100, Math.round(((u.tokensUsed || 0) / planUsage.totalTokens) * 100))}
+                    {@const pct = Math.min(100, Math.round((userSetup.tokensUsed / planUsage.totalTokens) * 100))}
                     <div class="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
                       <div
                         class="h-full rounded-full {pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-brand-500'}"
@@ -1055,14 +1089,14 @@
                   }}
                   title={!customProvidersAllowed
                     ? 'Custom providers disallowed for users'
-                    : `${u.activeCustomProvidersCount ?? u.customProviderKeysCount ?? 0} active / ${u.inactiveCustomProvidersCount ?? 0} disabled custom provider(s)`}
+                    : `${u.activeCustomProvidersCount ?? u.usersCustomProvider ?? 0} active / ${u.inactiveCustomProvidersCount ?? 0} disabled custom provider(s)`}
                 >
                   <Server class="h-3.5 w-3.5 {!customProvidersAllowed ? 'text-zinc-500' : 'text-brand-400'}" />
                   {#if !customProvidersAllowed}
                     <span>Off</span>
                   {:else}
                     <span class="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0"></span>
-                    <span class="font-semibold text-emerald-400">{u.activeCustomProvidersCount ?? u.customProviderKeysCount ?? 0}</span>
+                    <span class="font-semibold text-emerald-400">{u.activeCustomProvidersCount ?? u.usersCustomProvider ?? 0}</span>
                     <span class="text-text-subtle">/</span>
                     <span class="h-1.5 w-1.5 rounded-full bg-zinc-400 shrink-0"></span>
                     <span class="text-zinc-400">{u.inactiveCustomProvidersCount ?? 0}</span>

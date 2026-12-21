@@ -35,9 +35,9 @@
   function resolveProjectBase(site: typeof scope.activeWebsite): string | null {
     if (!site) return null
     const candidates = [
-      site.apiLink?.trim(),
-      site.email && !site.email.includes('@') ? site.email.trim() : '',
-      site.name?.trim(),
+      site.projectApiLink?.trim(),
+      site.userEmail && !site.userEmail.includes('@') ? site.userEmail.trim() : '',
+      site.projectName?.trim() || site.userName?.trim(),
     ]
     for (const raw of candidates) {
       if (!raw || (!raw.includes('.') && !raw.startsWith('http://') && !raw.startsWith('https://'))) {
@@ -1219,38 +1219,50 @@
     if (list.length === 0) return ''
     return JSON.stringify(
       {
-        users: list.map((u) => ({
-          id: u.id,
-          projectId: u.projectId || null,
-          email: u.email,
-          name: u.name,
-          planTier: u.planTier,
-          plan: (u as Record<string, unknown>).plan || null,
-          planActivatedAt: u.planActivatedAt || null,
-          planExpiresAt: u.planExpiresAt || null,
-          tokenBudget: Number(u.tokenBudget || 0),
-          tokensUsed: Number(u.tokensUsed || 0),
-          tokensRemaining: (u as Record<string, unknown>).tokensRemaining ?? null,
-          rpmLimit: Number(u.rpmLimit || 0),
-          isBanned: Boolean(u.isBanned),
-          apiLink: u.apiLink || '',
-          allowedModels: u.allowedModels || null,
-          totalAllowedModels: Number((u as Record<string, unknown>).totalAllowedModels || 0),
-          modelLimits: u.modelLimits || null,
-          apiKeys: (u as Record<string, unknown>).apiKeys || {
-            total: Number(u.keysCount || 0),
-            active: Number(u.activeKeysCount || 0),
-            inactive: Number(u.inactiveKeysCount || 0),
-          },
-          customProviders: (u as Record<string, unknown>).customProviders || {
-            total: 0,
-            active: 0,
-            inactive: 0,
-            items: [],
-          },
-          createdAt: u.createdAt,
-          updatedAt: (u as Record<string, unknown>).updatedAt || null,
-        })),
+        users: list.map((u) => {
+          let setup: Record<string, unknown> = {}
+          try {
+            if (u.planSetup) setup = JSON.parse(u.planSetup) as Record<string, unknown>
+          } catch {
+            setup = {}
+          }
+          return {
+            id: u.id,
+            projectId: u.projectId || null,
+            userEmail: u.userEmail,
+            userName: u.userName,
+            projectName: u.projectName || '',
+            projectApiLink: u.projectApiLink || '',
+            planTier: u.planTier,
+            plan: (u as Record<string, unknown>).plan || null,
+            planActivatedAt: u.planActivatedAt || null,
+            planExpiresAt: u.planExpiresAt || null,
+            planSetup: u.planSetup || null,
+            tokenBudget: Number(setup.tokenBudget || 0),
+            tokensUsed: Number(setup.tokensUsed || 0),
+            tokensRemaining: (u as Record<string, unknown>).tokensRemaining ?? null,
+            rpmLimit: Number(setup.rpmLimit || 0),
+            isBanned: Boolean(u.isBanned),
+            allowedModels: (setup.allowedModels as string) || null,
+            totalAllowedModels: Number((u as Record<string, unknown>).totalAllowedModels || 0),
+            modelLimits: (setup.modelLimits as unknown[]) || null,
+            usersApiKeys: u.usersApiKeys || null,
+            usersCustomProvider: u.usersCustomProvider ?? 0,
+            apiKeys: (u as Record<string, unknown>).apiKeys || {
+              total: Number(u.keysCount || 0),
+              active: Number(u.activeKeysCount || 0),
+              inactive: Number(u.inactiveKeysCount || 0),
+            },
+            customProviders: (u as Record<string, unknown>).customProviders || {
+              total: 0,
+              active: 0,
+              inactive: 0,
+              items: [],
+            },
+            createdAt: u.createdAt,
+            updatedAt: (u as Record<string, unknown>).updatedAt || null,
+          }
+        }),
       },
       null,
       2,
@@ -1264,15 +1276,15 @@
   function realExample(text: string): string {
     const site = exampleProject
     if (!site || !text) return text
-    const link = String(site.apiLink || '').trim().replace(/\/+$/, '')
+    const link = String(site.projectApiLink || '').trim().replace(/\/+$/, '')
     if (!link) return text
     return text
       .replaceAll('https://api.example.com/v1', link)
       .replaceAll('api.freemodel.com/v1', link.replace(/^https?:\/\//, ''))
       .replaceAll('https://api.tokendeal.cloud/v1', link)
       .replaceAll('"project-1"', JSON.stringify(site.id))
-      .replaceAll('"api.freemodel.com"', JSON.stringify(site.email || site.name || ''))
-      .replaceAll('"justfree"', JSON.stringify(site.name || 'Project'))
+      .replaceAll('"api.freemodel.com"', JSON.stringify(site.userEmail || site.projectName || site.userName || ''))
+      .replaceAll('"justfree"', JSON.stringify(site.projectName || site.userName || 'Project'))
   }
 
   function switchTopTab(tab: 'endpoints' | 'web') {

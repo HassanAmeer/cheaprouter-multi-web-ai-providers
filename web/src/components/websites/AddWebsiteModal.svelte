@@ -45,13 +45,16 @@
     const title = websiteTitle.trim() || parsed.host
     try {
       const res = await api.createResellerUser({
-        name: title,
-        email: parsed.host,
-        apiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
-        allowedModels: '*',
+        userName: title,
+        projectName: title,
+        userEmail: parsed.host,
+        projectApiLink: `${parsed.origin.replace(/^https?:\/\//, '')}/v1`,
         planTier: 'pro',
-        tokenBudget: 50_000_000,
-        rpmLimit: 60,
+        planSetup: JSON.stringify({
+          allowedModels: '*',
+          tokenBudget: 50_000_000,
+          rpmLimit: 60,
+        }),
         isBanned: false,
       })
 

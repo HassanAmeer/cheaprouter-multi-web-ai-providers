@@ -473,17 +473,17 @@
           const resolved = resolveOriginalLimits(
             resolvedProvider,
             m.originalModelId || '',
-            Number(m.contextWindow) || 0,
-            Number(m.maxInputTokens) || 0,
-            Number(m.maxOutputTokens) || 0,
-            Number(m.origInputPrice ?? m.inputPrice) || 0,
-            Number(m.origCachePrice ?? m.cachePrice) || 0,
-            Number(m.origOutputPrice ?? m.outputPrice) || 0
+            Number(m.originalContextWindow) || 0,
+            Number(m.originalInputContext ?? m.maxInputTokens) || 0,
+            Number(m.originalOutputContext ?? m.maxOutputTokens) || 0,
+            Number(m.origInputPrice ?? m.originalInputPrice) || 0,
+            Number(m.origCachePrice ?? m.originalCachePrice) || 0,
+            Number(m.origOutputPrice ?? m.originalOutputPrice) || 0
           )
           return {
             ...m,
             providerId: resolvedProvider,
-            contextWindow: resolved.contextWindow,
+            originalContextWindow: resolved.contextWindow,
             maxInputTokens: resolved.maxInputTokens,
             maxOutputTokens: resolved.maxOutputTokens,
             origInputPrice: resolved.inputPrice,
@@ -516,12 +516,12 @@
               providerId: canonicalP,
               providerName: canonicalP,
               originalModelId: cm.id,
-              displayName: cm.name || cm.id,
-              customName: cm.name || cm.id,
-              customAlias: cm.id,
+              originalModelName: cm.name || cm.id,
+              forShowModelId: cm.name || cm.id,
+              forShowModelName: cm.id,
               isActive: true,
               isFree: true,
-              contextWindow: resolved.contextWindow,
+              originalContextWindow: resolved.contextWindow,
               maxInputTokens: resolved.maxInputTokens,
               maxOutputTokens: resolved.maxOutputTokens,
               customContextWindow: resolved.contextWindow,
@@ -558,12 +558,12 @@
                 providerId: canonicalP,
                 providerName: canonicalP,
                 originalModelId: mIdStr,
-                displayName: mIdStr,
-                customName: mIdStr,
-                customAlias: mIdStr,
+                originalModelName: mIdStr,
+                forShowModelId: mIdStr,
+                forShowModelName: mIdStr,
                 isActive: true,
                 isFree: true,
-                contextWindow: resolved.contextWindow,
+                originalContextWindow: resolved.contextWindow,
                 maxInputTokens: resolved.maxInputTokens,
                 maxOutputTokens: resolved.maxOutputTokens,
                 customContextWindow: resolved.contextWindow,
@@ -590,13 +590,13 @@
           providerId: 'combo',
           providerName: 'Combo',
           originalModelId: c.name,
-          displayName: c.name,
-          customName: c.name,
-          customAlias: c.name,
-          contextWindow: 0,
-          inputPrice: 0,
-          cachePrice: 0,
-          outputPrice: 0,
+          originalModelName: c.name,
+          forShowModelId: c.name,
+          forShowModelName: c.name,
+          originalContextWindow: 0,
+          originalInputPrice: 0,
+          originalCachePrice: 0,
+          originalOutputPrice: 0,
           isActive: true,
           isFree: true,
         })
@@ -614,15 +614,15 @@
           dedupedMap.set(dk, m)
         } else {
           const existingScore =
-            (Number(existing.inputPrice) > 0 ? 1 : 0) +
-            (Number(existing.outputPrice) > 0 ? 1 : 0) +
-            (Number(existing.customContextWindow) > 0 ? 1 : 0) +
-            (existing.customAlias ? 1 : 0)
+            (Number(existing.forShowInputPrice ?? existing.originalInputPrice) > 0 ? 1 : 0) +
+            (Number(existing.forShowOutputPrice ?? existing.originalOutputPrice) > 0 ? 1 : 0) +
+            (Number(existing.forShowContextWindow ?? existing.customContextWindow) > 0 ? 1 : 0) +
+            (existing.forShowModelName ? 1 : 0)
           const nextScore =
-            (Number(m.inputPrice) > 0 ? 1 : 0) +
-            (Number(m.outputPrice) > 0 ? 1 : 0) +
-            (Number(m.customContextWindow) > 0 ? 1 : 0) +
-            (m.customAlias ? 1 : 0)
+            (Number(m.forShowInputPrice ?? m.originalInputPrice) > 0 ? 1 : 0) +
+            (Number(m.forShowOutputPrice ?? m.originalOutputPrice) > 0 ? 1 : 0) +
+            (Number(m.forShowContextWindow ?? m.customContextWindow) > 0 ? 1 : 0) +
+            (m.forShowModelName ? 1 : 0)
           if (nextScore >= existingScore) {
             dedupedMap.set(dk, m)
           }
@@ -654,17 +654,17 @@
       models = dedupedModels.map((m) => {
         const k = `${m.providerId}::${m.originalModelId}`
         const origCtx =
-          Number(m.origContextWindow ?? m.contextWindow) > 0
-            ? Number(m.origContextWindow ?? m.contextWindow)
+          Number(m.origContextWindow ?? m.originalContextWindow) > 0
+            ? Number(m.origContextWindow ?? m.originalContextWindow)
             : 0
         nextOrigCtx[k] = origCtx
-        const resolvedCustomName = (m.customName || '').trim() || (m.displayName || '').trim() || m.originalModelId
-        const resolvedCustomAlias = (m.customAlias || '').trim() || m.originalModelId
-        const resolvedCustomCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : origCtx
-        const resolvedCustomMaxIn = Number(m.customMaxInputTokens) > 0 ? Number(m.customMaxInputTokens) : (Number(m.maxInputTokens) || 0)
-        const origCache = Number(m.maxCacheTokens) > 0 ? Number(m.maxCacheTokens) : origCtx
-        const resolvedCustomCacheCtx = Number(m.customCacheContext) > 0 ? Number(m.customCacheContext) : origCache
-        const resolvedCustomMaxOut = Number(m.customMaxOutputTokens) > 0 ? Number(m.customMaxOutputTokens) : (Number(m.maxOutputTokens) || 0)
+        const resolvedCustomName = (m.forShowModelId || '').trim() || (m.originalModelName || '').trim() || m.originalModelId
+        const resolvedCustomAlias = (m.forShowModelName || '').trim() || m.originalModelId
+        const resolvedCustomCtx = Number(m.forShowContextWindow ?? m.customContextWindow) > 0 ? Number(m.forShowContextWindow ?? m.customContextWindow) : origCtx
+        const resolvedCustomMaxIn = Number(m.forShowInputContext ?? m.customMaxInputTokens) > 0 ? Number(m.forShowInputContext ?? m.customMaxInputTokens) : (Number(m.originalInputContext ?? m.maxInputTokens) || 0)
+        const origCache = Number(m.originalCacheContext ?? m.maxCacheTokens) > 0 ? Number(m.originalCacheContext ?? m.maxCacheTokens) : origCtx
+        const resolvedCustomCacheCtx = Number(m.forShowCacheContext ?? m.customCacheContext) > 0 ? Number(m.forShowCacheContext ?? m.customCacheContext) : origCache
+        const resolvedCustomMaxOut = Number(m.forShowOutputContext ?? m.customMaxOutputTokens) > 0 ? Number(m.forShowOutputContext ?? m.customMaxOutputTokens) : (Number(m.originalOutputContext ?? m.maxOutputTokens) || 0)
 
         nextCustomCtx[k] = resolvedCustomCtx > 0 ? String(resolvedCustomCtx) : ''
         nextCustomMaxIn[k] = resolvedCustomMaxIn > 0 ? String(resolvedCustomMaxIn) : ''
@@ -675,7 +675,7 @@
             ? limitByKey.get(`combo::${m.originalModelId.toLowerCase()}`)
             : limitByKey.get(`model::${m.providerId.toLowerCase()}/${m.originalModelId.toLowerCase()}`) ||
               limitByKey.get(`model-raw::${m.originalModelId.toLowerCase()}`) ||
-              (m.customAlias ? limitByKey.get(`model-raw::${m.customAlias.toLowerCase()}`) : undefined)
+              (m.forShowModelName ? limitByKey.get(`model-raw::${m.forShowModelName.toLowerCase()}`) : undefined)
         nextLimitDrafts[k] = {
           id: matchedLim?.id || '',
           totalTokenPoolM:
@@ -691,18 +691,18 @@
         }
         return {
           ...m,
-          customName: resolvedCustomName,
-          customAlias: resolvedCustomAlias,
+          forShowModelId: resolvedCustomName,
+          forShowModelName: resolvedCustomAlias,
           customContextWindow: resolvedCustomCtx,
           customMaxInputTokens: resolvedCustomMaxIn,
           customCacheContext: resolvedCustomCacheCtx,
           customMaxOutputTokens: resolvedCustomMaxOut,
-          origInputPrice: Number(m.origInputPrice ?? m.inputPrice ?? 0) || 0,
-          origCachePrice: Number(m.origCachePrice ?? m.cachePrice ?? 0) || 0,
-          origOutputPrice: Number(m.origOutputPrice ?? m.outputPrice ?? 0) || 0,
-          inputPrice: (Number(m.inputPrice) || 0) > 0 ? Number(m.inputPrice) : ('' as unknown as number),
-          cachePrice: (Number(m.cachePrice) || 0) > 0 ? Number(m.cachePrice) : ('' as unknown as number),
-          outputPrice: (Number(m.outputPrice) || 0) > 0 ? Number(m.outputPrice) : ('' as unknown as number),
+          origInputPrice: Number(m.origInputPrice ?? m.originalInputPrice ?? 0) || 0,
+          origCachePrice: Number(m.origCachePrice ?? m.originalCachePrice ?? 0) || 0,
+          origOutputPrice: Number(m.origOutputPrice ?? m.originalOutputPrice ?? 0) || 0,
+          forShowInputPrice: (Number(m.forShowInputPrice ?? m.originalInputPrice) || 0) > 0 ? Number(m.forShowInputPrice ?? m.originalInputPrice) : '',
+          forShowCachePrice: (Number(m.forShowCachePrice ?? m.originalCachePrice) || 0) > 0 ? Number(m.forShowCachePrice ?? m.originalCachePrice) : '',
+          forShowOutputPrice: (Number(m.forShowOutputPrice ?? m.originalOutputPrice) || 0) > 0 ? Number(m.forShowOutputPrice ?? m.originalOutputPrice) : '',
         }
       })
       origContextWindows = nextOrigCtx
@@ -778,8 +778,8 @@
       list = list.filter(
         (m) =>
           m.originalModelId.toLowerCase().includes(q) ||
-          (m.customName && m.customName.toLowerCase().includes(q)) ||
-          (m.customAlias && m.customAlias.toLowerCase().includes(q)) ||
+          (m.forShowModelId && m.forShowModelId.toLowerCase().includes(q)) ||
+          (m.forShowModelName && m.forShowModelName.toLowerCase().includes(q)) ||
           m.providerName.toLowerCase().includes(q)
       )
     }
@@ -821,21 +821,21 @@
   })
 
   function isItemFree(item: CurationModelItem): boolean {
-    return (Number(item.inputPrice) || 0) === 0 && (Number(item.outputPrice) || 0) === 0
+    return (Number(item.forShowInputPrice ?? item.originalInputPrice) || 0) === 0 && (Number(item.forShowOutputPrice ?? item.originalOutputPrice) || 0) === 0
   }
 
   async function toggleFreePaid(item: CurationModelItem) {
     const currentlyFree = isItemFree(item)
     if (currentlyFree) {
       item.isFree = false
-      item.inputPrice = (item.origInputPrice ?? 0) > 0 ? item.origInputPrice : 1.6
-      item.cachePrice = (item.origCachePrice ?? 0) > 0 ? item.origCachePrice : 0.25
-      item.outputPrice = (item.origOutputPrice ?? 0) > 0 ? item.origOutputPrice : 3.0
+      item.forShowInputPrice = (item.origInputPrice ?? 0) > 0 ? item.origInputPrice : 1.6
+      item.forShowCachePrice = (item.origCachePrice ?? 0) > 0 ? item.origCachePrice : 0.25
+      item.forShowOutputPrice = (item.origOutputPrice ?? 0) > 0 ? item.origOutputPrice : 3.0
     } else {
       item.isFree = true
-      item.inputPrice = '' as unknown as number
-      item.cachePrice = '' as unknown as number
-      item.outputPrice = '' as unknown as number
+      item.forShowInputPrice = ''
+      item.forShowCachePrice = ''
+      item.forShowOutputPrice = ''
     }
     await saveModel(item)
   }
@@ -866,7 +866,7 @@
         ...(draft?.id && !draft.id.startsWith('pipe::') ? { id: draft.id } : {}),
         targetType: item.providerId === 'combo' ? 'combo' : 'model',
         targetId: item.providerId === 'combo' ? item.originalModelId : `${item.providerId}/${item.originalModelId}`,
-        targetName: (item.customName || '').trim() || item.displayName || item.originalModelId,
+        targetName: (item.forShowModelId || '').trim() || item.originalModelName || item.originalModelId,
         providerId: item.providerId,
         totalTokenPool: Math.floor((Number(draft?.totalTokenPoolM) || 0) * 1_000_000),
         rpmLimit: Number(draft?.rpmLimit) || 0,
@@ -893,22 +893,24 @@
       const customMaxInVal = rawCustomMaxIn !== '' ? Number(rawCustomMaxIn) || 0 : 0
       const customCacheCtxVal = rawCustomCacheCtx !== '' ? Number(rawCustomCacheCtx) || 0 : 0
       const customMaxOutVal = rawCustomMaxOut !== '' ? Number(rawCustomMaxOut) || 0 : 0
-      const effectiveCtx = customCtxVal > 0 ? customCtxVal : Number(item.contextWindow) || 0
-      const effectiveMaxIn = customMaxInVal > 0 ? customMaxInVal : Number(item.maxInputTokens) || 0
-      const effectiveCacheCtx = customCacheCtxVal > 0 ? customCacheCtxVal : Number(item.maxCacheTokens) || 0
-      const effectiveMaxOut = customMaxOutVal > 0 ? customMaxOutVal : Number(item.maxOutputTokens) || 0
+      const effectiveCtx = customCtxVal > 0 ? customCtxVal : Number(item.originalContextWindow) || 0
+      const effectiveMaxIn = customMaxInVal > 0 ? customMaxInVal : Number(item.originalInputContext ?? item.maxInputTokens) || 0
+      const effectiveCacheCtx = customCacheCtxVal > 0 ? customCacheCtxVal : Number(item.originalCacheContext ?? item.maxCacheTokens) || 0
+      const effectiveMaxOut = customMaxOutVal > 0 ? customMaxOutVal : Number(item.originalOutputContext ?? item.maxOutputTokens) || 0
 
-      const savedCustomName = (item.customName || '').trim() || item.displayName || item.originalModelId
-      const savedCustomAlias = (item.customAlias || '').trim() || item.originalModelId
+      const savedCustomName = (item.forShowModelId || '').trim() || item.originalModelName || item.originalModelId
+      const savedCustomAlias = (item.forShowModelName || '').trim() || item.originalModelId
 
       const [, savedLimitRes] = await Promise.all([
         api.postModelCuration({
           action: 'save',
           providerId: item.providerId,
           originalModelId: item.originalModelId,
-          customName: savedCustomName,
-          customAlias: savedCustomAlias,
-          contextWindow: effectiveCtx,
+          originalModelName: item.originalModelName,
+          forShowModelId: savedCustomName,
+          forShowModelName: savedCustomAlias,
+          originalContextWindow: effectiveCtx,
+          forShowContextWindow: customCtxVal,
           maxInputTokens: effectiveMaxIn,
           maxCacheTokens: effectiveCacheCtx,
           maxOutputTokens: effectiveMaxOut,
@@ -916,17 +918,22 @@
           customMaxInputTokens: customMaxInVal,
           customCacheContext: customCacheCtxVal,
           customMaxOutputTokens: customMaxOutVal,
-          inputPrice: Number(item.inputPrice) || 0,
-          cachePrice: Number(item.cachePrice) || 0,
-          outputPrice: Number(item.outputPrice) || 0,
+          forShowInputContext: customMaxInVal,
+          forShowCacheContext: customCacheCtxVal,
+          forShowOutputContext: customMaxOutVal,
+          forShowInputPrice: Number(item.forShowInputPrice) || 0,
+          forShowCachePrice: Number(item.forShowCachePrice) || 0,
+          forShowOutputPrice: Number(item.forShowOutputPrice) || 0,
+          offerMsg: trimmedOffer,
           isActive: item.isActive,
         }),
         api.saveLimit(limitPayload),
         api.updateSettings({ modelOffers: nextOffers }).catch(() => null),
       ])
-      item.customName = savedCustomName
-      item.customAlias = savedCustomAlias
-      item.contextWindow = effectiveCtx
+      item.forShowModelId = savedCustomName
+      item.forShowModelName = savedCustomAlias
+      item.originalContextWindow = effectiveCtx
+      item.forShowContextWindow = customCtxVal
       item.maxInputTokens = effectiveMaxIn
       item.maxCacheTokens = effectiveCacheCtx
       item.maxOutputTokens = effectiveMaxOut
@@ -934,6 +941,7 @@
       item.customMaxInputTokens = customMaxInVal
       item.customCacheContext = customCacheCtxVal
       item.customMaxOutputTokens = customMaxOutVal
+      item.offerMsg = trimmedOffer
       item.isFree = isItemFree(item)
       if (savedLimitRes?.limit?.id && limitDrafts[key]) {
         limitDrafts[key].id = savedLimitRes.limit.id
@@ -1309,7 +1317,7 @@
         {@const testRes = testResults[key]}
         {@const limitDraft = limitDrafts[key]}
         {@const isExpanded = !!expandedKeys[key]}
-        {@const origCtxVal = origContextWindows[key] || item.contextWindow || 0}
+        {@const origCtxVal = origContextWindows[key] || Number(item.originalContextWindow) || 0}
         <div class="rounded-[14px] border border-[#2e2445] bg-[#171124] transition-all duration-150 hover:border-[#3d305c] shadow-sm">
           <!-- Top Card Header -->
           <div
@@ -1335,8 +1343,8 @@
                 <span class="flex items-center justify-center w-6 h-6 text-[#9b6bff] shrink-0">
                   <Cpu class="w-5 h-5" />
                 </span>
-                <span class="font-semibold text-[16px] text-white font-mono truncate group-hover:text-purple-200 transition-colors" title={item.customName || item.originalModelId}>
-                  {item.customName || item.originalModelId}
+                <span class="font-semibold text-[16px] text-white font-mono truncate group-hover:text-purple-200 transition-colors" title={item.forShowModelId || item.originalModelId}>
+                  {item.forShowModelId || item.originalModelId}
                 </span>
               </button>
 
@@ -1467,7 +1475,7 @@
                       <div class="text-[12px] text-[#887da1] font-mono truncate" title={item.originalModelId}>{item.originalModelId}</div>
                       <input
                         type="text"
-                        bind:value={item.customName}
+                        bind:value={item.forShowModelId}
                         placeholder={item.originalModelId}
                         class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                       />
@@ -1479,7 +1487,7 @@
                       <div class="text-[12px] text-[#887da1] font-mono truncate" title={item.providerId + '/' + item.originalModelId}>{item.providerId}/{item.originalModelId}</div>
                       <input
                         type="text"
-                        bind:value={item.customAlias}
+                        bind:value={item.forShowModelName}
                         placeholder={item.originalModelId}
                         class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                       />
@@ -1607,7 +1615,7 @@
                         <input
                           type="number"
                           step="0.01"
-                          bind:value={item.inputPrice}
+                          bind:value={item.forShowInputPrice}
                           placeholder="0.00"
                           class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                         />
@@ -1620,7 +1628,7 @@
                         <input
                           type="number"
                           step="0.01"
-                          bind:value={item.cachePrice}
+                          bind:value={item.forShowCachePrice}
                           placeholder="0.00"
                           class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                         />
@@ -1633,7 +1641,7 @@
                         <input
                           type="number"
                           step="0.01"
-                          bind:value={item.outputPrice}
+                          bind:value={item.forShowOutputPrice}
                           placeholder="0.00"
                           class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                         />
