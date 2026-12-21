@@ -263,7 +263,7 @@ db.exec(`
     value TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS resources (
+  CREATE TABLE IF NOT EXISTS providers (
     collection TEXT NOT NULL,
     id TEXT NOT NULL,
     data TEXT NOT NULL,
@@ -511,7 +511,7 @@ db.exec(`
 
   // Backfill dedicated `plans` table from legacy `resources` rows (collection = 'plans').
   const legacyPlanRows = db
-    .query("SELECT id, data FROM resources WHERE collection = 'plans'")
+    .query("SELECT id, data FROM providers WHERE collection = 'plans'")
     .all() as Array<{ id: string; data: string }>
   const upsertPlan = db.prepare(`
     INSERT OR IGNORE INTO plans (
@@ -615,7 +615,7 @@ db.exec(`
   AFTER INSERT ON usage_logs
   WHEN NEW.status >= 200 AND NEW.status < 400 AND (NEW.promptTokens + NEW.completionTokens) > 0
   BEGIN
-    UPDATE resources
+    UPDATE providers
     SET data = json_set(
         data,
         '$.consumedTokens',
@@ -1052,7 +1052,7 @@ function resolveJailbreakPreset(modelId: string): {
     }
   }
   const presets = (
-    db.query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder').all('jailbreak-presets') as Array<{
+    db.query('SELECT data FROM providers WHERE collection = ? ORDER BY sortOrder').all('jailbreak-presets') as Array<{
       data: string
     }>
   ).map((row) => parseResourceData(row.data) as Record<string, unknown>)
@@ -1164,7 +1164,7 @@ function saveJailbreakPreset(entry: {
     .digest('hex')
     .slice(0, 6)}`
   const maxOrder = (
-    db.query('SELECT COALESCE(MAX(sortOrder),0) as m FROM resources WHERE collection = ?').get('jailbreak-presets') as {
+    db.query('SELECT COALESCE(MAX(sortOrder),0) as m FROM providers WHERE collection = ?').get('jailbreak-presets') as {
       m: number
     }
   ).m
@@ -1181,7 +1181,7 @@ function saveJailbreakPreset(entry: {
     updatedAt: now,
   }
   db.prepare(
-    'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
   ).run('jailbreak-presets', id, JSON.stringify(doc), maxOrder + 1, now)
   return { id, name: entry.name, path: entry.source, kind: entry.kind, keywords: entry.keywords }
 }
@@ -1309,7 +1309,7 @@ function listKnownModelIds(): string[] {
   const out = new Set<string>()
   const readCollection = (collection: string): Array<Record<string, unknown>> =>
     (
-      db.query('SELECT data FROM resources WHERE collection = ?').all(collection) as Array<{ data: string }>
+      db.query('SELECT data FROM providers WHERE collection = ?').all(collection) as Array<{ data: string }>
     ).map((row) => parseResourceData(row.data) as Record<string, unknown>)
   for (const node of readCollection('provider-nodes')) {
     const pid = String(node.prefix || node.id || '').trim()
@@ -1325,13 +1325,16 @@ function listKnownModelIds(): string[] {
     const pid = String(conn.provider || '').trim()
     if (pid) out.add(pid)
   }
-  for (const model of readCollection('curation-models')) {
+  for (const model of readPipeModels()) {
     const pid = String(model.providerId || '').trim()
-    const mid = String(model.originalModelId || model.customAlias || '').trim()
+    const origId = String(model.originalModelId || '').trim()
+    const showId = String(model.forShowModelId || '').trim()
+    const showName = String(model.forShowModelName || '').trim()
+    const mid = origId || showId || showName
     if (mid) out.add(mid)
     if (pid && mid) out.add(`${pid}/${mid}`)
-    const alias = String(model.customAlias || '').trim()
-    if (alias) out.add(alias)
+    if (showId && showId !== mid) out.add(showId)
+    if (showName && showName !== mid && showName !== showId) out.add(showName)
   }
   for (const model of readCollection('custom-models')) {
     const id = String(model.id || '').trim()
@@ -1473,7 +1476,7 @@ function saveRelayProxyPool(name: string, type: string, host: string, relayAuth:
     updatedAt: now,
   }
   db.prepare(
-    'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
   ).run('proxy-pools', id, JSON.stringify(item), 0, now)
   return id
 }
@@ -1744,22 +1747,65 @@ function normalizeAssignedModels(raw: unknown): Array<Record<string, unknown>> {
   })
 }
 
+function normalizeToggleMsg(raw: unknown): { isOn: boolean; msg: string } {
+  const parsed = typeof raw === 'string' ? safeJsonParse<unknown>(raw, raw) : raw
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>
+    const msg = String(obj.msg ?? obj.text ?? obj.message ?? '').trim()
+    const isOn = Boolean(obj.isOn ?? obj.enabled ?? obj.isActive ?? msg.length > 0)
+    return { isOn, msg }
+  }
+  const msg = parsed == null ? '' : String(parsed).trim()
+  return { isOn: msg.length > 0, msg }
+}
+
+function normalizePlanCoupons(raw: unknown): Array<Record<string, unknown>> {
+  const arr = safeJsonParse<unknown[]>(raw, Array.isArray(raw) ? (raw as unknown[]) : [])
+  if (!Array.isArray(arr)) return []
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((c) => {
+      const active = c.active !== undefined ? Boolean(c.active) : c.enabled !== undefined ? Boolean(c.enabled) : c.isActive !== false
+      return {
+        code: String(c.code ?? '').trim().toUpperCase(),
+        discountPercent: Math.max(0, Math.min(100, Number(c.discountPercent ?? c.discountPercentage ?? 0) || 0)),
+        maxUses: Math.max(0, Math.floor(Number(c.maxUses ?? c.maxUsers ?? 0) || 0)),
+        usedCount: Math.max(0, Math.floor(Number(c.usedCount ?? c.countUsed ?? 0) || 0)),
+        active,
+        expiresAt: c.expiresAt ? String(c.expiresAt) : null,
+      }
+    })
+    .filter((c) => c.code.length > 0)
+}
+
 function serializePlanRow(raw: Record<string, unknown>): Record<string, unknown> {
   const { tpmLimit: _dropTpm, concurrencyLimit: _dropConc, ...rest } = raw
   const assignedModels = normalizeAssignedModels(rest.assignedModels)
-  const coupons = safeJsonParse<unknown[]>(rest.coupons, Array.isArray(rest.coupons) ? (rest.coupons as unknown[]) : [])
-  const discountBadge = safeJsonParse<unknown>(rest.discountBadge ?? rest.promoBadge, null)
-  const announcementMsg = safeJsonParse<unknown>(rest.announcementMsg ?? rest.announcement, null)
+  const coupons = normalizePlanCoupons(rest.coupons)
+  const discountBadge = normalizeToggleMsg(rest.discountBadge ?? rest.promoBadge ?? rest.offerLabel)
+  const announcementMsg = normalizeToggleMsg(rest.announcementMsg ?? rest.announcement)
+  const oldPrice = Number(rest.oldPrice ?? rest.oldLimitMicros ?? 0)
+  const currentPrice = Number(rest.currentPrice ?? rest.limitMicros ?? 0)
   return {
     ...rest,
+    projectId: rest.projectId ?? rest.websiteId ?? null,
+    websiteId: rest.projectId ?? rest.websiteId ?? null,
+    oldPrice,
+    currentPrice,
+    oldLimitMicros: oldPrice,
+    limitMicros: currentPrice,
+    isLimitExceeded: Boolean(rest.isLimitExceeded ?? rest.hardCutoff ?? true),
+    isRecommended: Boolean(rest.isRecommended),
     assignedModels,
+    allowedModels: assignedModels
+      .map((m) => String(m.model ?? m.selectedPipeModelId ?? m.modelId ?? ''))
+      .filter(Boolean),
     coupons,
-    discountBadge: discountBadge ?? null,
-    announcementMsg: announcementMsg ?? null,
-    // Backwards-friendly aliases with safe defaults
-    promoBadge: discountBadge ?? null,
-    announcement: announcementMsg ?? null,
-    queueReq: Number(rest.queueReq ?? assignedModels[0]?.queueReq ?? 0),
+    couponEnabled: rest.couponEnabled !== undefined ? Boolean(rest.couponEnabled) : coupons.length > 0,
+    discountBadge,
+    announcementMsg,
+    showAnnouncement: rest.showAnnouncement !== undefined ? Boolean(rest.showAnnouncement) : announcementMsg.isOn,
+    offerLabel: discountBadge.isOn ? discountBadge.msg : '',
   }
 }
 
@@ -1784,6 +1830,17 @@ function serializePipeModelRow(raw: Record<string, unknown>): Record<string, unk
     forShowCacheContext: raw.forShowCacheContext ?? null,
     forShowOutputContext: raw.forShowOutputContext ?? null,
     offerMsg: raw.offerMsg ?? null,
+  }
+}
+
+function readPipeModels(): Array<Record<string, unknown>> {
+  try {
+    const rows = db
+      .query('SELECT * FROM pipe_models ORDER BY updatedAt DESC, id ASC')
+      .all() as Array<Record<string, unknown>>
+    return rows.map(serializePipeModelRow)
+  } catch {
+    return []
   }
 }
 
@@ -1831,7 +1888,7 @@ function listUsersWithStats() {
   }
 
   const customProviderRows = db
-    .query("SELECT collection, data FROM resources WHERE collection LIKE 'user-custom-providers:%'")
+    .query("SELECT collection, data FROM providers WHERE collection LIKE 'user-custom-providers:%'")
     .all() as Array<{ collection: string; data: string }>
   const customProvCountMap = new Map<string, { active: number; inactive: number; items: Array<Record<string, unknown>> }>()
   for (const row of customProviderRows) {
@@ -2106,7 +2163,7 @@ function parseResourceData(raw: string): Record<string, unknown> {
 
 /** Reads every row of a resources collection as parsed JSON objects. */
 function listResourceData(collection: string): Record<string, unknown>[] {
-  const rows = db.query('SELECT data FROM resources WHERE collection = ?').all(collection) as Array<{
+  const rows = db.query('SELECT data FROM providers WHERE collection = ?').all(collection) as Array<{
     data: string
   }>
   return rows.map((row) => parseResourceData(row.data))
@@ -2135,7 +2192,7 @@ function consumeGrantTokens(
     const take = Math.min(available, remaining)
     remaining -= take
     grant.usedTokens = used + take
-    db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+    db.prepare('UPDATE providers SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
       JSON.stringify({ ...grant, usedTokens: used + take, updatedAt: nowIso }),
       nowIso,
       `user-grants:${grantUid}`,
@@ -2146,11 +2203,11 @@ function consumeGrantTokens(
 
 function sealStoredSecrets(): void {
   try {
-    const resourceRows = db.query('SELECT rowid, data FROM resources').all() as Array<{
+    const resourceRows = db.query('SELECT rowid, data FROM providers').all() as Array<{
       rowid: number
       data: string
     }>
-    const updateResource = db.prepare('UPDATE resources SET data = ? WHERE rowid = ?')
+    const updateResource = db.prepare('UPDATE providers SET data = ? WHERE rowid = ?')
     db.transaction(() => {
       for (const row of resourceRows) {
         try {
@@ -2224,7 +2281,7 @@ function migrateApiKeyStorage(): void {
   const updateKey = db.prepare('UPDATE api_keys SET id = ?, key = ?, keyHash = ?, keyDisplay = ? WHERE id = ?')
   const updateUsage = db.prepare('UPDATE usage_logs SET apiKeyId = ? WHERE apiKeyId = ?')
   const updateTrace = db.prepare('UPDATE trace_logs SET apiKeyId = ? WHERE apiKeyId = ?')
-  const updateResource = db.prepare('UPDATE resources SET id = ? WHERE collection = ? AND id = ?')
+  const updateResource = db.prepare('UPDATE providers SET id = ? WHERE collection = ? AND id = ?')
   const idMap = new Map<string, string>()
   const run = db.transaction(() => {
     for (const row of rows) {
@@ -2280,7 +2337,7 @@ function migrateApiKeyStorage(): void {
 function syncApiKeyAllowedModelsFromResources(): void {
   const rows = db
     .query(
-      "SELECT r.id AS id, r.data AS data FROM resources r JOIN api_keys k ON k.id = r.id WHERE r.collection = 'api-key-models' AND (k.allowedModels IS NULL OR k.allowedModels = '')",
+      "SELECT r.id AS id, r.data AS data FROM providers r JOIN api_keys k ON k.id = r.id WHERE r.collection = 'api-key-models' AND (k.allowedModels IS NULL OR k.allowedModels = '')",
     )
     .all() as Array<{ id: string; data: string }>
   if (rows.length === 0) return
@@ -2371,7 +2428,7 @@ function migrateProjectIds(): void {
   }
 
   const resourceRows = db
-    .query('SELECT rowid, collection, id, data FROM resources')
+    .query('SELECT rowid, collection, id, data FROM providers')
     .all() as Array<{ rowid: number; collection: string; id: string; data: string }>
   const settingsRows = db.query('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>
 
@@ -2395,16 +2452,16 @@ function migrateProjectIds(): void {
       }
       if (nextCollection === row.collection && nextId === row.id && nextData === row.data) continue
       if (nextCollection === row.collection && nextId === row.id) {
-        db.prepare('UPDATE resources SET data = ? WHERE rowid = ?').run(nextData, row.rowid)
+        db.prepare('UPDATE providers SET data = ? WHERE rowid = ?').run(nextData, row.rowid)
         continue
       }
       const exists = db
-        .query('SELECT 1 FROM resources WHERE collection = ? AND id = ?')
+        .query('SELECT 1 FROM providers WHERE collection = ? AND id = ?')
         .get(nextCollection, nextId)
       if (exists) {
-        db.prepare('DELETE FROM resources WHERE rowid = ?').run(row.rowid)
+        db.prepare('DELETE FROM providers WHERE rowid = ?').run(row.rowid)
       } else {
-        db.prepare('UPDATE resources SET collection = ?, id = ?, data = ? WHERE rowid = ?').run(
+        db.prepare('UPDATE providers SET collection = ?, id = ?, data = ? WHERE rowid = ?').run(
           nextCollection,
           nextId,
           nextData,
@@ -2902,7 +2959,7 @@ async function runModelHealthCheck(): Promise<{
     const nodes = await ensureSeeded('provider-nodes')
     const now = new Date().toISOString()
     const insertAudit = db.prepare(
-      'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
     )
     const audit = (entry: Record<string, unknown>) =>
       insertAudit.run('model-health-audit', `mha_${randomUUID()}`, JSON.stringify(entry), 0, now)
@@ -3469,8 +3526,8 @@ function readPriceEntry(entry: unknown): { input: number; output: number } | nul
 }
 
 /**
- * Per-1M-token prices for a provider/model. Prices are edited in the curation
- * UI (`curation-models`) and synced into `modelsMeta` by model sync, so both
+ * Per-1M-token prices for a provider/model. Prices are edited in the pipe models
+ * UI (`pipe_models`) and synced into `modelsMeta` by model sync, so both
  * sources are checked before a request is treated as free.
  */
 function modelPrices(
@@ -3495,11 +3552,16 @@ function modelPrices(
   }
   try {
     const row = db
-      .query("SELECT data FROM resources WHERE collection = 'curation-models' AND (id = ? OR id LIKE ?) LIMIT 1")
-      .get(`${p}::${m}`, `%::${m}`) as { data: string } | null
+      .query(
+        'SELECT * FROM pipe_models WHERE lower(id) = ? OR lower(originalModelId) = ? OR lower(forShowModelId) = ? OR lower(forShowModelName) = ? LIMIT 1',
+      )
+      .get(`${p}::${m}`, m, m, m) as Record<string, unknown> | null
     if (row) {
-      const parsed = parseResourceData(row.data) as Record<string, unknown>
-      const price = readPriceEntry(parsed)
+      const parsed = serializePipeModelRow(row)
+      const price = readPriceEntry({
+        inputPrice: parsed.forShowInputPrice ?? parsed.originalInputPrice ?? parsed.inputPrice,
+        outputPrice: parsed.forShowOutputPrice ?? parsed.originalOutputPrice ?? parsed.outputPrice,
+      })
       if (price) return price
     }
   } catch {
@@ -3548,7 +3610,7 @@ function apiKeyBudgetState(
 ): { limitMicros: number; spentMicros: number; exhausted: boolean } | null {
   if (!apiKeyId) return null
   const row = db
-    .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+    .query('SELECT data FROM providers WHERE collection = ? AND id = ?')
     .get('api-key-budget', apiKeyId) as { data: string } | null
   if (!row) return null
   try {
@@ -3853,10 +3915,10 @@ function recordGuardrailLog(
   }
   try {
     db.prepare(
-      'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
     ).run('guardrail-logs', id, JSON.stringify(entry), 0, now)
     db.exec(
-      "DELETE FROM resources WHERE collection = 'guardrail-logs' AND id NOT IN (SELECT id FROM resources WHERE collection = 'guardrail-logs' ORDER BY updatedAt DESC LIMIT 1000)",
+      "DELETE FROM providers WHERE collection = 'guardrail-logs' AND id NOT IN (SELECT id FROM providers WHERE collection = 'guardrail-logs' ORDER BY updatedAt DESC LIMIT 1000)",
     )
   } catch {
     // Logging must never break the request path.
@@ -4106,7 +4168,7 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
     }
   }
 
-  const curation = await ensureSeeded('curation-models')
+  const curation = readPipeModels()
   // An unplanned key keeps the legacy "all models" behaviour. Once a plan is
   // attached, its allow-list is authoritative and an empty list means none.
   const policy = matchedPlan ? planModelPolicy(matchedPlan) : { allowAll: true, allowed: new Set<string>() }
@@ -4116,14 +4178,24 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
   const keyAllowed = parseStringSet(keyRow?.allowedModels)
 
   const models = curation
-    .filter((m) => m.isActive !== false)
+    .filter((m) => m.isActive !== false && m.isActive !== 0)
     .filter((m) => {
-      const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
-      const alias = String(m.customAlias || '').trim().toLowerCase()
-      const keys = modelTargetKeys([String(m.providerId || '')], [m.originalModelId, m.customAlias, m.id])
+      const origId = String(m.originalModelId || '').trim()
+      const showId = String(m.forShowModelId || '').trim()
+      const showName = String(m.forShowModelName || '').trim()
+      const full = `${String(m.providerId || '').trim()}/${origId}`.toLowerCase()
+      const alias = showName.toLowerCase()
+      const showIdLow = showId.toLowerCase()
+      const keys = modelTargetKeys([String(m.providerId || '')], [origId, showId, showName, m.id])
       if (!policy.allowAll) {
         if (policy.allowed.size === 0) return false
-        if (!policy.allowed.has(full) && !(alias !== '' && policy.allowed.has(alias))) return false
+        if (
+          !policy.allowed.has(full) &&
+          !(alias !== '' && policy.allowed.has(alias)) &&
+          !(showIdLow !== '' && policy.allowed.has(showIdLow))
+        ) {
+          return false
+        }
       }
       if (userAllowed.present && !userAllowed.allowAll) {
         if (!Array.from(keys).some((key) => userAllowed.values.has(key))) return false
@@ -4135,35 +4207,75 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
     })
     .map((m) => {
       const mid = String(m.originalModelId || '').trim()
-      const customName = String(m.customName || '').trim() || String(m.displayName || '').trim() || mid
-      const customAlias = String(m.customAlias || '').trim() || mid
-      const customCtx = Number(m.customContextWindow) > 0 ? Number(m.customContextWindow) : Number(m.contextWindow || 0)
+      const origName = String(m.originalModelName || '').trim()
+      const forShowModelId = String(m.forShowModelId || '').trim() || mid
+      const forShowModelName = String(m.forShowModelName || '').trim() || origName || forShowModelId || mid
+      const forShowCtx = Number(m.forShowContextWindow)
+      const origCtx = Number(m.originalContextWindow)
+      const contextWindow =
+        Number.isFinite(forShowCtx) && forShowCtx > 0
+          ? forShowCtx
+          : Number.isFinite(origCtx) && origCtx > 0
+            ? origCtx
+            : 0
+      const forShowInCtx = Number(m.forShowInputContext)
+      const origInCtx = Number(m.originalInputContext)
       const maxInput =
-        Number(m.customMaxInputTokens) > 0
-          ? Number(m.customMaxInputTokens)
-          : Number(m.maxInputTokens || 0)
+        Number.isFinite(forShowInCtx) && forShowInCtx > 0
+          ? forShowInCtx
+          : Number.isFinite(origInCtx) && origInCtx > 0
+            ? origInCtx
+            : 0
+      const forShowOutCtx = Number(m.forShowOutputContext)
+      const origOutCtx = Number(m.originalOutputContext)
       const maxOutput =
-        Number(m.customMaxOutputTokens) > 0
-          ? Number(m.customMaxOutputTokens)
-          : Number(m.maxOutputTokens || 0)
-      const inputPrice = Number(m.inputPrice) || 0
-      const cachePrice = Number(m.cachePrice) || 0
-      const outputPrice = Number(m.outputPrice) || 0
+        Number.isFinite(forShowOutCtx) && forShowOutCtx > 0
+          ? forShowOutCtx
+          : Number.isFinite(origOutCtx) && origOutCtx > 0
+            ? origOutCtx
+            : 0
+      const parsePrice = (showVal: unknown, origVal: unknown): number => {
+        if (showVal !== null && showVal !== undefined && showVal !== '') {
+          const s = Number(showVal)
+          if (Number.isFinite(s)) return s
+        }
+        const o = Number(origVal)
+        return Number.isFinite(o) ? o : 0
+      }
+      const inputPrice = parsePrice(m.forShowInputPrice, m.originalInputPrice)
+      const cachePrice = parsePrice(m.forShowCachePrice, m.originalCachePrice)
+      const outputPrice = parsePrice(m.forShowOutputPrice, m.originalOutputPrice)
       return {
-        id: customAlias,
+        id: forShowModelId || String(m.id || ''),
         object: 'model',
         owned_by: String(m.providerId || 'cheaprouter'),
         providerId: m.providerId,
-        customName,
-        customAlias,
-        contextWindow: customCtx,
+        originalModelId: mid,
+        originalModelName: origName,
+        forShowModelId,
+        forShowModelName,
+        customName: forShowModelId,
+        customAlias: forShowModelName,
+        contextWindow,
         maxInputTokens: maxInput,
         maxOutputTokens: maxOutput,
+        originalContextWindow: Number.isFinite(origCtx) ? origCtx : 0,
+        originalInputContext: Number.isFinite(origInCtx) ? origInCtx : 0,
+        originalOutputContext: Number.isFinite(origOutCtx) ? origOutCtx : 0,
+        forShowContextWindow: m.forShowContextWindow ?? null,
+        forShowInputContext: m.forShowInputContext ?? null,
+        forShowOutputContext: m.forShowOutputContext ?? null,
+        originalInputPrice: Number(m.originalInputPrice) || 0,
+        originalCachePrice: Number(m.originalCachePrice) || 0,
+        originalOutputPrice: Number(m.originalOutputPrice) || 0,
+        forShowInputPrice: m.forShowInputPrice ?? null,
+        forShowCachePrice: m.forShowCachePrice ?? null,
+        forShowOutputPrice: m.forShowOutputPrice ?? null,
         // USD per 1M tokens, same numbers the reseller pricing page shows.
         inputPrice,
         cachePrice,
         outputPrice,
-        isFree: m.isFree === true || (inputPrice === 0 && outputPrice === 0),
+        isFree: m.isFree === true || m.isFree === 1 || (inputPrice === 0 && outputPrice === 0),
       }
     })
 
@@ -4293,7 +4405,7 @@ async function verifyIdToken(
 
 async function ensureSeeded(collection: string, _upstreamPath?: string, _extractKey?: string): Promise<Array<Record<string, unknown>>> {
   const existing = db
-    .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
+    .query('SELECT data FROM providers WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
     .all(collection) as Array<{ data: string }>
   return existing.map((r) => parseResourceData(r.data))
 }
@@ -4333,7 +4445,7 @@ async function handleCollection(
         const baseUrl = resolveDefaultProviderBaseUrl(providerId)
         if (baseUrl) item.baseUrl = baseUrl
       }
-      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         collection,
         id,
         JSON.stringify(sealSecretFields(item)),
@@ -4351,7 +4463,7 @@ async function handleCollection(
     await ensureSeeded(collection, basePath, wrapKey)
 
     if (method === 'PUT' || method === 'PATCH') {
-      const row = db.query('SELECT data, sortOrder FROM resources WHERE collection = ? AND id = ?').get(collection, id) as {
+      const row = db.query('SELECT data, sortOrder FROM providers WHERE collection = ? AND id = ?').get(collection, id) as {
         data: string
         sortOrder: number
       } | null
@@ -4360,7 +4472,7 @@ async function handleCollection(
       const body = await readBody(req)
       const now = new Date().toISOString()
       const updated = { ...existing, ...body, id, updatedAt: now }
-      db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+      db.prepare('UPDATE providers SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
         JSON.stringify(sealSecretFields(updated)),
         now,
         collection,
@@ -4370,7 +4482,7 @@ async function handleCollection(
     }
 
     if (method === 'DELETE') {
-      const res = db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, id)
+      const res = db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, id)
       if (res.changes === 0) return json({ error: `${collection} item not found` }, 404)
       return json({ success: true, id })
     }
@@ -4486,7 +4598,10 @@ Bun.serve({
       const model = catalog.models.find(
         (m) =>
           String(m.id || '').toLowerCase() === wanted ||
-          String(m.customAlias || '').toLowerCase() === wanted,
+          String(m.forShowModelName || '').toLowerCase() === wanted ||
+          String(m.forShowModelId || '').toLowerCase() === wanted ||
+          String(m.originalModelId || '').toLowerCase() === wanted ||
+          String(m.originalModelName || '').toLowerCase() === wanted,
       )
       if (!model) {
         return json(
@@ -4542,7 +4657,7 @@ Bun.serve({
       }
       return json({
         name: `models/${String(found.id || wanted)}`,
-        displayName: String(found.customName || found.id || wanted),
+        displayName: String(found.forShowModelName || found.forShowModelId || found.originalModelName || found.id || wanted),
         description: '',
         contextWindow: Number(found.contextWindow || 0),
         supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
@@ -4694,19 +4809,27 @@ Bun.serve({
           : null)
       const projectId = String(matchedPlan?.websiteId || projectIdForUser(userRow) || '').trim()
 
-      const curation = await ensureSeeded('curation-models')
+      const curation = readPipeModels()
       const curationMatch = curation.find((m) => {
-        const full = `${m.providerId}/${m.originalModelId}`.toLowerCase()
+        const origId = String(m.originalModelId || '').toLowerCase()
+        const showId = String(m.forShowModelId || '').toLowerCase()
+        const showName = String(m.forShowModelName || '').toLowerCase()
+        const idLow = String(m.id || '').toLowerCase()
+        const full = `${String(m.providerId || '').toLowerCase()}/${origId}`
         const reqLow = requestedModel.toLowerCase()
         const originalLow = originalRequestedModel.toLowerCase()
         return (
           full === reqLow ||
-          String(m.originalModelId || '').toLowerCase() === reqLow ||
-          (m.customAlias && String(m.customAlias).toLowerCase() === reqLow) ||
+          origId === reqLow ||
+          (showId !== '' && showId === reqLow) ||
+          (showName !== '' && showName === reqLow) ||
+          (idLow !== '' && idLow === reqLow) ||
           (originalLow !== reqLow &&
             (full === originalLow ||
-              String(m.originalModelId || '').toLowerCase() === originalLow ||
-              (m.customAlias && String(m.customAlias).toLowerCase() === originalLow)))
+              origId === originalLow ||
+              (showId !== '' && showId === originalLow) ||
+              (showName !== '' && showName === originalLow) ||
+              (idLow !== '' && idLow === originalLow)))
         )
       })
 
@@ -4727,7 +4850,14 @@ Bun.serve({
       )
       const targetKeys = modelTargetKeys(
         providerKeys,
-        [resolvedModelId, requestedModel, originalRequestedModel, curationMatch?.customAlias],
+        [
+          resolvedModelId,
+          requestedModel,
+          originalRequestedModel,
+          curationMatch?.forShowModelName,
+          curationMatch?.forShowModelId,
+          curationMatch?.id,
+        ],
       )
       const projectProvidersRaw = projectId ? gatewaySettings[`projectProviders_${projectId}`] : undefined
       const projectProviderPolicy = Array.isArray(projectProvidersRaw)
@@ -4857,14 +4987,16 @@ Bun.serve({
         const policy = planModelPolicy(matchedPlan)
         if (requestedModel && !policy.allowAll) {
           const fullTarget = resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase() : requestedModel.toLowerCase()
-          const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
+          const aliasLower = String(curationMatch?.forShowModelName || '').trim().toLowerCase()
+          const showIdLower = String(curationMatch?.forShowModelId || '').trim().toLowerCase()
           const isAllowed =
             policy.allowed.size > 0 &&
             Array.from(targetKeys).some(
               (key) =>
                 policy.allowed.has(key) ||
                 policy.allowed.has(fullTarget) ||
-                (aliasLower !== '' && policy.allowed.has(aliasLower)),
+                (aliasLower !== '' && policy.allowed.has(aliasLower)) ||
+                (showIdLower !== '' && policy.allowed.has(showIdLower)),
             )
           if (!isAllowed) {
             return json(
@@ -4978,9 +5110,10 @@ Bun.serve({
           const fullTarget = resolvedProviderId
             ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase()
             : requestedModel.toLowerCase()
-          const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
+          const aliasLower = String(curationMatch?.forShowModelName || '').trim().toLowerCase()
+          const showIdLower = String(curationMatch?.forShowModelId || '').trim().toLowerCase()
           const candidateKeys = new Set(
-            [fullTarget, requestedModel.toLowerCase(), resolvedModelId.toLowerCase(), aliasLower].filter(Boolean),
+            [fullTarget, requestedModel.toLowerCase(), resolvedModelId.toLowerCase(), aliasLower, showIdLower].filter(Boolean),
           )
           const scopeLimits = poolLimits.filter(
             (limit) =>
@@ -5020,8 +5153,9 @@ Bun.serve({
         if (!projectId) return null
         const limits = await ensureSeeded('limits', '/api/limits', 'limits')
         const fullTarget = resolvedProviderId ? `${resolvedProviderId}/${resolvedModelId}`.toLowerCase() : requestedModel.toLowerCase()
-        const aliasLower = String(curationMatch?.customAlias || '').trim().toLowerCase()
-        const candidateKeys = new Set([fullTarget, requestedModel.toLowerCase(), resolvedModelId.toLowerCase(), aliasLower].filter(Boolean))
+        const aliasLower = String(curationMatch?.forShowModelName || '').trim().toLowerCase()
+        const showIdLower = String(curationMatch?.forShowModelId || '').trim().toLowerCase()
+        const candidateKeys = new Set([fullTarget, requestedModel.toLowerCase(), resolvedModelId.toLowerCase(), aliasLower, showIdLower].filter(Boolean))
         const projectLimits = limits.filter((l) => String(l.userId || '').trim().toLowerCase() === projectId.toLowerCase())
         const matchedLim =
           projectLimits.find((l) => candidateKeys.has(String(l.targetId || '').trim().toLowerCase())) ||
@@ -5096,7 +5230,7 @@ Bun.serve({
       const grantUid = userRow?.id ? String(userRow.id) : ''
       const grantRows = grantUid
         ? (db
-            .query('SELECT data FROM resources WHERE collection = ?')
+            .query('SELECT data FROM providers WHERE collection = ?')
             .all(`user-grants:${grantUid}`) as Array<{ data: string }>)
         : []
       const targetFull = `${resolvedProviderId}/${resolvedModelId}`.toLowerCase()
@@ -5536,7 +5670,14 @@ Bun.serve({
         const sysCfg = allSettings[`projectSystemMessage_${resolvedProjectId}`] as
           | { enabled?: boolean; message?: string }
           | undefined
-        const sysText = sysCfg?.enabled && typeof sysCfg.message === 'string' ? sysCfg.message.trim() : ''
+        const projectRow = db
+          .query('SELECT systemMsg FROM projects WHERE id = ? LIMIT 1')
+          .get(resolvedProjectId) as { systemMsg?: string | null } | null
+        const dbSystemMsg = typeof projectRow?.systemMsg === 'string' ? projectRow.systemMsg.trim() : ''
+        const isSysEnabled = sysCfg?.enabled !== undefined ? Boolean(sysCfg.enabled) : Boolean(dbSystemMsg)
+        const sysText = isSysEnabled
+          ? (dbSystemMsg || (typeof sysCfg?.message === 'string' ? sysCfg.message.trim() : ''))
+          : ''
         if (sysText) {
           if (Array.isArray(rawUpstreamPayload.messages)) {
             const msgs = rawUpstreamPayload.messages.map((m) => ({ ...(m as Record<string, unknown>) }))
@@ -6306,7 +6447,7 @@ Bun.serve({
         cacheEntries: (db.query('SELECT COUNT(*) as cnt FROM cache_entries').get() as { cnt: number }).cnt,
       }
       const resCounts = db
-        .query('SELECT collection, COUNT(*) as cnt FROM resources GROUP BY collection')
+        .query('SELECT collection, COUNT(*) as cnt FROM providers GROUP BY collection')
         .all() as Array<{ collection: string; cnt: number }>
       for (const r of resCounts) {
         counts[r.collection] = r.cnt
@@ -6319,6 +6460,12 @@ Bun.serve({
       try {
         walBytes = statSync(`${DB_PATH}-wal`).size
       } catch {}
+      let pipeModelsCount = 0
+      try {
+        pipeModelsCount = (db.query('SELECT COUNT(*) as cnt FROM pipe_models').get() as { cnt: number }).cnt
+      } catch {
+        pipeModelsCount = 0
+      }
       return json({
         dbPath: DB_PATH,
         journalMode,
@@ -6330,7 +6477,7 @@ Bun.serve({
           connections: counts.connections || 0,
           providerNodes: counts['provider-nodes'] || 0,
           combos: counts.combos || 0,
-          pipeModels: (counts['custom-models'] || 0) + (counts['curation-models'] || 0),
+          pipeModels: (counts['custom-models'] || 0) + pipeModelsCount,
           users: counts.users || 0,
           apiKeys: counts.apiKeys || 0,
           plans: counts.plans || 0,
@@ -6353,7 +6500,7 @@ Bun.serve({
       delete settings.authSession
       delete settings.authSessions
       delete settings.authSessionToken
-      const resourceRows = db.query('SELECT collection, id, data, sortOrder, updatedAt FROM resources').all() as Array<{
+      const resourceRows = db.query('SELECT collection, id, data, sortOrder, updatedAt FROM providers').all() as Array<{
         collection: string
         id: string
         data: string
@@ -6386,7 +6533,7 @@ Bun.serve({
 
       db.transaction(() => {
         if (mode === 'replace') {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM providers; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
         }
         if (Array.isArray(body.users)) {
           const insUser = db.prepare(`
@@ -6471,7 +6618,7 @@ Bun.serve({
           }
         }
         if (body.resources && typeof body.resources === 'object' && !Array.isArray(body.resources)) {
-          const insRes = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+          const insRes = db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
           for (const [col, list] of Object.entries(body.resources as Record<string, unknown>)) {
             if (!Array.isArray(list)) continue
             list.forEach((item, idx) => {
@@ -6580,7 +6727,12 @@ Bun.serve({
 
       db.transaction(() => {
         if (formatAll) {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM resources; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM providers; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
+          try {
+            db.exec('DELETE FROM pipe_models;')
+          } catch {
+            // non-fatal
+          }
           consoleLogBuffer.length = 0
           traceLogsBuffer.length = 0
           return
@@ -6588,7 +6740,7 @@ Bun.serve({
         const colMap: Record<string, string[]> = {
           providers: ['connections', 'provider-nodes'],
           combos: ['combos'],
-          pipeModels: ['custom-models', 'curation-models'],
+          pipeModels: ['custom-models'],
           guardrails: ['guardrail-policies'],
           jailbreak: ['jailbreak-presets'],
           plans: ['plans'],
@@ -6597,11 +6749,18 @@ Bun.serve({
           const cols = colMap[cat]
           if (cols) {
             for (const c of cols) {
-              db.prepare('DELETE FROM resources WHERE collection = ?').run(c)
+              db.prepare('DELETE FROM providers WHERE collection = ?').run(c)
+            }
+          }
+          if (cat === 'pipeModels') {
+            try {
+              db.exec('DELETE FROM pipe_models;')
+            } catch {
+              // non-fatal
             }
           }
           if (cat === 'projects') {
-            db.prepare('DELETE FROM resources WHERE collection = ?').run('websites')
+            db.prepare('DELETE FROM providers WHERE collection = ?').run('websites')
             db.exec("DELETE FROM users WHERE userEmail IS NULL OR userEmail NOT LIKE '%@%';")
           }
           if (cat === 'users') {
@@ -6779,7 +6938,7 @@ Bun.serve({
       if (parts[1] === 'custom-providers') {
         if (!connId && method === 'GET') {
           const rows = db
-            .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC')
+            .query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC')
             .all(collection) as Array<{ data: string }>
           const keys = rows.map((r) => parseResourceData(r.data) as Record<string, unknown>)
           return json({ keys, count: keys.length })
@@ -6800,20 +6959,20 @@ Bun.serve({
             createdAt: now,
             updatedAt: now,
           }
-          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
             collection,
             id,
             JSON.stringify(item),
             0,
             now,
           )
-          const cntRow = db.query('SELECT COUNT(*) as cnt FROM resources WHERE collection = ?').get(collection) as { cnt: number }
+          const cntRow = db.query('SELECT COUNT(*) as cnt FROM providers WHERE collection = ?').get(collection) as { cnt: number }
           db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(cntRow.cnt, userId)
           return json({ ok: true, key: item })
         }
         if (connId && method === 'DELETE') {
-          db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, connId)
-          const cntRow = db.query('SELECT COUNT(*) as cnt FROM resources WHERE collection = ?').get(collection) as { cnt: number }
+          db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, connId)
+          const cntRow = db.query('SELECT COUNT(*) as cnt FROM providers WHERE collection = ?').get(collection) as { cnt: number }
           db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(cntRow.cnt, userId)
           return json({ ok: true })
         }
@@ -6829,7 +6988,7 @@ Bun.serve({
       if (userId && segment === 'grants') {
         const collection = `user-grants:${userId}`
         if (!grantId && method === 'GET') {
-          const rows = db.query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC').all(collection) as Array<{ data: string }>
+          const rows = db.query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC').all(collection) as Array<{ data: string }>
           return json({ grants: rows.map((r) => parseResourceData(r.data)) })
         }
         if (!grantId && method === 'POST') {
@@ -6859,7 +7018,7 @@ Bun.serve({
             createdAt: nowIso,
             updatedAt: nowIso,
           }
-          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+          db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
             collection,
             id,
             JSON.stringify(item),
@@ -6869,7 +7028,7 @@ Bun.serve({
           return json({ ok: true, grant: item })
         }
         if (grantId && method === 'DELETE') {
-          db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, grantId)
+          db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, grantId)
           return json({ ok: true, id: grantId })
         }
       }
@@ -6955,6 +7114,7 @@ Bun.serve({
       let matchedPlan: Record<string, unknown> | null = null
       let matchedCouponIdx = -1
       let limitReached = false
+      let expiredCoupon = false
 
       for (const p of candidates) {
         if (!p.couponEnabled) continue
@@ -6964,6 +7124,14 @@ Bun.serve({
         )
         if (idx === -1) continue
         const coupon = coupons[idx]
+        if (coupon.expiresAt) {
+          const expRaw = String(coupon.expiresAt).trim()
+          const expDate = /^\d{4}-\d{2}-\d{2}$/.test(expRaw) ? new Date(`${expRaw}T23:59:59.999Z`) : new Date(expRaw)
+          if (!Number.isNaN(expDate.getTime()) && Date.now() > expDate.getTime()) {
+            expiredCoupon = true
+            continue
+          }
+        }
         const maxUses = Math.max(0, Math.floor(Number(coupon.maxUses) || 0))
         const usedCount = Math.max(0, Math.floor(Number(coupon.usedCount) || 0))
         if (maxUses > 0 && usedCount >= maxUses) {
@@ -6976,10 +7144,12 @@ Bun.serve({
       }
 
       if (!matchedPlan || matchedCouponIdx === -1) {
-        return json(
-          { error: limitReached ? 'Coupon usage limit reached' : 'Invalid or inactive coupon code' },
-          limitReached ? 400 : 404,
-        )
+        const msg = expiredCoupon
+          ? 'Coupon code has expired'
+          : limitReached
+            ? 'Coupon usage limit reached'
+            : 'Invalid or inactive coupon code'
+        return json({ error: msg }, expiredCoupon || limitReached ? 400 : 404)
       }
 
       const now = new Date()
@@ -6998,7 +7168,7 @@ Bun.serve({
         coupons,
         updatedAt: nowIso,
       }
-      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         'plans',
         String(matchedPlan.id),
         JSON.stringify(updatedPlan),
@@ -7193,7 +7363,7 @@ Bun.serve({
         createdAt: nowIso,
         updatedAt: nowIso,
       }
-      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         `user-grants:${userId}`,
         id,
         JSON.stringify(item),
@@ -7215,7 +7385,7 @@ Bun.serve({
         plans.find((p) => apiKeys.some((k) => String(k.planId || '') === String(p.id || ''))) ||
         plans.find((p) => String(p.name || '').toLowerCase() === String(user.planTier || '').toLowerCase()) ||
         null
-      const grantRows = db.query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC').all(`user-grants:${userId}`) as Array<{ data: string }>
+      const grantRows = db.query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC').all(`user-grants:${userId}`) as Array<{ data: string }>
       const grants = grantRows.map((r) => parseResourceData(r.data))
       const allLimits = await ensureSeeded('limits')
       const limits = allLimits.filter((l) => String(l.userId || '') === userId)
@@ -7406,7 +7576,7 @@ Bun.serve({
 
       if (action === 'models') {
         if (method === 'GET') {
-          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-models', apiKeyId) as { data: string } | null
+          const row = db.query('SELECT data FROM providers WHERE collection = ? AND id = ?').get('api-key-models', apiKeyId) as { data: string } | null
           const models = row ? (parseResourceData(row.data) as { models?: string[] }).models || [] : []
           return json({ id: apiKeyId, models })
         }
@@ -7414,7 +7584,7 @@ Bun.serve({
           const body = await readBody(req)
           const models = Array.isArray(body.models) ? body.models : []
           const now = new Date().toISOString()
-          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
+          db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
             'api-key-models',
             apiKeyId,
             JSON.stringify({ id: apiKeyId, models }),
@@ -7490,7 +7660,7 @@ Bun.serve({
       if (action === 'budget') {
         if (method === 'GET') {
           const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as Record<string, unknown> | null
-          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-budget', apiKeyId) as { data: string } | null
+          const row = db.query('SELECT data FROM providers WHERE collection = ? AND id = ?').get('api-key-budget', apiKeyId) as { data: string } | null
           const saved = row ? (parseResourceData(row.data) as Record<string, unknown>) : {}
           const limitTokens = Number(saved.limitTokens ?? keyRow?.tokenQuota ?? 0)
           const spentTokens = Number(keyRow?.usedTokens ?? saved.spentTokens ?? 0)
@@ -7518,7 +7688,7 @@ Bun.serve({
         if (method === 'PUT' || method === 'POST') {
           const body = await readBody(req)
           const now = new Date().toISOString()
-          db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
+          db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
             'api-key-budget',
             apiKeyId,
             JSON.stringify({ id: apiKeyId, ...body }),
@@ -7865,6 +8035,46 @@ Bun.serve({
             continue
           }
           upsert.run(k, JSON.stringify(sealSecretFields(v, k)))
+          if (k.startsWith('projectSystemMessage_')) {
+            const projectId = k.slice('projectSystemMessage_'.length)
+            if (projectId) {
+              const msgVal =
+                v && typeof v === 'object' && 'message' in (v as Record<string, unknown>)
+                  ? String((v as Record<string, unknown>).message ?? '')
+                  : typeof v === 'string'
+                    ? v
+                    : ''
+              try {
+                db.prepare('UPDATE projects SET systemMsg = ?, updatedAt = ? WHERE id = ?').run(
+                  msgVal,
+                  new Date().toISOString(),
+                  projectId,
+                )
+              } catch {
+                // ignore if projects row does not exist
+              }
+            }
+          } else if (k.startsWith('projectExhaustionMessage_') || k.startsWith('exhaustionMessage_')) {
+            const prefix = k.startsWith('projectExhaustionMessage_') ? 'projectExhaustionMessage_' : 'exhaustionMessage_'
+            const projectId = k.slice(prefix.length)
+            if (projectId) {
+              const msgVal =
+                v && typeof v === 'object' && 'message' in (v as Record<string, unknown>)
+                  ? String((v as Record<string, unknown>).message ?? '')
+                  : typeof v === 'string'
+                    ? v
+                    : ''
+              try {
+                db.prepare('UPDATE projects SET OnExhaustionMsg = ?, updatedAt = ? WHERE id = ?').run(
+                  msgVal,
+                  new Date().toISOString(),
+                  projectId,
+                )
+              } catch {
+                // ignore if projects row does not exist
+              }
+            }
+          }
         }
         if (
           Object.keys(body).some(
@@ -8132,40 +8342,14 @@ Bun.serve({
       }
     }
 
-    // Persist Pipe Models / Model Curation settings in SQLite + WAL
+    // Persist Pipe Models / Model Curation settings directly in SQLite `pipe_models` table
     if (pathname === '/api/models/curation') {
       const curationKey = (pid: string, mid: string) => `${pid.trim().toLowerCase()}::${mid.trim().toLowerCase()}`
-      const ensureCustomFields = (m: Record<string, unknown>) => {
-        const mid = String(m.originalModelId || '').trim()
-        if (!String(m.customName || '').trim()) {
-          m.customName = String(m.displayName || '').trim() || mid
-        }
-        if (!String(m.customAlias || '').trim()) {
-          m.customAlias = mid
-        }
-        const origCtx = Number(m.origContextWindow ?? m.contextWindow) || 0
-        if (!(Number(m.customContextWindow) > 0) && origCtx > 0) {
-          m.customContextWindow = origCtx
-        }
-        const origMaxIn = Number(m.maxInputTokens) || 0
-        if (!(Number(m.customMaxInputTokens) > 0) && origMaxIn > 0) {
-          m.customMaxInputTokens = origMaxIn
-        }
-        const origCacheCtx = Number(m.maxCacheTokens) > 0 ? Number(m.maxCacheTokens) : origCtx
-        if (!(Number(m.customCacheContext) > 0) && origCacheCtx > 0) {
-          m.customCacheContext = origCacheCtx
-        }
-        const origMaxOut = Number(m.maxOutputTokens) || 0
-        if (!(Number(m.customMaxOutputTokens) > 0) && origMaxOut > 0) {
-          m.customMaxOutputTokens = origMaxOut
-        }
-        return m
-      }
       const loadCuration = async () => {
-        const existing = db
-          .query('SELECT data FROM resources WHERE collection = ? ORDER BY sortOrder ASC, updatedAt DESC')
-          .all('curation-models') as Array<{ data: string }>
-        return existing.map((r) => ensureCustomFields(parseResourceData(r.data) as Record<string, unknown>))
+        const rows = db
+          .query('SELECT * FROM pipe_models ORDER BY updatedAt DESC, id ASC')
+          .all() as Array<Record<string, unknown>>
+        return rows.map(serializePipeModelRow)
       }
       const getProviders = (models: Array<Record<string, unknown>>) => {
         const seen = new Set<string>()
@@ -8174,6 +8358,53 @@ Bun.serve({
           if (pid) seen.add(pid)
         }
         return Array.from(seen)
+      }
+      const toNullableText = (v: unknown): string | null => {
+        if (v === undefined || v === null) return null
+        const s = String(v).trim()
+        return s.length > 0 ? s : null
+      }
+      const upsertPipeModel = db.prepare(`
+        INSERT OR REPLACE INTO pipe_models (
+          id, providerId, providerName, originalModelId,
+          originalModelName, forShowModelId, forShowModelName,
+          originalContextWindow, originalInputPrice, originalCachePrice, originalOutputPrice,
+          isActive, isFree, updatedAt, projectId,
+          forShowContextWindow, forShowInputPrice, forShowCachePrice, forShowOutputPrice,
+          originalInputContext, originalCacheContext, originalOutputContext,
+          forShowInputContext, forShowCacheContext, forShowOutputContext,
+          offerMsg
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      const writePipeModel = (m: Record<string, unknown>, now: string) => {
+        upsertPipeModel.run(
+          String(m.id || ''),
+          toNullableText(m.providerId),
+          toNullableText(m.providerName ?? m.providerId),
+          toNullableText(m.originalModelId),
+          toNullableText(m.originalModelName ?? m.displayName ?? m.originalModelId),
+          toNullableText(m.forShowModelId ?? m.customName),
+          toNullableText(m.forShowModelName ?? m.customAlias),
+          Number(m.originalContextWindow ?? m.contextWindow ?? 0) || 0,
+          Number(m.originalInputPrice ?? m.inputPrice ?? 0) || 0,
+          Number(m.originalCachePrice ?? m.cachePrice ?? 0) || 0,
+          Number(m.originalOutputPrice ?? m.outputPrice ?? 0) || 0,
+          m.isActive === false || Number(m.isActive) === 0 ? 0 : 1,
+          m.isFree === true || Number(m.isFree) === 1 ? 1 : 0,
+          now,
+          toNullableText(m.projectId),
+          toNullableText(m.forShowContextWindow),
+          toNullableText(m.forShowInputPrice),
+          toNullableText(m.forShowCachePrice),
+          toNullableText(m.forShowOutputPrice),
+          toNullableText(m.originalInputContext),
+          toNullableText(m.originalCacheContext),
+          toNullableText(m.originalOutputContext),
+          toNullableText(m.forShowInputContext),
+          toNullableText(m.forShowCacheContext),
+          toNullableText(m.forShowOutputContext),
+          toNullableText(m.offerMsg),
+        )
       }
 
       if (method === 'GET') {
@@ -8192,17 +8423,12 @@ Bun.serve({
 
         const models = await loadCuration()
         const now = new Date().toISOString()
-        const upsert = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
 
         if (action === 'setAllActive') {
           const active = Boolean(body.isActive)
-          models.forEach((m, idx) => {
-            m.isActive = active
-            m.updatedAt = now
-            const id = String(m.id || curationKey(String(m.providerId || ''), String(m.originalModelId || '')))
-            upsert.run('curation-models', id, JSON.stringify({ ...m, id }), idx, now)
-          })
-          return json({ ok: true, success: true, providers: getProviders(models), models })
+          db.prepare('UPDATE pipe_models SET isActive = ?, updatedAt = ?').run(active ? 1 : 0, now)
+          const refreshed = await loadCuration()
+          return json({ ok: true, success: true, providers: getProviders(refreshed), models: refreshed })
         }
 
         const pid = String(body.providerId || '').trim()
@@ -8210,131 +8436,126 @@ Bun.serve({
         const targetId = curationKey(pid, mid)
         let targetIdx = models.findIndex(
           (m) =>
-            String(m.providerId || '').trim().toLowerCase() === pid.toLowerCase() &&
-            String(m.originalModelId || '').trim().toLowerCase() === mid.toLowerCase(),
+            String(m.id || '').trim().toLowerCase() === targetId ||
+            (String(m.providerId || '').trim().toLowerCase() === pid.toLowerCase() &&
+              String(m.originalModelId || '').trim().toLowerCase() === mid.toLowerCase()),
         )
         let target = targetIdx >= 0 ? models[targetIdx] : null
         if (!target && pid && mid && (action === 'save' || action === 'setActive' || action === 'setFree')) {
           target = {
             id: targetId,
             providerId: pid,
-            providerName: pid,
+            providerName: String(body.providerName || pid),
             originalModelId: mid,
-            displayName: mid,
-            customName: typeof body.customName === 'string' ? body.customName : '',
-            customAlias: typeof body.customAlias === 'string' ? body.customAlias : '',
-            contextWindow: 0,
-            inputPrice: 0,
-            cachePrice: 0,
-            outputPrice: 0,
-            isActive: true,
-            isFree: true,
+            originalModelName: String(body.originalModelName ?? mid),
+            forShowModelId: toNullableText(body.forShowModelId ?? body.customName),
+            forShowModelName: toNullableText(body.forShowModelName ?? body.customAlias),
+            originalContextWindow: Number(body.originalContextWindow ?? body.contextWindow ?? 0) || 0,
+            originalInputPrice: Number(body.originalInputPrice ?? body.inputPrice ?? 0) || 0,
+            originalCachePrice: Number(body.originalCachePrice ?? body.cachePrice ?? 0) || 0,
+            originalOutputPrice: Number(body.originalOutputPrice ?? body.outputPrice ?? 0) || 0,
+            forShowContextWindow: toNullableText(body.forShowContextWindow),
+            forShowInputPrice: toNullableText(body.forShowInputPrice),
+            forShowCachePrice: toNullableText(body.forShowCachePrice),
+            forShowOutputPrice: toNullableText(body.forShowOutputPrice),
+            originalInputContext: toNullableText(body.originalInputContext),
+            originalCacheContext: toNullableText(body.originalCacheContext),
+            originalOutputContext: toNullableText(body.originalOutputContext),
+            forShowInputContext: toNullableText(body.forShowInputContext),
+            forShowCacheContext: toNullableText(body.forShowCacheContext),
+            forShowOutputContext: toNullableText(body.forShowOutputContext),
+            offerMsg: toNullableText(body.offerMsg),
+            isActive: 1,
+            isFree: 1,
+            projectId: toNullableText(body.projectId),
           }
           targetIdx = models.length
           models.push(target)
         }
 
         if (target) {
-          const prevAlias = String(target.customAlias || '').trim()
+          const prevAlias = String(target.forShowModelName ?? target.forShowModelId ?? '').trim()
           if (action === 'setActive' && typeof body.isActive === 'boolean') {
-            target.isActive = body.isActive
+            target.isActive = body.isActive ? 1 : 0
           } else if (action === 'setFree' && typeof body.isFree === 'boolean') {
-            target.isFree = body.isFree
+            target.isFree = body.isFree ? 1 : 0
           } else if (action === 'save') {
-            if (target.origInputPrice === undefined) target.origInputPrice = target.inputPrice ?? 0
-            if (target.origCachePrice === undefined) target.origCachePrice = target.cachePrice ?? 0
-            if (target.origOutputPrice === undefined) target.origOutputPrice = target.outputPrice ?? 0
-            if (target.origContextWindow === undefined) target.origContextWindow = target.contextWindow ?? 0
-            if (typeof body.customName === 'string' && body.customName.trim()) {
-              target.customName = body.customName.trim()
-            } else if (!String(target.customName || '').trim()) {
-              target.customName = String(target.displayName || '').trim() || mid
-            }
-            if (typeof body.customAlias === 'string' && body.customAlias.trim()) {
-              target.customAlias = body.customAlias.trim()
-            } else if (!String(target.customAlias || '').trim()) {
-              target.customAlias = mid
-            }
-            if (body.contextWindow !== undefined) target.contextWindow = Number(body.contextWindow) || 0
-            if (body.customContextWindow !== undefined) target.customContextWindow = Number(body.customContextWindow) || 0
-            if (body.maxInputTokens !== undefined) target.maxInputTokens = Number(body.maxInputTokens) || 0
-            if (body.customMaxInputTokens !== undefined) target.customMaxInputTokens = Number(body.customMaxInputTokens) || 0
-            if (body.maxCacheTokens !== undefined) target.maxCacheTokens = Number(body.maxCacheTokens) || 0
-            if (body.customCacheContext !== undefined) target.customCacheContext = Number(body.customCacheContext) || 0
-            if (body.maxOutputTokens !== undefined) target.maxOutputTokens = Number(body.maxOutputTokens) || 0
-            if (body.customMaxOutputTokens !== undefined) target.customMaxOutputTokens = Number(body.customMaxOutputTokens) || 0
-            if (body.inputPrice !== undefined) target.inputPrice = Number(body.inputPrice) || 0
-            if (body.cachePrice !== undefined) target.cachePrice = Number(body.cachePrice) || 0
-            if (body.outputPrice !== undefined) target.outputPrice = Number(body.outputPrice) || 0
-            if (typeof body.isActive === 'boolean') target.isActive = body.isActive
-            target.isFree = (Number(target.inputPrice) || 0) === 0 && (Number(target.outputPrice) || 0) === 0
+            if (body.originalModelName !== undefined) target.originalModelName = toNullableText(body.originalModelName)
+            if (body.forShowModelId !== undefined) target.forShowModelId = toNullableText(body.forShowModelId)
+            if (body.forShowModelName !== undefined) target.forShowModelName = toNullableText(body.forShowModelName)
+            if (body.originalContextWindow !== undefined) target.originalContextWindow = Number(body.originalContextWindow) || 0
+            if (body.originalInputPrice !== undefined) target.originalInputPrice = Number(body.originalInputPrice) || 0
+            if (body.originalCachePrice !== undefined) target.originalCachePrice = Number(body.originalCachePrice) || 0
+            if (body.originalOutputPrice !== undefined) target.originalOutputPrice = Number(body.originalOutputPrice) || 0
+            if (body.forShowContextWindow !== undefined) target.forShowContextWindow = toNullableText(body.forShowContextWindow)
+            if (body.forShowInputPrice !== undefined) target.forShowInputPrice = toNullableText(body.forShowInputPrice)
+            if (body.forShowCachePrice !== undefined) target.forShowCachePrice = toNullableText(body.forShowCachePrice)
+            if (body.forShowOutputPrice !== undefined) target.forShowOutputPrice = toNullableText(body.forShowOutputPrice)
+            if (body.originalInputContext !== undefined) target.originalInputContext = toNullableText(body.originalInputContext)
+            if (body.originalCacheContext !== undefined) target.originalCacheContext = toNullableText(body.originalCacheContext)
+            if (body.originalOutputContext !== undefined) target.originalOutputContext = toNullableText(body.originalOutputContext)
+            if (body.forShowInputContext !== undefined) target.forShowInputContext = toNullableText(body.forShowInputContext)
+            if (body.forShowCacheContext !== undefined) target.forShowCacheContext = toNullableText(body.forShowCacheContext)
+            if (body.forShowOutputContext !== undefined) target.forShowOutputContext = toNullableText(body.forShowOutputContext)
+            if (body.offerMsg !== undefined) target.offerMsg = toNullableText(body.offerMsg)
+            if (body.projectId !== undefined) target.projectId = toNullableText(body.projectId)
+            if (typeof body.isActive === 'boolean') target.isActive = body.isActive ? 1 : 0
+            const inP = Number(target.originalInputPrice) || 0
+            const outP = Number(target.originalOutputPrice) || 0
+            target.isFree = body.isFree !== undefined ? (body.isFree ? 1 : 0) : inP === 0 && outP === 0 ? 1 : 0
           }
+          target.id = String(target.id || targetId)
           target.updatedAt = now
-          ensureCustomFields(target)
-          upsert.run('curation-models', targetId, JSON.stringify({ ...target, id: targetId }), targetIdx >= 0 ? targetIdx : 0, now)
+          writePipeModel(target, now)
 
           if (action === 'save') {
-            const newAlias = String(target.customAlias || '').trim()
-            const newName = String(target.customName || '').trim()
+            const newAlias = String(target.forShowModelName ?? target.forShowModelId ?? '').trim()
+            const newName = String(target.forShowModelId ?? target.originalModelName ?? '').trim()
             const canonicalTarget = pid.toLowerCase() === 'combo' ? mid : `${pid}/${mid}`
             const matchKeys = new Set(
-              [prevAlias, canonicalTarget, mid]
-                .map((s) => s.trim().toLowerCase())
+              [prevAlias, canonicalTarget, target.id, mid]
+                .map((s) => String(s || '').trim().toLowerCase())
                 .filter(Boolean),
             )
 
-            // Propagate updated alias/model reference to Plans
+            // Propagate updated modelName to dedicated SQLite `plans.assignedModels`
             const planRows = db
-              .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
-              .all('plans') as Array<{ id: string; data: string; sortOrder: number }>
+              .query('SELECT id, assignedModels FROM plans WHERE assignedModels IS NOT NULL')
+              .all() as Array<{ id: string; assignedModels: string }>
+            const updatePlanModels = db.prepare('UPDATE plans SET assignedModels = ?, updatedAt = ? WHERE id = ?')
             for (const row of planRows) {
-              const plan = parseResourceData(row.data) as Record<string, unknown>
+              const items = normalizeAssignedModels(row.assignedModels)
               let changed = false
-              if (Array.isArray(plan.allowedModels) && newAlias) {
-                const updatedAllowed: string[] = []
-                const seenAllowed = new Set<string>()
-                for (const entry of plan.allowedModels) {
-                  const s = String(entry || '').trim()
-                  const nextVal = matchKeys.has(s.toLowerCase()) ? newAlias : s
-                  if (nextVal !== s) changed = true
-                  if (nextVal && !seenAllowed.has(nextVal.toLowerCase())) {
-                    seenAllowed.add(nextVal.toLowerCase())
-                    updatedAllowed.push(nextVal)
-                  }
+              const nextItems = items.map((r) => {
+                const selId = String(r.selectedPipeModelId ?? r.modelId ?? '').trim().toLowerCase()
+                const mName = String(r.modelName ?? r.model ?? '').trim().toLowerCase()
+                if ((selId === String(target.id).toLowerCase() || matchKeys.has(mName)) && newAlias && mName !== newAlias.toLowerCase()) {
+                  changed = true
+                  return { ...r, modelName: newAlias }
                 }
-                if (changed) plan.allowedModels = updatedAllowed
-              }
-              if (Array.isArray(plan.assignedModels) && newAlias) {
-                plan.assignedModels = plan.assignedModels.map((rule) => {
-                  if (!rule || typeof rule !== 'object') return rule
-                  const r = rule as Record<string, unknown>
-                  const mStr = String(r.model || '').trim()
-                  if (matchKeys.has(mStr.toLowerCase()) && mStr !== newAlias) {
-                    changed = true
-                    return { ...r, model: newAlias }
-                  }
-                  return r
-                })
-              }
+                return r
+              })
               if (changed) {
-                plan.updatedAt = now
-                upsert.run('plans', row.id, JSON.stringify(plan), row.sortOrder ?? 0, now)
+                updatePlanModels.run(JSON.stringify(nextItems), now, row.id)
               }
             }
 
-            // Propagate updated customName to Limits
-            const limitRows = db
-              .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
-              .all('limits') as Array<{ id: string; data: string; sortOrder: number }>
-            for (const row of limitRows) {
-              const lim = parseResourceData(row.data) as Record<string, unknown>
-              const tid = String(lim.targetId || '').trim().toLowerCase()
-              if (matchKeys.has(tid) && newName && String(lim.targetName || '') !== newName) {
-                lim.targetName = newName
-                lim.updatedAt = now
-                upsert.run('limits', row.id, JSON.stringify(lim), row.sortOrder ?? 0, now)
+            // Propagate updated display name to Limits (safe if table/collection exists)
+            try {
+              const limitRows = db
+                .query('SELECT id, data, sortOrder FROM resources WHERE collection = ?')
+                .all('limits') as Array<{ id: string; data: string; sortOrder: number }>
+              const upsertLimit = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+              for (const row of limitRows) {
+                const lim = parseResourceData(row.data) as Record<string, unknown>
+                const tid = String(lim.targetId || '').trim().toLowerCase()
+                if (matchKeys.has(tid) && newName && String(lim.targetName || '') !== newName) {
+                  lim.targetName = newName
+                  lim.updatedAt = now
+                  upsertLimit.run('limits', row.id, JSON.stringify(lim), row.sortOrder ?? 0, now)
+                }
               }
-            }
+            } catch {}
 
             // Propagate updated alias to API Keys allowedModels
             if (newAlias) {
@@ -8386,7 +8607,7 @@ Bun.serve({
           )
       const id = explicitId || (matched ? String(matched.id) : `limits-${Date.now()}`)
       const item = { ...(matched || {}), ...body, id, createdAt: matched?.createdAt || body.createdAt || now, updatedAt: now }
-      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         'limits',
         id,
         JSON.stringify(item),
@@ -8404,7 +8625,7 @@ Bun.serve({
         const now = new Date().toISOString()
         target.isActive = Boolean(body.isActive)
         target.updatedAt = now
-        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
           'limits',
           id,
           JSON.stringify(target),
@@ -8432,7 +8653,7 @@ Bun.serve({
         const tid = String(target.id || '')
         target.totalTokenPool = (Number(target.totalTokenPool) || 0) + add
         target.updatedAt = now
-        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
           'limits',
           tid,
           JSON.stringify(target),
@@ -8501,7 +8722,7 @@ Bun.serve({
             ).run('disabledModels', JSON.stringify(disabled))
             const now = new Date().toISOString()
             const insertAudit = db.prepare(
-              'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+              'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
             )
             for (const model of newlyDisabled) {
               insertAudit.run(
@@ -8565,7 +8786,7 @@ Bun.serve({
     // Persist Provider Node Limits & Quota Reset in SQLite resources
     if (pathname.startsWith('/api/provider-nodes/') && pathname.endsWith('/limits') && (method === 'PUT' || method === 'PATCH')) {
       const id = decodeURIComponent(pathname.slice('/api/provider-nodes/'.length, -'/limits'.length))
-      const row = db.query('SELECT data, sortOrder FROM resources WHERE collection = ? AND id = ?').get('provider-nodes', id) as {
+      const row = db.query('SELECT data, sortOrder FROM providers WHERE collection = ? AND id = ?').get('provider-nodes', id) as {
         data: string
         sortOrder: number
       } | null
@@ -8575,7 +8796,7 @@ Bun.serve({
       const now = new Date().toISOString()
       const nextLimits = { ...((existing.limits as Record<string, unknown>) || {}), ...body }
       const updated = { ...existing, limits: nextLimits, updatedAt: now }
-      db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+      db.prepare('UPDATE providers SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
         JSON.stringify(updated),
         now,
         'provider-nodes',
@@ -8586,14 +8807,14 @@ Bun.serve({
 
     if (pathname.startsWith('/api/provider-nodes/') && pathname.endsWith('/quota/reset') && method === 'POST') {
       const id = decodeURIComponent(pathname.slice('/api/provider-nodes/'.length, -'/quota/reset'.length))
-      const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('provider-nodes', id) as { data: string } | null
+      const row = db.query('SELECT data FROM providers WHERE collection = ? AND id = ?').get('provider-nodes', id) as { data: string } | null
       if (!row) return json({ error: 'provider node not found' }, 404)
       const existing = parseResourceData(row.data) as Record<string, unknown>
       const now = new Date().toISOString()
       const nextResetId = (Number(existing.quotaResetId) || 0) + 1
       const limits = { ...((existing.limits as Record<string, unknown>) || {}), usedTokens: 0, usedRequests: 0 }
       const updated = { ...existing, quotaResetId: nextResetId, limits, updatedAt: now }
-      db.prepare('UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
+      db.prepare('UPDATE providers SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?').run(
         JSON.stringify(updated),
         now,
         'provider-nodes',
@@ -8617,7 +8838,7 @@ Bun.serve({
           connections[swapIdx] = tmp
         }
         const now = new Date().toISOString()
-        const upd = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+        const upd = db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
         db.transaction(() => {
           connections.forEach((c, i) => {
             const cid = String(c.id || `conn-${i + 1}`)
@@ -8644,7 +8865,7 @@ Bun.serve({
       }
       for (const rest of byId.values()) reordered.push(rest)
       const now = new Date().toISOString()
-      const upd = db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
+      const upd = db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)')
       db.transaction(() => {
         reordered.forEach((c, i) => {
           const cid = String(c.id || `combo-${i + 1}`)
@@ -8672,7 +8893,7 @@ Bun.serve({
         const now = new Date().toISOString()
         const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `guard-${Date.now()}`
         const item = { ...body, id, enabled: body.enabled ?? true, createdAt: now, updatedAt: now }
-        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
           'guardrail-policies',
           id,
           JSON.stringify(item),
@@ -8685,12 +8906,12 @@ Bun.serve({
     if (pathname.startsWith('/api/guardrails/policies/')) {
       const id = decodeURIComponent(pathname.slice('/api/guardrails/policies/'.length))
       if (method === 'PUT' || method === 'PATCH') {
-        const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('guardrail-policies', id) as { data: string } | null
+        const row = db.query('SELECT data FROM providers WHERE collection = ? AND id = ?').get('guardrail-policies', id) as { data: string } | null
         const existing = row ? (parseResourceData(row.data) as Record<string, unknown>) : { id }
         const body = await readBody(req)
         const now = new Date().toISOString()
         const updated = { ...existing, ...body, id, updatedAt: now }
-        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
           'guardrail-policies',
           id,
           JSON.stringify(updated),
@@ -8700,7 +8921,7 @@ Bun.serve({
         return json(updated)
       }
       if (method === 'DELETE') {
-        db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run('guardrail-policies', id)
+        db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run('guardrail-policies', id)
         return json({ status: 'ok', id })
       }
     }
@@ -8728,7 +8949,7 @@ Bun.serve({
         const now = new Date().toISOString()
         const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `jb-${Date.now()}`
         const item = { ...body, id, updatedAt: now }
-        db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
           'jailbreak-presets',
           id,
           JSON.stringify(item),
@@ -8743,7 +8964,7 @@ Bun.serve({
       const order = Array.isArray(body.order) ? body.order.map((x) => String(x)) : []
       const presets = await ensureSeeded('jailbreak-presets', '/api/jailbreak/presets')
       const now = new Date().toISOString()
-      const upd = db.prepare('UPDATE resources SET sortOrder = ?, updatedAt = ? WHERE collection = ? AND id = ?')
+      const upd = db.prepare('UPDATE providers SET sortOrder = ?, updatedAt = ? WHERE collection = ? AND id = ?')
       db.transaction(() => {
         order.forEach((pid, idx) => upd.run(idx, now, 'jailbreak-presets', pid))
       })()
@@ -8751,14 +8972,14 @@ Bun.serve({
     }
     if (pathname.startsWith('/api/jailbreak/presets/') && pathname.endsWith('/duplicate') && method === 'POST') {
       const id = decodeURIComponent(pathname.slice('/api/jailbreak/presets/'.length, -'/duplicate'.length))
-      const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('jailbreak-presets', id) as { data: string } | null
+      const row = db.query('SELECT data FROM providers WHERE collection = ? AND id = ?').get('jailbreak-presets', id) as { data: string } | null
       if (!row) return json({ error: 'preset not found' }, 404)
       const orig = parseResourceData(row.data) as Record<string, unknown>
       const body = await readBody(req)
       const newId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `${id}-copy-${Date.now()}`
       const now = new Date().toISOString()
       const copy = { ...orig, id: newId, name: `${String(orig.name || id)} (Copy)`, updatedAt: now }
-      db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
         'jailbreak-presets',
         newId,
         JSON.stringify(copy),
@@ -8769,7 +8990,7 @@ Bun.serve({
     }
     if (pathname.startsWith('/api/jailbreak/presets/') && method === 'DELETE') {
       const id = decodeURIComponent(pathname.slice('/api/jailbreak/presets/'.length))
-      db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run('jailbreak-presets', id)
+      db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run('jailbreak-presets', id)
       return json({ success: true })
     }
     if (pathname === '/api/jailbreak/models') {
@@ -8826,12 +9047,12 @@ Bun.serve({
       }
     }
     if (pathname === '/api/jailbreak/markable-models' && method === 'GET') {
-      const [nodes, customModels, curationModels, jailbreakModels] = await Promise.all([
+      const [nodes, customModels, jailbreakModels] = await Promise.all([
         ensureSeeded('provider-nodes'),
         ensureSeeded('custom-models'),
-        ensureSeeded('curation-models'),
         ensureSeeded('jailbreak-models'),
       ])
+      const curationModels = readPipeModels()
       const entries = new Map<string, { id: string; provider: string; source: string }>()
       const add = (id: unknown, provider: unknown, source: string): void => {
         const value = String(id || '').trim()
@@ -8859,9 +9080,11 @@ Bun.serve({
       for (const model of curationModels) {
         const provider = String(model.providerId || '').trim()
         const original = String(model.originalModelId || '').trim()
-        const alias = String(model.customAlias || '').trim()
+        const showId = String(model.forShowModelId || '').trim()
+        const showName = String(model.forShowModelName || '').trim()
         add(provider && original ? `${provider}/${original}` : original, provider, 'curation')
-        if (alias && alias !== original) add(alias, provider, 'curation')
+        if (showId && showId !== original) add(showId, provider, 'curation')
+        if (showName && showName !== original && showName !== showId) add(showName, provider, 'curation')
       }
       for (const model of jailbreakModels) {
         add(model.id || model.modelId, model.provider || 'direct', 'catalog')
@@ -9302,12 +9525,158 @@ Bun.serve({
       return json({ keys })
     }
 
+    // Dedicated SQLite `plans` table CRUD (single source of truth)
+    if (pathname === '/api/plans' && method === 'GET') {
+      const rows = (db.query('SELECT * FROM plans ORDER BY createdAt ASC').all() as Array<Record<string, unknown>>).map(
+        serializePlanRow,
+      )
+      return json({ plans: rows })
+    }
+    if (pathname === '/api/plans' && method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+      const now = new Date().toISOString()
+      const id = String(body.id || `plans-${Date.now()}`).trim()
+      const name = String(body.name || '').trim()
+      if (!name) return json({ error: 'Plan name is required' }, 400)
+      const projectIdRaw = body.projectId ?? body.websiteId ?? null
+      const projectId = projectIdRaw ? String(projectIdRaw).trim() : null
+      const assignedModels = normalizeAssignedModels(body.assignedModels ?? body.modelRules)
+      const coupons = normalizePlanCoupons(body.coupons)
+      const discountBadge = normalizeToggleMsg(body.discountBadge ?? body.offerLabel)
+      const announcementSrc =
+        body.announcementMsg && typeof body.announcementMsg === 'object'
+          ? body.announcementMsg
+          : {
+              isOn: Boolean(body.showAnnouncement ?? String(body.announcementMsg ?? body.announcement ?? '').trim()),
+              msg: String(body.announcementMsg ?? body.announcement ?? '').trim(),
+            }
+      const announcementMsg = normalizeToggleMsg(announcementSrc)
+      const oldPrice = Math.max(0, Math.round(Number(body.oldPrice ?? body.oldLimitMicros ?? 0) || 0))
+      const currentPrice = Math.max(0, Math.round(Number(body.currentPrice ?? body.limitMicros ?? 0) || 0))
+      db.prepare(`
+        INSERT INTO plans (
+          id, projectId, name, description, period,
+          currentPrice, oldPrice, isLimitExceeded, isRecommended,
+          assignedModels, coupons, discountBadge, announcementMsg,
+          createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        projectId,
+        name,
+        String(body.description ?? ''),
+        String(body.period ?? 'monthly'),
+        currentPrice,
+        oldPrice,
+        body.isLimitExceeded === false || body.hardCutoff === false ? 0 : 1,
+        body.isRecommended ? 1 : 0,
+        JSON.stringify(assignedModels),
+        coupons.length > 0 ? JSON.stringify(coupons) : null,
+        discountBadge.msg || discountBadge.isOn ? JSON.stringify(discountBadge) : null,
+        announcementMsg.msg || announcementMsg.isOn ? JSON.stringify(announcementMsg) : null,
+        now,
+        now,
+      )
+      const created = db.query('SELECT * FROM plans WHERE id = ?').get(id) as Record<string, unknown> | null
+      return json(created ? serializePlanRow(created) : { id }, 201)
+    }
+    if (pathname.startsWith('/api/plans/') && !pathname.endsWith('/keys')) {
+      const planId = decodeURIComponent(pathname.slice('/api/plans/'.length))
+      if (method === 'GET') {
+        const row = db.query('SELECT * FROM plans WHERE id = ?').get(planId) as Record<string, unknown> | null
+        if (!row) return json({ error: 'Plan not found' }, 404)
+        return json(serializePlanRow(row))
+      }
+      if (method === 'PUT' || method === 'PATCH') {
+        const existing = db.query('SELECT * FROM plans WHERE id = ?').get(planId) as Record<string, unknown> | null
+        if (!existing) return json({ error: 'Plan not found' }, 404)
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const now = new Date().toISOString()
+        const projectId =
+          body.projectId !== undefined || body.websiteId !== undefined
+            ? (body.projectId ?? body.websiteId ? String(body.projectId ?? body.websiteId).trim() : null)
+            : (existing.projectId ?? null)
+        const name = body.name !== undefined ? String(body.name).trim() || String(existing.name) : String(existing.name)
+        const description = body.description !== undefined ? String(body.description) : String(existing.description ?? '')
+        const period = body.period !== undefined ? String(body.period) : String(existing.period ?? 'monthly')
+        const currentPrice =
+          body.currentPrice !== undefined || body.limitMicros !== undefined
+            ? Math.max(0, Math.round(Number(body.currentPrice ?? body.limitMicros ?? 0) || 0))
+            : Number(existing.currentPrice ?? 0)
+        const oldPrice =
+          body.oldPrice !== undefined || body.oldLimitMicros !== undefined
+            ? Math.max(0, Math.round(Number(body.oldPrice ?? body.oldLimitMicros ?? 0) || 0))
+            : Number(existing.oldPrice ?? 0)
+        const isLimitExceeded =
+          body.isLimitExceeded !== undefined || body.hardCutoff !== undefined
+            ? (body.isLimitExceeded ?? body.hardCutoff ? 1 : 0)
+            : Number(existing.isLimitExceeded ?? 0)
+        const isRecommended =
+          body.isRecommended !== undefined ? (body.isRecommended ? 1 : 0) : Number(existing.isRecommended ?? 0)
+        const assignedModels =
+          body.assignedModels !== undefined || body.modelRules !== undefined
+            ? normalizeAssignedModels(body.assignedModels ?? body.modelRules)
+            : normalizeAssignedModels(existing.assignedModels)
+        const coupons =
+          body.coupons !== undefined ? normalizePlanCoupons(body.coupons) : normalizePlanCoupons(existing.coupons)
+        const discountBadge =
+          body.discountBadge !== undefined || body.offerLabel !== undefined
+            ? normalizeToggleMsg(body.discountBadge ?? body.offerLabel)
+            : normalizeToggleMsg(existing.discountBadge)
+        const announcementMsg =
+          body.announcementMsg !== undefined || body.showAnnouncement !== undefined
+            ? normalizeToggleMsg(
+                body.announcementMsg && typeof body.announcementMsg === 'object'
+                  ? body.announcementMsg
+                  : {
+                      isOn:
+                        body.showAnnouncement !== undefined
+                          ? Boolean(body.showAnnouncement)
+                          : normalizeToggleMsg(existing.announcementMsg).isOn,
+                      msg:
+                        body.announcementMsg !== undefined
+                          ? String(body.announcementMsg ?? '').trim()
+                          : normalizeToggleMsg(existing.announcementMsg).msg,
+                    },
+              )
+            : normalizeToggleMsg(existing.announcementMsg)
+        db.prepare(`
+          UPDATE plans SET
+            projectId = ?, name = ?, description = ?, period = ?,
+            currentPrice = ?, oldPrice = ?, isLimitExceeded = ?, isRecommended = ?,
+            assignedModels = ?, coupons = ?, discountBadge = ?, announcementMsg = ?,
+            updatedAt = ?
+          WHERE id = ?
+        `).run(
+          projectId,
+          name,
+          description,
+          period,
+          currentPrice,
+          oldPrice,
+          isLimitExceeded,
+          isRecommended,
+          JSON.stringify(assignedModels),
+          coupons.length > 0 ? JSON.stringify(coupons) : null,
+          discountBadge.msg || discountBadge.isOn ? JSON.stringify(discountBadge) : null,
+          announcementMsg.msg || announcementMsg.isOn ? JSON.stringify(announcementMsg) : null,
+          now,
+          planId,
+        )
+        const updated = db.query('SELECT * FROM plans WHERE id = ?').get(planId) as Record<string, unknown> | null
+        return json(updated ? serializePlanRow(updated) : { id: planId })
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM plans WHERE id = ?').run(planId)
+        return json({ ok: true, id: planId })
+      }
+    }
+
     // Persist all core resource collections in SQLite + WAL
     const collections = [
       { collection: 'connections', basePath: '/api/connections', itemKey: 'connection' },
       { collection: 'provider-nodes', basePath: '/api/provider-nodes', wrapKey: 'nodes', itemKey: 'node' },
       { collection: 'combos', basePath: '/api/combos', wrapKey: 'combos', itemKey: 'combo' },
-      { collection: 'plans', basePath: '/api/plans', wrapKey: 'plans' },
       { collection: 'proxy-pools', basePath: '/api/proxy-pools', wrapKey: 'proxyPools', itemKey: 'proxyPool' },
       { collection: 'custom-models', basePath: '/api/models/custom', wrapKey: 'models', itemKey: 'model' },
       { collection: 'limits', basePath: '/api/limits', wrapKey: 'limits', itemKey: 'limit' },
@@ -9578,12 +9947,12 @@ Bun.serve({
       const oauthSessionWrite = (collection: string, id: string, data: Record<string, unknown>) => {
         const now = new Date().toISOString()
         db.prepare(
-          'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)',
+          'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)',
         ).run(collection, id, JSON.stringify({ ...data, id, updatedAt: now }), now)
       }
       const oauthSessionRead = (collection: string, id: string): Record<string, unknown> | null => {
         const row = db
-          .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+          .query('SELECT data FROM providers WHERE collection = ? AND id = ?')
           .get(collection, id) as { data: string } | null
         if (!row) return null
         try {
@@ -9593,7 +9962,7 @@ Bun.serve({
         }
       }
       const oauthSessionDelete = (collection: string, id: string) => {
-        db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, id)
+        db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, id)
       }
 
       if (oauthRest === 'pkce/authorize' && method === 'GET') {
@@ -10074,7 +10443,7 @@ Bun.serve({
           updatedAt: now,
         }
         db.prepare(
-          'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+          'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
         ).run('connections', String(conn.id), JSON.stringify(updated), Number(conn.sortOrder) || 0, now)
         return json({
           status: 'active',
@@ -10335,7 +10704,7 @@ Bun.serve({
     if (pathname === '/api/guardrails/logs') {
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 100)))
       const rows = db
-        .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT ?')
+        .query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC LIMIT ?')
         .all('guardrail-logs', limit) as Array<{ data: string }>
       return json(rows.map((r) => parseResourceData(r.data)))
     }
@@ -10374,7 +10743,7 @@ Bun.serve({
       const failures = (all.modelsHealthFailures as Record<string, unknown>) || {}
       const audit = (
         db
-          .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt DESC LIMIT 200')
+          .query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC LIMIT 200')
           .all('model-health-audit') as Array<{ data: string }>
       ).map((row) => parseResourceData(row.data))
       return json({ config, audit, failures, running: modelHealthRunning })
@@ -10513,7 +10882,7 @@ Bun.serve({
     if (renewDeepseekMatch && method === 'POST') {
       const connId = decodeURIComponent(renewDeepseekMatch[1])
       const row = db
-        .query("SELECT id, data FROM resources WHERE collection = 'connections' AND id = ?")
+        .query("SELECT id, data FROM providers WHERE collection = 'connections' AND id = ?")
         .get(connId) as { id: string; data: string } | null
       if (!row) return json({ error: 'connection not found' }, 404)
       const meta = providerWebMeta(await loadOAuthConfig('deepseek-web'), 'deepseek-web')
@@ -10534,12 +10903,12 @@ Bun.serve({
         updatedAt: new Date().toISOString(),
       }
       db.prepare(
-        "UPDATE resources SET data = ?, updatedAt = ? WHERE collection = 'connections' AND id = ?",
+        "UPDATE providers SET data = ?, updatedAt = ? WHERE collection = 'connections' AND id = ?",
       ).run(JSON.stringify(updated), updated.updatedAt, connId)
       return json({ renewed: true })
     }
     if (pathname === '/api/models/caps' && method === 'GET') {
-      const curation = await ensureSeeded('curation-models')
+      const curation = readPipeModels()
       return json({ ok: true, caps: curation })
     }
     if (pathname === '/api/models/sync' && method === 'POST') {
@@ -10549,7 +10918,7 @@ Bun.serve({
       const disabled = { ...((all.disabledModels as Record<string, string[]>) || {}) }
       const meta = { ...((all.modelsMeta as Record<string, unknown>) || {}) }
       const updateNode = db.prepare(
-        'UPDATE resources SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?',
+        'UPDATE providers SET data = ?, updatedAt = ? WHERE collection = ? AND id = ?',
       )
       let synced = 0
       let failed = 0
@@ -10624,17 +10993,20 @@ Bun.serve({
       if (isExpiredTimestamp(tagUser?.planExpiresAt)) {
         return json({ error: 'Plan expired' }, 403, { 'X-Status': 'plan_expired' })
       }
-      const [curation, nodes, combos] = await Promise.all([
-        ensureSeeded('curation-models'),
+      const [nodes, combos] = await Promise.all([
         ensureSeeded('provider-nodes'),
         ensureSeeded('combos'),
       ])
+      const curation = readPipeModels()
       const names = new Set<string>()
       for (const m of curation) {
         const original = String(m.originalModelId || '').trim()
         const provider = String(m.providerId || '').trim()
+        const showId = String(m.forShowModelId || '').trim()
+        const showName = String(m.forShowModelName || '').trim()
         if (original) names.add(original)
-        if (m.customAlias) names.add(String(m.customAlias))
+        if (showId) names.add(showId)
+        if (showName) names.add(showName)
         if (provider && original) names.add(`${provider}/${original}`)
       }
       for (const n of nodes) {
@@ -10735,7 +11107,7 @@ Bun.serve({
         updatedAt: now,
       }
       db.prepare(
-        'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
       ).run('combos', comboId, JSON.stringify(updated), Number(combo.sortOrder) || 0, now)
       return json({
         combo: comboId,
@@ -10751,7 +11123,7 @@ Bun.serve({
       const candidates = listKnownModelIds()
       const now = new Date().toISOString()
       const upsert = db.prepare(
-        'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
       )
       let reconciled = 0
       const addedAll = new Set<string>()
@@ -11581,7 +11953,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       }
       // Provider credentials and settings secrets share the same vault key,
       // so they must be rewrapped in the same atomic step.
-      const resourceRows = db.query('SELECT rowid, data FROM resources').all() as Array<{
+      const resourceRows = db.query('SELECT rowid, data FROM providers').all() as Array<{
         rowid: number
         data: string
       }>
@@ -11629,7 +12001,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       db.transaction(() => {
         const update = db.prepare('UPDATE api_keys SET key = ? WHERE id = ?')
         for (const row of rewrapped) update.run(row.key, row.id)
-        const updateResource = db.prepare('UPDATE resources SET data = ? WHERE rowid = ?')
+        const updateResource = db.prepare('UPDATE providers SET data = ? WHERE rowid = ?')
         for (const row of rewrappedResources) updateResource.run(row.data, row.rowid)
         const updateSetting = db.prepare('UPDATE settings SET value = ? WHERE key = ?')
         for (const row of rewrappedSettings) updateSetting.run(row.value, row.key)
@@ -11765,7 +12137,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         .slice(0, 16)}`
       const now = new Date().toISOString()
       db.prepare(
-        'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
       ).run(
         'served-ads',
         adId,
@@ -11791,14 +12163,14 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       const connectionId = String(body.connectionId || '').trim()
       if (!adId || !connectionId) return json({ recorded: false }, 400)
       const served = db
-        .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+        .query('SELECT data FROM providers WHERE collection = ? AND id = ?')
         .get('served-ads', adId) as { data: string } | null
       if (!served) return json({ recorded: false }, 404)
       const servedData = JSON.parse(served.data) as Record<string, unknown>
       if (String(servedData.connectionId || '') !== connectionId) return json({ recorded: false }, 403)
       const now = new Date().toISOString()
       db.prepare(
-        'INSERT OR IGNORE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR IGNORE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
       ).run(
         'ad-impressions',
         `${adId}:${connectionId}`,
@@ -12046,7 +12418,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         settings[`projectModels_${projectId}`] && typeof settings[`projectModels_${projectId}`] === 'object'
           ? (settings[`projectModels_${projectId}`] as Record<string, unknown>)
           : {}
-      const curationModels = listResourceData('curation-models')
+      const curationModels = readPipeModels()
       const curationByKey = new Map<string, Record<string, unknown>>()
       for (const model of curationModels) {
         const pid = String(model.providerId || '').toLowerCase()
@@ -12054,7 +12426,8 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         if (!pid || !mid) continue
         curationByKey.set(`${pid}::${mid}`, model)
         if (mid.includes('/')) curationByKey.set(`${pid}::${mid.split('/').slice(1).join('/')}`, model)
-        if (model.customAlias) curationByKey.set(`${pid}::${String(model.customAlias).toLowerCase()}`, model)
+        if (model.forShowModelId) curationByKey.set(`${pid}::${String(model.forShowModelId).toLowerCase()}`, model)
+        if (model.forShowModelName) curationByKey.set(`${pid}::${String(model.forShowModelName).toLowerCase()}`, model)
       }
       type ScopedModel = {
         providerId: string
@@ -12086,11 +12459,11 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           scopedModels.push({
             providerId,
             modelId,
-            name: String(hit?.customName || hit?.displayName || modelId),
-            inputPrice: Number(hit?.inputPrice || 0) || Number(hit?.origInputPrice || 0) || 0,
-            outputPrice: Number(hit?.outputPrice || 0) || Number(hit?.origOutputPrice || 0) || 0,
-            contextWindow: Number(hit?.customContextWindow || 0) || Number(hit?.contextWindow || 0) || 0,
-            isActive: hit?.isActive !== false,
+            name: String(hit?.forShowModelName || hit?.forShowModelId || hit?.originalModelName || modelId),
+            inputPrice: Number(hit?.forShowInputPrice ?? hit?.originalInputPrice ?? 0) || 0,
+            outputPrice: Number(hit?.forShowOutputPrice ?? hit?.originalOutputPrice ?? 0) || 0,
+            contextWindow: Number(hit?.forShowContextWindow ?? hit?.originalContextWindow ?? 0) || 0,
+            isActive: hit?.isActive !== false && hit?.isActive !== 0,
           })
         }
       }
@@ -12701,7 +13074,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           })),
           idempotency: {
             activeKeys: (
-              db.query("SELECT COUNT(*) as cnt FROM resources WHERE collection = 'idempotency-keys'").get() as {
+              db.query("SELECT COUNT(*) as cnt FROM providers WHERE collection = 'idempotency-keys'").get() as {
                 cnt: number
               }
             ).cnt,
@@ -12949,7 +13322,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           method === 'GET'
         ) {
           const rows = db
-            .query('SELECT data FROM resources WHERE collection = ? ORDER BY updatedAt ASC')
+            .query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt ASC')
             .all(`connection-reset-credits:${connectionId}`) as Array<{ data: string }>
           const credits = rows.map((row) => parseResourceData(row.data))
           return json({ credits, availableCount: credits.length })
@@ -12967,14 +13340,14 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           }
           if (idempotencyKey) {
             const prior = db
-              .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
+              .query('SELECT data FROM providers WHERE collection = ? AND id = ?')
               .get('connection-reset-redemptions', idempotencyKey) as { data: string } | null
             if (prior) {
               return json({ ...(JSON.parse(prior.data) as Record<string, unknown>), outcome: 'alreadyRedeemed' })
             }
           }
           const row = db
-            .query('SELECT id, data FROM resources WHERE collection = ? AND id = ?')
+            .query('SELECT id, data FROM providers WHERE collection = ? AND id = ?')
             .get(`connection-reset-credits:${connectionId}`, selectionToken) as
             | { id: string; data: string }
             | null
@@ -12984,13 +13357,13 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           const now = new Date().toISOString()
           const credit = parseResourceData(row.data) as Record<string, unknown>
           db.transaction(() => {
-            db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(
+            db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(
               `connection-reset-credits:${connectionId}`,
               selectionToken,
             )
             if (idempotencyKey) {
               db.prepare(
-                'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+                'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
               ).run(
                 'connection-reset-redemptions',
                 idempotencyKey,
@@ -13019,7 +13392,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             const cards: Array<Record<string, unknown>> = []
             for (const collection of collections) {
               const rows = db
-                .query('SELECT id, data FROM resources WHERE collection = ? ORDER BY updatedAt ASC')
+                .query('SELECT id, data FROM providers WHERE collection = ? ORDER BY updatedAt ASC')
                 .all(collection) as Array<{ id: string; data: string }>
               for (const row of rows) {
                 const parsed = parseResourceData(row.data) as Record<string, unknown>
@@ -13047,13 +13420,13 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             let deleted = false
             for (const collection of collections) {
               const row = db
-                .query('SELECT id, data FROM resources WHERE collection = ? AND id = ?')
+                .query('SELECT id, data FROM providers WHERE collection = ? AND id = ?')
                 .get(collection, recordId) as { id: string; data: string } | null
               const target =
                 row ||
                 ((
                   db
-                    .query('SELECT id, data FROM resources WHERE collection = ?')
+                    .query('SELECT id, data FROM providers WHERE collection = ?')
                     .all(collection) as Array<{ id: string; data: string }>
                 ).find((entry) => {
                   try {
@@ -13063,7 +13436,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
                   }
                 }) ?? null)
               if (target) {
-                db.prepare('DELETE FROM resources WHERE collection = ? AND id = ?').run(collection, target.id)
+                db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, target.id)
                 deleted = true
                 break
               }
@@ -13551,7 +13924,7 @@ function resolveProviderProxyUrls(providerId?: string, isKeyless = false): {
 
   const poolId = typeof cfg.proxyPoolId === 'string' ? cfg.proxyPoolId.trim() : ''
   if (poolId) {
-    const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('proxy-pools', poolId) as { data: string } | null
+    const row = db.query('SELECT data FROM providers WHERE collection = ? AND id = ?').get('proxy-pools', poolId) as { data: string } | null
     if (row?.data) {
       try {
         const pool = parseResourceData(row.data) as { proxyUrl?: string }
@@ -14312,7 +14685,7 @@ function buildOAuthAuthorizeUrl(
 function saveProviderConnection(provider: string, fields: Record<string, unknown>): string {
   const now = new Date().toISOString()
   const rows = db
-    .query("SELECT id, data FROM resources WHERE collection = 'connections'")
+    .query("SELECT id, data FROM providers WHERE collection = 'connections'")
     .all() as Array<{ id: string; data: string }>
   let existing: { id: string; data: Record<string, unknown> } | null = null
   for (const row of rows) {
@@ -14339,7 +14712,7 @@ function saveProviderConnection(provider: string, fields: Record<string, unknown
     createdAt: existing?.data?.createdAt || now,
   }
   db.prepare(
-    'INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)',
   ).run('connections', id, JSON.stringify(item), 0, now)
   return id
 }
