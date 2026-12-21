@@ -225,7 +225,7 @@ db.exec(`
     planActivatedAt TEXT,
     planExpiresAt TEXT,
     isBanned INTEGER NOT NULL DEFAULT 0,
-    usersCustomProvider INTEGER NOT NULL DEFAULT 0,
+    usersCustomProvider TEXT NOT NULL DEFAULT '[]',
     usersApiKeys TEXT,
     projectApiLink TEXT DEFAULT '',
     projectName TEXT,
@@ -1945,7 +1945,19 @@ function listUsersWithStats() {
         : []
     const activeCp = cpCounts?.active ?? 0
     const inactiveCp = cpCounts?.inactive ?? 0
-    const usersCustomProvider = Number(u.usersCustomProvider ?? u.customProviderKeysCount ?? activeCp + inactiveCp)
+    let usersCustomProviderCount = activeCp + inactiveCp
+    if (typeof u.usersCustomProvider === 'string') {
+      try {
+        const parsed = JSON.parse(u.usersCustomProvider)
+        if (Array.isArray(parsed)) usersCustomProviderCount = parsed.length
+      } catch {
+        const n = Number(u.usersCustomProvider)
+        if (Number.isFinite(n)) usersCustomProviderCount = n
+      }
+    } else if (typeof u.usersCustomProvider === 'number' && Number.isFinite(u.usersCustomProvider)) {
+      usersCustomProviderCount = u.usersCustomProvider
+    }
+    const usersCustomProvider = usersCustomProviderCount
     const totalKeys = counts?.total ?? 0
     const activeKeys = counts?.active ?? 0
     const inactiveKeys = counts?.inactive ?? 0
@@ -6966,14 +6978,20 @@ Bun.serve({
             0,
             now,
           )
-          const cntRow = db.query('SELECT COUNT(*) as cnt FROM providers WHERE collection = ?').get(collection) as { cnt: number }
-          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(cntRow.cnt, userId)
+          const cpRows = db.query('SELECT data FROM providers WHERE collection = ?').all(collection) as Array<{ data: string }>
+          const cpList = cpRows.map((r) => {
+            try { return JSON.parse(r.data) } catch { return null }
+          }).filter(Boolean)
+          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(JSON.stringify(cpList), userId)
           return json({ ok: true, key: item })
         }
         if (connId && method === 'DELETE') {
           db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, connId)
-          const cntRow = db.query('SELECT COUNT(*) as cnt FROM providers WHERE collection = ?').get(collection) as { cnt: number }
-          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(cntRow.cnt, userId)
+          const cpRows = db.query('SELECT data FROM providers WHERE collection = ?').all(collection) as Array<{ data: string }>
+          const cpList = cpRows.map((r) => {
+            try { return JSON.parse(r.data) } catch { return null }
+          }).filter(Boolean)
+          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(JSON.stringify(cpList), userId)
           return json({ ok: true })
         }
       }
