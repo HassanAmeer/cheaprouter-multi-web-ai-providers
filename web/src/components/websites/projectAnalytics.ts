@@ -293,16 +293,13 @@ export function computeProjectAnalytics(params: {
           const rawIn =
             (Number(hit?.forShowInputPrice) || 0) ||
             (Number(hit?.originalInputPrice) || 0) ||
-            (Number(hit?.origInputPrice) || 0) ||
             (hint?.inputPrice || 0)
           const rawOut =
             (Number(hit?.forShowOutputPrice) || 0) ||
             (Number(hit?.originalOutputPrice) || 0) ||
-            (Number(hit?.origOutputPrice) || 0) ||
             (hint?.outputPrice || 0)
           const rawCtx =
             (Number(hit?.forShowContextWindow) || 0) ||
-            (Number(hit?.customContextWindow) || 0) ||
             (Number(hit?.originalContextWindow) || 0) ||
             (hint?.contextWindow || 0) ||
             (Number(sm.contextWindow) || 0) ||
@@ -350,7 +347,6 @@ export function computeProjectAnalytics(params: {
           const hint = priceHintByKey.get(key)
           const rawCtx =
             (Number(m.forShowContextWindow) || 0) ||
-            (Number(m.customContextWindow) || 0) ||
             (Number(m.originalContextWindow) || 0) ||
             (hint?.contextWindow || 0) ||
             resolveCatalogContextWindow(m.providerId || '', m.originalModelId)
@@ -374,7 +370,6 @@ export function computeProjectAnalytics(params: {
   for (const m of scopedPipeModels) {
     const ctxWindow =
       Number(m.forShowContextWindow) ||
-      Number(m.customContextWindow) ||
       Number(m.originalContextWindow) ||
       0
     if (ctxWindow > 0) {
@@ -394,12 +389,10 @@ export function computeProjectAnalytics(params: {
 
     const inputPrice =
       (Number(m.forShowInputPrice) || 0) ||
-      (Number(m.originalInputPrice) || 0) ||
-      (Number(m.origInputPrice) || 0)
+      (Number(m.originalInputPrice) || 0)
     const outputPrice =
       (Number(m.forShowOutputPrice) || 0) ||
-      (Number(m.originalOutputPrice) || 0) ||
-      (Number(m.origOutputPrice) || 0)
+      (Number(m.originalOutputPrice) || 0)
     const isFree = inputPrice === 0 && outputPrice === 0
 
     if (isFree) {

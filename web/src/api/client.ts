@@ -35,20 +35,12 @@ export interface CurationModelItem {
   originalInputContext?: number | string
   originalCacheContext?: number | string
   originalOutputContext?: number | string
-  customContextWindow?: number
-  customMaxInputTokens?: number
-  customCacheContext?: number
-  customMaxOutputTokens?: number
-  origContextWindow?: number
   originalInputPrice?: number | string
   originalCachePrice?: number | string
   originalOutputPrice?: number | string
   forShowInputPrice?: number | string
   forShowCachePrice?: number | string
   forShowOutputPrice?: number | string
-  origInputPrice?: number
-  origCachePrice?: number
-  origOutputPrice?: number
   offerMsg?: string
   isActive: boolean
   isFree: boolean
@@ -389,18 +381,29 @@ export interface PlanModelRule {
 
 export interface PlanCoupon {
   code: string
+  discountPercent?: number
   maxUses: number
   usedCount: number
-  enabled: boolean
+  active?: boolean
+  expiresAt?: string | null
+  enabled?: boolean
+}
+
+export interface PlanToggleMessage {
+  isOn: boolean
+  msg: string
 }
 
 export interface Plan {
   id: string
   websiteId?: string
+  projectId?: string
   name: string
   description: string
   limitMicros: number
   oldLimitMicros?: number
+  oldPrice?: number
+  currentPrice?: number
   limitTokens: number
   rpmLimit: number
   period: PlanPeriod
@@ -411,9 +414,9 @@ export interface Plan {
   couponEnabled?: boolean
   coupons?: PlanCoupon[]
   offerLabel?: string
-  discountBadge?: string
+  discountBadge?: PlanToggleMessage | string | null
   isRecommended?: boolean
-  announcementMsg?: string
+  announcementMsg?: PlanToggleMessage | string | null
   showAnnouncement?: boolean
   createdAt: string
   updatedAt: string
@@ -3363,10 +3366,6 @@ export const api = {
     forShowInputContext?: number | string
     forShowCacheContext?: number | string
     forShowOutputContext?: number | string
-    customContextWindow?: number
-    customMaxInputTokens?: number
-    customCacheContext?: number
-    customMaxOutputTokens?: number
     originalInputPrice?: number | string
     originalCachePrice?: number | string
     originalOutputPrice?: number | string

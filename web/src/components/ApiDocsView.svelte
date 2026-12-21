@@ -85,8 +85,8 @@
       "object": "model",
       "owned_by": "howtofix",
       "providerId": "howtofix",
-      "customName": "glm flash",
-      "customAlias": "glm-flash",
+      "forShowModelId": "glm flash",
+      "forShowModelName": "glm-flash",
       "contextWindow": 1000000,
       "maxInputTokens": 1000000,
       "maxOutputTokens": 1000000,
@@ -102,8 +102,8 @@
   "object": "model",
   "owned_by": "howtofix",
   "providerId": "howtofix",
-  "customName": "glm flash",
-  "customAlias": "glm-flash",
+  "forShowModelId": "glm flash",
+  "forShowModelName": "glm-flash",
   "contextWindow": 1000000,
   "maxInputTokens": 1000000,
   "maxOutputTokens": 1000000,
@@ -200,28 +200,41 @@
 }`,
     'GET /api/external/plans': `{
   "ok": true,
-  "websiteId": "project-1797596634902",
+  "projectId": "project-1797596634902",
   "plans": [
     {
       "id": "plan-starter",
-      "websiteId": "project-1797596634902",
+      "projectId": "project-1797596634902",
       "name": "Starter",
       "description": "For small apps",
       "period": "monthly",
-      "limitMicros": 9000000,
-      "oldLimitMicros": 15000000,
-      "limitTokens": 5000000,
-      "rpmLimit": 60,
-      "queueReq": 0,
-      "allowedModels": ["gpt-4o-mini"],
+      "currentPrice": 9000000,
+      "oldPrice": 15000000,
+      "isLimitExceeded": 1,
+      "isRecommended": 1,
+      "assignedModels": [
+        {
+          "selectedPipeModelId": "100m::deepseek-v4.1-flash-free",
+          "modelId": "100m::deepseek-v4.1-flash-free",
+          "modelName": "deepseek-free1",
+          "rpmLimit": 60,
+          "queueReq": 5,
+          "tokenLimit": 5000000,
+          "period": "monthly"
+        }
+      ],
       "coupons": [
         {
           "code": "LAUNCH20",
+          "discountPercent": 20,
           "maxUses": 100,
           "usedCount": 0,
-          "enabled": true
+          "active": true,
+          "expiresAt": "2027-01-31T23:59:59Z"
         }
-      ]
+      ],
+      "discountBadge": { "isOn": true, "msg": "Launch offer" },
+      "announcementMsg": { "isOn": true, "msg": "First month discounted" }
     }
   ]
 }`,
@@ -490,17 +503,28 @@
   "plans": [
     {
       "id": "plan-starter",
-      "websiteId": "project-1797596634902",
+      "projectId": "project-1797596634902",
       "name": "Starter",
       "description": "For small apps",
       "period": "monthly",
-      "limitMicros": 9000000,
-      "oldLimitMicros": 15000000,
-      "limitTokens": 5000000,
-      "rpmLimit": 60,
-      "queueReq": 0,
-      "allowedModels": ["gpt-4o-mini"],
-      "coupons": []
+      "currentPrice": 9000000,
+      "oldPrice": 15000000,
+      "isLimitExceeded": true,
+      "isRecommended": true,
+      "assignedModels": [
+        {
+          "selectedPipeModelId": "100m::deepseek-v4.1-flash-free",
+          "modelId": "100m::deepseek-v4.1-flash-free",
+          "modelName": "deepseek-free1",
+          "rpmLimit": 60,
+          "queueReq": 5,
+          "tokenLimit": 5000000,
+          "period": "monthly"
+        }
+      ],
+      "coupons": [],
+      "discountBadge": { "isOn": false, "msg": "" },
+      "announcementMsg": { "isOn": false, "msg": "" }
     }
   ]
 }`,
@@ -544,7 +568,7 @@
           path: '/v1/models',
           label: 'List models',
           description:
-            'Use this to populate a model picker. Returns active Pipe Models with their custom `id` (customAlias), `customName`, and `contextWindow`. Public: no key required. If you do send a key, the list is scoped to that key\'s assigned plan.',
+            'Use this to populate a model picker. Returns active Pipe Models with their `id` (`forShowModelName`), `forShowModelId`, `originalModelId`, `originalModelName`, `forShowContextWindow`, `originalContextWindow`, and `offerMsg`. Public: no key required. If you do send a key, the list is scoped to that key\'s assigned plan.',
           sample: `curl ${base}/v1/models`,
         },
         {
@@ -1039,7 +1063,7 @@
           path: '/v1/models',
           label: 'List models',
           description:
-            'Returns active models with `id` (customAlias), `customName`, provider, `contextWindow`, `maxInputTokens`, `maxOutputTokens`, `inputPrice`, `cachePrice`, `outputPrice` (USD per 1M tokens) and `isFree`. Public: no key needed. With a key, the list is scoped to that key\'s plan.',
+            'Returns active models with `id` (`forShowModelName`), `forShowModelId`, `originalModelId`, `originalModelName`, provider, `forShowContextWindow`, `originalContextWindow`, `forShowInputContext`, `forShowCacheContext`, `forShowOutputContext`, `originalInputContext`, `originalCacheContext`, `originalOutputContext`, `forShowInputPrice`, `forShowCachePrice`, `forShowOutputPrice`, `originalInputPrice`, `originalCachePrice`, `originalOutputPrice` (USD per 1M tokens), `offerMsg`, and `isFree`. Public: no key needed. With a key, the list is scoped to that key\'s plan.',
           sample: `curl ${base}/v1/models`,
         },
       ],
@@ -1065,25 +1089,37 @@
           description:
             'Creates a plan for a project/website, including pricing, limits, allowed models and coupon codes.',
           sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{
-    "websiteId": "PROJECT_ID",
+    "projectId": "PROJECT_ID",
     "name": "Starter",
     "description": "For small apps",
     "period": "monthly",
-    "limitMicros": 9000000,
-    "oldLimitMicros": 15000000,
-    "limitTokens": 5000000,
-    "rpmLimit": 60,
-    "concurrencyLimit": 5,
-    "alertPercentage": 80,
+    "currentPrice": 9000000,
+    "oldPrice": 15000000,
     "isLimitExceeded": true,
-    "allowedModels": ["gpt-4o-mini", "claude-sonnet-4"],
-    "assignedModels": [{ "model": "gpt-4o-mini", "rpmLimit": 30, "tokenLimit": 2000000, "period": "monthly" }],
-    "offerLabel": "Launch offer",
     "isRecommended": true,
-    "couponEnabled": true,
-    "coupons": [{ "code": "LAUNCH20", "maxUses": 100, "usedCount": 0, "enabled": true }],
-    "announcement": "First month discounted",
-    "showAnnouncement": true
+    "assignedModels": [
+      {
+        "selectedPipeModelId": "100m::deepseek-v4.1-flash-free",
+        "modelId": "100m::deepseek-v4.1-flash-free",
+        "modelName": "deepseek-free1",
+        "rpmLimit": 30,
+        "queueReq": 5,
+        "tokenLimit": 2000000,
+        "period": "monthly"
+      }
+    ],
+    "discountBadge": { "isOn": true, "msg": "Launch offer" },
+    "announcementMsg": { "isOn": true, "msg": "First month discounted" },
+    "coupons": [
+      {
+        "code": "LAUNCH20",
+        "discountPercent": 20,
+        "maxUses": 100,
+        "usedCount": 0,
+        "active": true,
+        "expiresAt": "2027-01-31T23:59:59Z"
+      }
+    ]
   }'`,
         },
         {
@@ -1092,7 +1128,7 @@
           label: 'Edit plan',
           description:
             'Updates any plan field, including enabling/disabling coupons or changing a coupon code, max uses or active state.',
-          sample: `curl -X PUT ${base}/api/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"limitTokens":10000000,"couponEnabled":true,"coupons":[{"code":"LAUNCH20","maxUses":200,"usedCount":3,"enabled":true}]}'`,
+          sample: `curl -X PUT ${base}/api/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
         },
         {
           method: 'DELETE',
