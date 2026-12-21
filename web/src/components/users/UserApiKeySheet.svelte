@@ -69,13 +69,13 @@
     return exp < today
   }
 
-  async function handleUpdateKeyExpiry(keyId: string, expiry: string) {
+  async function handleUpdateKeyExpiry(apiKeyId: string, expiry: string) {
     const prev = apiKeyExpiries
     const next = { ...apiKeyExpiries }
     if (expiry) {
-      next[keyId] = expiry
+      next[apiKeyId] = expiry
     } else {
-      delete next[keyId]
+      delete next[apiKeyId]
     }
     apiKeyExpiries = next
     try {
@@ -123,15 +123,15 @@
     if (!user || deletingId) return
     const label = k.keyDisplay || k.key || k.name || k.id
     if (!confirm(`Delete API key "${label}"? This cannot be undone.`)) return
-    const keyId = k.id
-    deletingId = keyId
+    const apiKeyId = k.id
+    deletingId = apiKeyId
     errorMsg = null
     try {
-      await api.deleteApiKey(keyId)
-      userApiKeys = userApiKeys.filter((item) => item.id !== keyId)
-      if (apiKeyExpiries[keyId]) {
+      await api.deleteApiKey(apiKeyId)
+      userApiKeys = userApiKeys.filter((item) => item.id !== apiKeyId)
+      if (apiKeyExpiries[apiKeyId]) {
         const next = { ...apiKeyExpiries }
-        delete next[keyId]
+        delete next[apiKeyId]
         apiKeyExpiries = next
         await api.updateSettings({ apiKeyExpiries: next }).catch(() => {})
       }

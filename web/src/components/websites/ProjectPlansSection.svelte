@@ -34,6 +34,7 @@
   let formShowOldPrice = $state(false)
   let formBudgetUsd = $state('0')
   let formShowCurrentPrice = $state(true)
+  let formQueueLimit = $state('0')
   let formHardCutoff = $state(true)
   let formOfferLabel = $state('')
   let formIsRecommended = $state(false)
@@ -610,6 +611,7 @@
     formShowOldPrice = false
     formBudgetUsd = '0'
     formShowCurrentPrice = true
+    formQueueLimit = '0'
     formHardCutoff = true
     formOfferLabel = ''
     formIsRecommended = false
@@ -636,7 +638,8 @@
     formShowOldPrice = Boolean(plan.oldLimitMicros && plan.oldLimitMicros > 0)
     formBudgetUsd = String((plan.limitMicros ?? 0) / 1_000_000)
     formShowCurrentPrice = Boolean(plan.limitMicros && plan.limitMicros > 0)
-    formHardCutoff = plan.hardCutoff ?? true
+    formQueueLimit = String(plan.queueReq ?? 0)
+    formHardCutoff = plan.isLimitExceeded ?? true
     formOfferLabel = plan.offerLabel ?? ''
     formIsRecommended = Boolean(plan.isRecommended)
     formCouponEnabled = Boolean(plan.couponEnabled)
@@ -653,7 +656,7 @@
     showDescPreview = false
     modelSearch = ''
     const nextMap: Record<string, SelectedModelLimit> = {}
-    for (const r of plan.modelRules ?? []) {
+    for (const r of plan.assignedModels ?? []) {
       if (!r.model) continue
       const target = resolvePlanModelTarget(r.model)
       nextMap[target] = {
@@ -713,12 +716,12 @@
       oldLimitMicros: formShowOldPrice && oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
       limitMicros: formShowCurrentPrice && usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
       rpmLimit: 0,
-      concurrencyLimit: 0,
+      queueReq: Math.max(0, Math.floor(Number(formQueueLimit) || 0)),
       limitTokens: 0,
-      alertPct: 80,
-      hardCutoff: formHardCutoff,
+      alertPercentage: 80,
+      isLimitExceeded: formHardCutoff,
       allowedModels: rules.map((r) => r.model),
-      modelRules: rules,
+      assignedModels: rules,
       offerLabel: formOfferLabel.trim(),
       isRecommended: formIsRecommended,
       couponEnabled: formCouponEnabled,
@@ -967,10 +970,10 @@
               </span>
             </div>
 
-            {#if plan.modelRules && plan.modelRules.length > 0}
+            {#if plan.assignedModels && plan.assignedModels.length > 0}
               <div class="pt-1.5 border-t border-[var(--proj-border)] space-y-1">
                 <div class="text-[10px] uppercase tracking-wider text-text-subtle">Per-Model Limits</div>
-                {#each plan.modelRules as r}
+                {#each plan.assignedModels as r}
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span class="text-text-main truncate" title={r.model || ''}>{formatPlanRuleModel(r.model || '')}</span>
                     <span class="text-text-muted shrink-0">
@@ -1081,6 +1084,18 @@
             size="md"
             class="w-full"
           />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="text-xs text-text-muted">Queue Limit (0 = Unlimited)</span>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            bind:value={formQueueLimit}
+            placeholder="0 (Unlimited)"
+            class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-main"
+          />
+          <span class="text-[10px] text-text-subtle">0 = Unlimited (no requests queued). Set a number to queue extra requests.</span>
         </label>
       </div>
 

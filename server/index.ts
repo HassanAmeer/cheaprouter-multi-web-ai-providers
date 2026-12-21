@@ -159,9 +159,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    email TEXT NOT NULL DEFAULT '',
     apiLink TEXT NOT NULL DEFAULT '',
-    isBanned INTEGER NOT NULL DEFAULT 0,
+    isActive INTEGER NOT NULL DEFAULT 1,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
@@ -172,15 +171,15 @@ db.exec(`
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     period TEXT NOT NULL DEFAULT 'monthly',
-    limitMicros INTEGER NOT NULL DEFAULT 0,
-    limitTokens INTEGER NOT NULL DEFAULT 0,
-    rpmLimit INTEGER NOT NULL DEFAULT 0,
-    concurrencyLimit INTEGER NOT NULL DEFAULT 0,
-    alertPct INTEGER NOT NULL DEFAULT 80,
-    hardCutoff INTEGER NOT NULL DEFAULT 0,
+    oldPrice INTEGER NOT NULL DEFAULT 0,
+    currentPrice INTEGER NOT NULL DEFAULT 0,
+    queueReq INTEGER NOT NULL DEFAULT 0,
+    isLimitExceeded INTEGER NOT NULL DEFAULT 0,
     isRecommended INTEGER NOT NULL DEFAULT 0,
-    allowedModels TEXT,
-    modelRules TEXT,
+    assignedModels TEXT,
+    coupons TEXT,
+    promoBadge TEXT,
+    announcement TEXT,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
@@ -289,7 +288,7 @@ db.exec(`
     userId TEXT,
     userName TEXT,
     plan TEXT,
-    keyId TEXT,
+    apiKeyId TEXT,
     provider TEXT,
     model TEXT,
     requestHeaders TEXT,
@@ -298,15 +297,10 @@ db.exec(`
     responseBody TEXT
   );
 
-  CREATE INDEX IF NOT EXISTS idx_trace_logs_time ON trace_logs(time);
-
   CREATE TABLE IF NOT EXISTS rate_limit_events (
     bucket TEXT NOT NULL,
     ts INTEGER NOT NULL
   );
-
-  CREATE INDEX IF NOT EXISTS idx_rate_limit_events_bucket_ts ON rate_limit_events(bucket, ts);
-  CREATE INDEX IF NOT EXISTS idx_rate_limit_events_ts ON rate_limit_events(ts);
 
   CREATE TABLE IF NOT EXISTS concurrency_slots (
     bucket TEXT NOT NULL,
@@ -347,8 +341,8 @@ db.exec(`
     .query("SELECT id, name, email, apiLink, isBanned, createdAt, updatedAt FROM users WHERE id LIKE 'project-%' OR (email IS NOT NULL AND email <> '' AND email NOT LIKE '%@%')")
     .all() as Array<Record<string, unknown>>
   const upsertProject = db.prepare(`
-    INSERT OR IGNORE INTO projects (id, name, email, apiLink, isBanned, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO projects (id, name, apiLink, isActive, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, ?, ?)
   `)
   const linkToProjectId = new Map<string, string>()
   for (const p of legacyProjectRows) {
@@ -357,19 +351,18 @@ db.exec(`
     upsertProject.run(
       pid,
       String(p.name || ''),
-      String(p.email || ''),
       String(p.apiLink || ''),
-      Number(p.isBanned || 0),
+      Number(p.isBanned || 0) ? 0 : 1,
       String(p.createdAt || new Date().toISOString()),
       String(p.updatedAt || new Date().toISOString()),
     )
     const nl = normLink(p.apiLink) || normLink(p.email)
     if (nl) linkToProjectId.set(nl, pid)
   }
-  const allProjects = db.query('SELECT id, apiLink, email FROM projects').all() as Array<Record<string, unknown>>
+  const allProjects = db.query('SELECT id, apiLink FROM projects').all() as Array<Record<string, unknown>>
   for (const p of allProjects) {
     const pid = String(p.id || '')
-    const nl = normLink(p.apiLink) || normLink(p.email)
+    const nl = normLink(p.apiLink)
     if (pid && nl) linkToProjectId.set(nl, pid)
   }
   const unlinkedUsers = db
@@ -381,15 +374,46 @@ db.exec(`
     if (pid) setUserProject.run(pid, u.id)
   }
 
+  // Ensure legacy `modelRules` column is renamed before backfill inserts.
+  {
+    const planCols = (db.query('PRAGMA table_info(plans)').all() as Array<{ name?: string }>).map((c) =>
+      String(c.name || ''),
+    )
+    if (planCols.includes('rpmLimit')) db.exec('ALTER TABLE plans DROP COLUMN rpmLimit')
+    if (planCols.includes('queueLimit') && !planCols.includes('queueReq')) db.exec('ALTER TABLE plans RENAME COLUMN queueLimit TO queueReq')
+    if (planCols.includes('stopAtLimit') && !planCols.includes('isLimitExceeded')) db.exec('ALTER TABLE plans RENAME COLUMN stopAtLimit TO isLimitExceeded')
+    if (planCols.includes('modelRules') && !planCols.includes('assignedModels')) {
+      db.exec('ALTER TABLE plans RENAME COLUMN modelRules TO assignedModels')
+    }
+    if (!planCols.includes('coupons')) {
+      db.exec('ALTER TABLE plans ADD COLUMN coupons TEXT')
+    }
+    if (!planCols.includes('promoBadge')) {
+      db.exec('ALTER TABLE plans ADD COLUMN promoBadge TEXT')
+    }
+    if (!planCols.includes('announcement')) {
+      db.exec('ALTER TABLE plans ADD COLUMN announcement TEXT')
+    }
+    if (!planCols.includes('oldPrice')) {
+      db.exec('ALTER TABLE plans ADD COLUMN oldPrice INTEGER NOT NULL DEFAULT 0')
+    }
+    if (planCols.includes('planCost') && !planCols.includes('currentPrice')) {
+      db.exec('ALTER TABLE plans RENAME COLUMN planCost TO currentPrice')
+    }
+    if (!planCols.includes('currentPrice') && !planCols.includes('planCost')) {
+      db.exec('ALTER TABLE plans ADD COLUMN currentPrice INTEGER NOT NULL DEFAULT 0')
+    }
+  }
+
   // Backfill dedicated `plans` table from legacy `resources` rows (collection = 'plans').
   const legacyPlanRows = db
     .query("SELECT id, data FROM resources WHERE collection = 'plans'")
     .all() as Array<{ id: string; data: string }>
   const upsertPlan = db.prepare(`
     INSERT OR IGNORE INTO plans (
-      id, projectId, name, description, period, limitMicros, limitTokens,
-      rpmLimit, concurrencyLimit, alertPct, hardCutoff,
-      isRecommended, allowedModels, modelRules, createdAt, updatedAt
+      id, projectId, name, description, period, oldPrice, currentPrice,
+      queueReq, isLimitExceeded,
+      isRecommended, assignedModels, coupons, promoBadge, announcement, createdAt, updatedAt
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   for (const row of legacyPlanRows) {
@@ -402,15 +426,15 @@ db.exec(`
         String(p.name || ''),
         String(p.description || ''),
         String(p.period || 'monthly'),
-        Number(p.limitMicros || 0),
-        Number(p.limitTokens || 0),
-        Number(p.rpmLimit || 0),
-        Number(p.concurrencyLimit || 0),
-        Number(p.alertPct ?? 80),
-        p.hardCutoff ? 1 : 0,
+        Number(p.oldPrice ?? p.originalLimitMicros ?? 0),
+        Number(p.currentPrice ?? p.planCost ?? p.totalBudget ?? p.limitMicros ?? 0),
+        Number(p.queueReq ?? 0),
+        (p.isLimitExceeded ?? p.hardCutoff) ? 1 : 0,
         p.isRecommended ? 1 : 0,
-        Array.isArray(p.allowedModels) ? JSON.stringify(p.allowedModels) : null,
-        Array.isArray(p.modelRules) ? JSON.stringify(p.modelRules) : null,
+        Array.isArray(p.assignedModels) ? JSON.stringify(p.assignedModels) : null,
+        Array.isArray(p.coupons) ? JSON.stringify(p.coupons) : null,
+        p.offerLabel || p.promoBadge ? JSON.stringify(typeof p.promoBadge === 'object' ? p.promoBadge : { enabled: Boolean(p.offerLabel), text: String(p.offerLabel || '') }) : null,
+        p.announcement ? JSON.stringify(typeof p.announcement === 'object' ? p.announcement : { enabled: Boolean(p.showAnnouncement), text: String(p.announcement || '') }) : null,
         String(p.createdAt || nowIso),
         String(p.updatedAt || nowIso),
       )
@@ -435,7 +459,12 @@ for (const [column, definition] of [
     db.exec(`ALTER TABLE api_keys ADD COLUMN ${column} ${definition}`)
   }
 }
+
+reconcileLegacySchema()
 db.exec('CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(keyHash)')
+db.exec('CREATE INDEX IF NOT EXISTS idx_rate_limit_events_bucket_ts ON rate_limit_events(bucket, ts)')
+db.exec('CREATE INDEX IF NOT EXISTS idx_rate_limit_events_ts ON rate_limit_events(ts)')
+db.exec('CREATE INDEX IF NOT EXISTS idx_trace_logs_time ON trace_logs(time)')
 
 for (const [column, definition] of [['comboName', 'TEXT']] as const) {
   const columns = db.query('PRAGMA table_info(usage_logs)').all() as Array<{ name?: string }>
@@ -1355,7 +1384,7 @@ const traceLogsBuffer: Array<{
   userId?: string
   userName?: string
   plan?: string
-  keyId?: string
+  apiKeyId?: string
   provider?: string
   model?: string
   requestHeaders: Record<string, string>
@@ -1410,7 +1439,7 @@ function hydrateTraceLogs() {
           userId: r.userId ? String(r.userId) : undefined,
           userName: r.userName ? String(r.userName) : undefined,
           plan: r.plan ? String(r.plan) : undefined,
-          keyId: r.keyId ? String(r.keyId) : undefined,
+          apiKeyId: r.apiKeyId ? String(r.apiKeyId) : undefined,
           provider: r.provider ? String(r.provider) : undefined,
           model: r.model ? String(r.model) : undefined,
           requestHeaders: parseJson(r.requestHeaders, {}) as Record<string, string>,
@@ -1432,7 +1461,7 @@ function hydrateTraceLogs() {
           ok: status < 400,
           latencyMs: Number(r.latencyMs || 0),
           userId: r.userId ? String(r.userId) : undefined,
-          keyId: r.apiKeyId ? String(r.apiKeyId) : undefined,
+          apiKeyId: r.apiKeyId ? String(r.apiKeyId) : undefined,
           provider: r.provider ? String(r.provider) : undefined,
           model: r.model ? String(r.model) : undefined,
           requestHeaders: {},
@@ -1464,7 +1493,7 @@ function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
   try {
     db.prepare(
       `INSERT OR REPLACE INTO trace_logs (
-        id, time, method, path, status, ok, latencyMs, userId, userName, plan, keyId, provider, model,
+        id, time, method, path, status, ok, latencyMs, userId, userName, plan, apiKeyId, provider, model,
         requestHeaders, requestBody, responseHeaders, responseBody
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
@@ -1478,7 +1507,7 @@ function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
       trace.userId || null,
       trace.userName || null,
       trace.plan || null,
-      trace.keyId || null,
+      trace.apiKeyId || null,
       trace.provider || null,
       trace.model || null,
       JSON.stringify(trace.requestHeaders || {}),
@@ -1615,7 +1644,10 @@ function listUsersWithStats() {
     customProvCountMap.set(uid, entry)
   }
 
-  const allPlans = listResourceData('plans')
+  const allPlans = listResourceData('plans').map(({ tpmLimit: _dropTpm, concurrencyLimit: _dropConc, ...rest }) => ({
+    ...rest,
+    queueReq: Number(rest.queueReq ?? 0),
+  }))
   const planByNameOrId = new Map<string, Record<string, unknown>>()
   for (const p of allPlans) {
     const pid = String(p.id || '').trim().toLowerCase()
@@ -1960,7 +1992,7 @@ function migrateApiKeyStorage(): void {
   if (rows.length === 0) return
   const updateKey = db.prepare('UPDATE api_keys SET id = ?, key = ?, keyHash = ?, keyDisplay = ? WHERE id = ?')
   const updateUsage = db.prepare('UPDATE usage_logs SET apiKeyId = ? WHERE apiKeyId = ?')
-  const updateTrace = db.prepare('UPDATE trace_logs SET keyId = ? WHERE keyId = ?')
+  const updateTrace = db.prepare('UPDATE trace_logs SET apiKeyId = ? WHERE apiKeyId = ?')
   const updateResource = db.prepare('UPDATE resources SET id = ? WHERE collection = ? AND id = ?')
   const idMap = new Map<string, string>()
   const run = db.transaction(() => {
@@ -2232,6 +2264,98 @@ function normalizeProjectApiLinks(): void {
       db.prepare('UPDATE users SET apiLink = ? WHERE id = ?').run(update.link, update.id)
     }
   })()
+}
+
+/**
+ * Older databases kept duplicate columns under pre-rename names (for example
+ * `api_keys.apiKeyValue` beside `api_keys.key`). Copy the live values into the
+ * current columns first, then drop only the legacy duplicates so no data is
+ * lost. Idempotent: every step checks the current schema.
+ */
+function reconcileLegacySchema(): void {
+  // The limits trigger references usage_logs.status, which may still be named
+  // httpStatusCode on legacy databases. Drop it before renaming; it is
+  // recreated later in the same boot with the current definition.
+  db.exec('DROP TRIGGER IF EXISTS trg_limits_consume_usage')
+
+  const columnsOf = (table: string) =>
+    new Set(
+      (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>).map((c) =>
+        String(c.name || ''),
+      ),
+    )
+  const addColumn = (table: string, name: string, definition: string) => {
+    if (!columnsOf(table).has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`)
+  }
+
+  // rate_limit_events used `timestamp` before it was renamed to `ts`.
+  {
+    const columns = columnsOf('rate_limit_events')
+    if (columns.has('timestamp') && !columns.has('ts')) {
+      db.exec('ALTER TABLE rate_limit_events RENAME COLUMN timestamp TO ts')
+    }
+  }
+
+  // users: requestsPerMinuteLimit -> rpmLimit, providerKeysCount -> customProviderKeysCount.
+  if (columnsOf('plans').has('limitTokens')) db.exec('ALTER TABLE plans DROP COLUMN limitTokens')
+  if (columnsOf('plans').has('allowedModels')) db.exec('ALTER TABLE plans DROP COLUMN allowedModels')
+  if (columnsOf('plans').has('modelRules') && !columnsOf('plans').has('assignedModels')) db.exec('ALTER TABLE plans RENAME COLUMN modelRules TO assignedModels')
+  addColumn('users', 'rpmLimit', 'INTEGER NOT NULL DEFAULT 60')
+  addColumn('users', 'customProviderKeysCount', 'INTEGER NOT NULL DEFAULT 0')
+  {
+    const columns = columnsOf('users')
+    db.transaction(() => {
+      if (columns.has('requestsPerMinuteLimit')) db.exec('UPDATE users SET rpmLimit = requestsPerMinuteLimit')
+      if (columns.has('providerKeysCount')) db.exec('UPDATE users SET customProviderKeysCount = providerKeysCount')
+    })()
+    if (columns.has('requestsPerMinuteLimit')) db.exec('ALTER TABLE users DROP COLUMN requestsPerMinuteLimit')
+    if (columns.has('providerKeysCount')) db.exec('ALTER TABLE users DROP COLUMN providerKeysCount')
+  }
+
+  // api_keys: copy every legacy value into its current column before dropping.
+  addColumn('api_keys', 'key', 'TEXT')
+  addColumn('api_keys', 'keyDisplay', 'TEXT')
+  addColumn('api_keys', 'rateLimitRpm', 'INTEGER NOT NULL DEFAULT 60')
+  addColumn('api_keys', 'rateLimitConcurrency', 'INTEGER NOT NULL DEFAULT 8')
+  {
+    const columns = columnsOf('api_keys')
+    db.transaction(() => {
+      if (columns.has('apiKeyValue')) db.exec("UPDATE api_keys SET key = apiKeyValue WHERE COALESCE(key, '') = ''")
+      if (columns.has('maskedApiKey'))
+        db.exec("UPDATE api_keys SET keyDisplay = maskedApiKey WHERE COALESCE(keyDisplay, '') = ''")
+      if (columns.has('requestsPerMinuteLimit')) db.exec('UPDATE api_keys SET rateLimitRpm = requestsPerMinuteLimit')
+      if (columns.has('maxParallelRequests')) db.exec('UPDATE api_keys SET rateLimitConcurrency = maxParallelRequests')
+      if (columns.has('apiKeyHash')) db.exec("UPDATE api_keys SET keyHash = apiKeyHash WHERE COALESCE(keyHash, '') = ''")
+      if (columns.has('queueTimeoutMilliseconds')) db.exec('UPDATE api_keys SET queueTimeoutMs = queueTimeoutMilliseconds')
+    })()
+    // The old index name pointed at apiKeyHash; it is recreated on keyHash below.
+    db.exec('DROP INDEX IF EXISTS idx_api_keys_key_hash')
+    for (const legacy of [
+      'apiKeyValue',
+      'maskedApiKey',
+      'requestsPerMinuteLimit',
+      'maxParallelRequests',
+      'apiKeyHash',
+      'queueTimeoutMilliseconds',
+    ]) {
+      if (columns.has(legacy)) db.exec(`ALTER TABLE api_keys DROP COLUMN ${legacy}`)
+    }
+  }
+
+  // usage_logs and trace_logs were renamed field by field. Rename in place so
+  // rows, indexes and the WAL stay intact.
+  const renameColumn = (table: string, legacy: string, current: string) => {
+    const columns = columnsOf(table)
+    if (!columns.has(legacy) || columns.has(current)) return
+    db.exec(`ALTER TABLE ${table} RENAME COLUMN ${legacy} TO ${current}`)
+  }
+  renameColumn('usage_logs', 'costInMicros', 'costMicros')
+  renameColumn('usage_logs', 'responseTimeMs', 'latencyMs')
+  renameColumn('usage_logs', 'httpStatusCode', 'status')
+  renameColumn('trace_logs', 'createdAt', 'time')
+  renameColumn('trace_logs', 'isSuccess', 'ok')
+  renameColumn('trace_logs', 'responseTimeMs', 'latencyMs')
+  renameColumn('trace_logs', 'keyId', 'apiKeyId')
 }
 
 migrateApiKeyStorage()
@@ -2945,7 +3069,7 @@ function planModelPolicy(plan: Record<string, unknown> | null | undefined): {
     }
   }
   addMany(rawAllowed)
-  const rawRules = plan?.modelRules
+  const rawRules = plan?.assignedModels
   let rules: Array<Record<string, unknown>> = []
   if (Array.isArray(rawRules)) {
     rules = rawRules as Array<Record<string, unknown>>
@@ -3176,24 +3300,24 @@ function budgetPeriodStartIso(period: string): string {
  * when no budget row exists or it is malformed.
  */
 function apiKeyBudgetState(
-  keyId: string,
+  apiKeyId: string,
 ): { limitMicros: number; spentMicros: number; exhausted: boolean } | null {
-  if (!keyId) return null
+  if (!apiKeyId) return null
   const row = db
     .query('SELECT data FROM resources WHERE collection = ? AND id = ?')
-    .get('api-key-budget', keyId) as { data: string } | null
+    .get('api-key-budget', apiKeyId) as { data: string } | null
   if (!row) return null
   try {
     const budget = parseResourceData(row.data) as Record<string, unknown>
     const limitMicros = Math.max(0, Number(budget.limitMicros || 0))
     const armed = Boolean(budget.armed ?? limitMicros > 0)
-    if (limitMicros <= 0 || !armed || budget.hardCutoff === false) {
+    if (limitMicros <= 0 || !armed || budget.isLimitExceeded === false || budget.hardCutoff === false) {
       return { limitMicros, spentMicros: 0, exhausted: false }
     }
     const since = budgetPeriodStartIso(String(budget.period || 'monthly'))
     const spentRow = db
       .query('SELECT COALESCE(SUM(costMicros), 0) AS spent FROM usage_logs WHERE apiKeyId = ? AND createdAt >= ?')
-      .get(keyId, since) as { spent?: number } | null
+      .get(apiKeyId, since) as { spent?: number } | null
     const spentMicros = Number(spentRow?.spent || 0)
     return { limitMicros, spentMicros, exhausted: spentMicros >= limitMicros }
   } catch {
@@ -3367,7 +3491,7 @@ function matchingUserModelLimit(
 interface GuardrailContext {
   projectId: string
   userId: string
-  keyId: string
+  apiKeyId: string
   providerKeys: Set<string>
   modelKeys: Set<string>
 }
@@ -3400,13 +3524,13 @@ function guardrailPolicyApplies(policy: Record<string, unknown>, ctx: GuardrailC
   if (['global', 'system', 'all'].includes(scope)) return true
   if (['project', 'website', 'tenant'].includes(scope)) return scopeId === normalizeModelKey(ctx.projectId)
   if (['user', 'member', 'customer'].includes(scope)) return scopeId === normalizeModelKey(ctx.userId)
-  if (['api_key', 'apikey', 'key'].includes(scope)) return scopeId === normalizeModelKey(ctx.keyId)
+  if (['api_key', 'apikey', 'key'].includes(scope)) return scopeId === normalizeModelKey(ctx.apiKeyId)
   if (['provider', 'node'].includes(scope)) return ctx.providerKeys.has(scopeId)
   if (['model', 'pipe_model', 'pipemodel'].includes(scope)) return ctx.modelKeys.has(scopeId)
   return (
     scopeId === normalizeModelKey(ctx.projectId) ||
     scopeId === normalizeModelKey(ctx.userId) ||
-    scopeId === normalizeModelKey(ctx.keyId) ||
+    scopeId === normalizeModelKey(ctx.apiKeyId) ||
     ctx.providerKeys.has(scopeId) ||
     ctx.modelKeys.has(scopeId)
   )
@@ -3472,7 +3596,7 @@ function recordGuardrailLog(
   const entry = {
     id,
     tenantId: String(policy.tenantId || ''),
-    apiKeyId: ctx.keyId || undefined,
+    apiKeyId: ctx.apiKeyId || undefined,
     provider: Array.from(ctx.providerKeys)[0] || undefined,
     model: Array.from(ctx.modelKeys)[0] || undefined,
     detector,
@@ -5202,7 +5326,7 @@ Bun.serve({
         const guardResult = applyGuardrailPolicies(rawUpstreamPayload, guardrailPolicies, {
           projectId: resolvedProjectId || projectId,
           userId: String(userRow?.id || ''),
-          keyId: String(keyRow?.id || ''),
+          apiKeyId: String(keyRow?.id || ''),
           providerKeys,
           modelKeys: targetKeys,
         })
@@ -5593,7 +5717,7 @@ Bun.serve({
             userId: verifyHeaders['X-User-Id'],
             userName: verifyHeaders['X-User-Name'],
             plan: verifyHeaders['X-Plan'],
-            keyId: verifyHeaders['X-Key-Id'],
+            apiKeyId: verifyHeaders['X-Key-Id'],
             provider: verifyHeaders['X-Provider'],
             model: verifyHeaders['X-Model'],
             requestHeaders: maskHeaders(req.headers),
@@ -5729,7 +5853,7 @@ Bun.serve({
           userId: verifyHeaders['X-User-Id'],
           userName: verifyHeaders['X-User-Name'],
           plan: verifyHeaders['X-Plan'],
-          keyId: verifyHeaders['X-Key-Id'],
+          apiKeyId: verifyHeaders['X-Key-Id'],
           provider: verifyHeaders['X-Provider'],
           model: verifyHeaders['X-Model'],
           requestHeaders: maskHeaders(req.headers),
@@ -5839,7 +5963,7 @@ Bun.serve({
           userId: verifyHeaders['X-User-Id'],
           userName: verifyHeaders['X-User-Name'],
           plan: verifyHeaders['X-Plan'],
-          keyId: verifyHeaders['X-Key-Id'],
+          apiKeyId: verifyHeaders['X-Key-Id'],
           provider: verifyHeaders['X-Provider'],
           model: verifyHeaders['X-Model'],
           requestHeaders: maskHeaders(req.headers),
@@ -6137,7 +6261,7 @@ Bun.serve({
         if (Array.isArray(body.trace_logs)) {
           const insTrace = db.prepare(`
             INSERT OR REPLACE INTO trace_logs (
-              id, time, method, path, status, ok, latencyMs, userId, userName, plan, keyId, provider, model,
+              id, time, method, path, status, ok, latencyMs, userId, userName, plan, apiKeyId, provider, model,
               requestHeaders, requestBody, responseHeaders, responseBody
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
@@ -6155,7 +6279,7 @@ Bun.serve({
               t.userId ? String(t.userId) : null,
               t.userName ? String(t.userName) : null,
               t.plan ? String(t.plan) : null,
-              t.keyId ? String(t.keyId) : null,
+              t.apiKeyId ? String(t.apiKeyId) : null,
               t.provider ? String(t.provider) : null,
               t.model ? String(t.model) : null,
               typeof t.requestHeaders === 'string' ? t.requestHeaders : JSON.stringify(t.requestHeaders || {}),
@@ -6611,7 +6735,7 @@ Bun.serve({
             String(matchedPlan.name || matchedPlan.id),
             nowIso,
             expiresAt,
-            Number(matchedPlan.limitTokens || 0),
+            0,
             Number(matchedPlan.rpmLimit || 0),
             projectApiLinkFor(scope.websiteId),
             nowIso,
@@ -6624,7 +6748,7 @@ Bun.serve({
             String(matchedPlan.name || matchedPlan.id),
             nowIso,
             expiresAt,
-            Number(matchedPlan.limitTokens || 0),
+            0,
             Number(matchedPlan.rpmLimit || 0),
             nowIso,
             resolvedUserId,
@@ -6634,7 +6758,7 @@ Bun.serve({
         db.prepare('UPDATE api_keys SET planId = ?, rateLimitRpm = ?, tokenQuota = ? WHERE userId = ?').run(
           String(matchedPlan.id),
           Number(matchedPlan.rpmLimit || 0),
-          Number(matchedPlan.limitTokens || 0),
+          0,
           resolvedUserId,
         )
         user = db.query('SELECT * FROM users WHERE id = ?').get(resolvedUserId) as Record<string, unknown> | null
@@ -6723,7 +6847,7 @@ Bun.serve({
         String(plan.name || plan.id),
         nowIso,
         expiresAt,
-        Number(plan.limitTokens || 0),
+        0,
         Number(plan.rpmLimit || 0),
         nowIso,
         userId,
@@ -6731,7 +6855,7 @@ Bun.serve({
       db.prepare('UPDATE api_keys SET planId = ?, rateLimitRpm = ?, tokenQuota = ? WHERE userId = ?').run(
         String(plan.id),
         Number(plan.rpmLimit || 0),
-        Number(plan.limitTokens || 0),
+        0,
         userId,
       )
       const user = db.query('SELECT * FROM users WHERE id = ?').get(userId)
@@ -6821,7 +6945,6 @@ Bun.serve({
             return json({ error: 'Plan not found' }, 404)
           }
           rateLimitRpm = Number(plan.rpmLimit || rateLimitRpm)
-          tokenQuota = Number(plan.limitTokens || tokenQuota)
         }
       }
       db.prepare(`
@@ -6922,12 +7045,12 @@ Bun.serve({
     if (pathname.startsWith('/api/keys/')) {
       const rest = pathname.slice('/api/keys/'.length)
       const parts = rest.split('/')
-      const keyId = decodeURIComponent(parts[0] || '')
+      const apiKeyId = decodeURIComponent(parts[0] || '')
       const action = parts[1] || ''
 
       // Identifies the owner of a key the operator already holds, without
       // ever sending a stored secret back in a list response.
-      if (keyId === 'lookup' && method === 'POST') {
+      if (apiKeyId === 'lookup' && method === 'POST') {
         const body = await readBody(req)
         const rawKey = typeof body.key === 'string' ? body.key.trim() : ''
         const row = rawKey ? findApiKeyRow(rawKey) : null
@@ -6944,30 +7067,30 @@ Bun.serve({
       // Explicit, per-key reveal for the copy/eye actions and for the media
       // example cards that need the real secret to call the gateway.
       if (action === 'reveal' && method === 'GET') {
-        const row = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as
+        const row = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as
           | Record<string, unknown>
           | null
         if (!row) return json({ error: 'api key not found' }, 404)
         const key = decryptApiKey(row.key)
         return json({
-          id: keyId,
+          id: apiKeyId,
           key,
           keyDisplay: String(row.keyDisplay || (key ? maskKey(key) : '')),
         })
       }
 
       if (action === 'toggle' && method === 'PUT') {
-        const row = db.query('SELECT isActive FROM api_keys WHERE id = ?').get(keyId) as { isActive: number } | null
+        const row = db.query('SELECT isActive FROM api_keys WHERE id = ?').get(apiKeyId) as { isActive: number } | null
         if (!row) return json({ error: 'api key not found' }, 404)
         const nextActive = row.isActive === 1 ? 0 : 1
-        db.prepare('UPDATE api_keys SET isActive = ? WHERE id = ?').run(nextActive, keyId)
+        db.prepare('UPDATE api_keys SET isActive = ? WHERE id = ?').run(nextActive, apiKeyId)
         return json({ success: true, isActive: nextActive === 1 })
       }
 
       if (action === 'active' && (method === 'PUT' || method === 'PATCH')) {
         const body = await readBody(req)
         const nextActive = body.isActive ? 1 : 0
-        const res = db.prepare('UPDATE api_keys SET isActive = ? WHERE id = ?').run(nextActive, keyId)
+        const res = db.prepare('UPDATE api_keys SET isActive = ? WHERE id = ?').run(nextActive, apiKeyId)
         if (res.changes === 0) return json({ error: 'api key not found' }, 404)
         return json({ success: true, isActive: nextActive === 1 })
       }
@@ -6976,16 +7099,16 @@ Bun.serve({
         const newKey = generateCrKey()
         const res = db
           .prepare('UPDATE api_keys SET key = ?, keyHash = ?, keyDisplay = ? WHERE id = ?')
-          .run(encryptApiKey(newKey), hashApiKey(newKey), maskKey(newKey), keyId)
+          .run(encryptApiKey(newKey), hashApiKey(newKey), maskKey(newKey), apiKeyId)
         if (res.changes === 0) return json({ error: 'api key not found' }, 404)
-        return json({ status: 'ok', id: keyId, key: newKey })
+        return json({ status: 'ok', id: apiKeyId, key: newKey })
       }
 
       if (action === 'models') {
         if (method === 'GET') {
-          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-models', keyId) as { data: string } | null
+          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-models', apiKeyId) as { data: string } | null
           const models = row ? (parseResourceData(row.data) as { models?: string[] }).models || [] : []
-          return json({ id: keyId, models })
+          return json({ id: apiKeyId, models })
         }
         if (method === 'PUT' || method === 'POST') {
           const body = await readBody(req)
@@ -6993,32 +7116,32 @@ Bun.serve({
           const now = new Date().toISOString()
           db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
             'api-key-models',
-            keyId,
-            JSON.stringify({ id: keyId, models }),
+            apiKeyId,
+            JSON.stringify({ id: apiKeyId, models }),
             now,
           )
           // Mirror into the key row so the proxy can enforce the list without
           // an extra resources lookup on every request.
           db.prepare('UPDATE api_keys SET allowedModels = ? WHERE id = ?').run(
             models.length > 0 ? JSON.stringify(models) : null,
-            keyId,
+            apiKeyId,
           )
-          return json({ id: keyId, models })
+          return json({ id: apiKeyId, models })
         }
       }
 
       if (action === 'policy') {
-        const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as
+        const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as
           | Record<string, unknown>
           | null
         if (!keyRow) return json({ error: 'api key not found' }, 404)
         const policyView = () => {
-          const row = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<
+          const row = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as Record<
             string,
             unknown
           >
           return {
-            id: keyId,
+            id: apiKeyId,
             rateLimitRpm: Number(row.rateLimitRpm || 0),
             rateLimitConcurrency: Number(row.rateLimitConcurrency || 0),
             tokenQuota: Number(row.tokenQuota || 0),
@@ -7058,7 +7181,7 @@ Bun.serve({
                   ? String(body.allowedModels)
                   : null
               : keyRow.allowedModels,
-            keyId,
+            apiKeyId,
           )
           return json({ success: true, ...policyView() })
         }
@@ -7066,8 +7189,8 @@ Bun.serve({
 
       if (action === 'budget') {
         if (method === 'GET') {
-          const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<string, unknown> | null
-          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-budget', keyId) as { data: string } | null
+          const keyRow = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as Record<string, unknown> | null
+          const row = db.query('SELECT data FROM resources WHERE collection = ? AND id = ?').get('api-key-budget', apiKeyId) as { data: string } | null
           const saved = row ? (parseResourceData(row.data) as Record<string, unknown>) : {}
           const limitTokens = Number(saved.limitTokens ?? keyRow?.tokenQuota ?? 0)
           const spentTokens = Number(keyRow?.usedTokens ?? saved.spentTokens ?? 0)
@@ -7075,15 +7198,15 @@ Bun.serve({
           const period = String(saved.period ?? 'monthly')
           const spentRow = db
             .query('SELECT COALESCE(SUM(costMicros), 0) AS spent FROM usage_logs WHERE apiKeyId = ? AND createdAt >= ?')
-            .get(keyId, budgetPeriodStartIso(period)) as { spent?: number } | null
+            .get(apiKeyId, budgetPeriodStartIso(period)) as { spent?: number } | null
           const spentMicros = Number(spentRow?.spent || 0)
           return json({
-            id: keyId,
+            id: apiKeyId,
             limitMicros,
             limitTokens,
             period,
-            alertPct: Number(saved.alertPct ?? 80),
-            hardCutoff: saved.hardCutoff !== false,
+            alertPercentage: Number(saved.alertPercentage ?? saved.alertPct ?? 80),
+            isLimitExceeded: (saved.isLimitExceeded ?? saved.hardCutoff) !== false,
             armed: Boolean(saved.armed ?? (limitTokens > 0 || limitMicros > 0)),
             spentMicros,
             spentTokens,
@@ -7097,26 +7220,26 @@ Bun.serve({
           const now = new Date().toISOString()
           db.prepare('INSERT OR REPLACE INTO resources (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, 0, ?)').run(
             'api-key-budget',
-            keyId,
-            JSON.stringify({ id: keyId, ...body }),
+            apiKeyId,
+            JSON.stringify({ id: apiKeyId, ...body }),
             now,
           )
           if (body.limitTokens !== undefined) {
-            db.prepare('UPDATE api_keys SET tokenQuota = ? WHERE id = ?').run(Number(body.limitTokens) || 0, keyId)
+            db.prepare('UPDATE api_keys SET tokenQuota = ? WHERE id = ?').run(Number(body.limitTokens) || 0, apiKeyId)
           }
-          return json({ success: true, id: keyId, ...body })
+          return json({ success: true, id: apiKeyId, ...body })
         }
       }
 
       if (action === 'reset-quota' && method === 'POST') {
-        const res = db.prepare('UPDATE api_keys SET usedTokens = 0, usedCount = 0 WHERE id = ?').run(keyId)
+        const res = db.prepare('UPDATE api_keys SET usedTokens = 0, usedCount = 0 WHERE id = ?').run(apiKeyId)
         if (res.changes === 0) return json({ error: 'api key not found' }, 404)
-        return json({ status: 'ok', id: keyId, usedTokens: 0 })
+        return json({ status: 'ok', id: apiKeyId, usedTokens: 0 })
       }
 
       if (!action && (method === 'PUT' || method === 'PATCH')) {
         const body = await readBody(req)
-        const existing = db.query('SELECT * FROM api_keys WHERE id = ?').get(keyId) as Record<string, unknown> | null
+        const existing = db.query('SELECT * FROM api_keys WHERE id = ?').get(apiKeyId) as Record<string, unknown> | null
         if (!existing) return json({ error: 'api key not found' }, 404)
         const name = typeof body.name === 'string' ? body.name : String(existing.name || 'API Key')
         const expiresAt = body.expiresAt !== undefined ? (body.expiresAt ? String(body.expiresAt) : null) : existing.expiresAt
@@ -7143,16 +7266,16 @@ Bun.serve({
           tokenQuota,
           contextLimit,
           queueTimeoutMs,
-          keyId,
+          apiKeyId,
         )
         if (body.planId !== undefined) {
           try {
-            db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(body.planId ? String(body.planId) : null, keyId)
+            db.prepare('UPDATE api_keys SET planId = ? WHERE id = ?').run(body.planId ? String(body.planId) : null, apiKeyId)
           } catch {}
         }
         return json({
           success: true,
-          id: keyId,
+          id: apiKeyId,
           name,
           expiresAt,
           rateLimitRpm,
@@ -7164,7 +7287,7 @@ Bun.serve({
       }
 
       if (!action && method === 'DELETE') {
-        const res = db.prepare('DELETE FROM api_keys WHERE id = ?').run(keyId)
+        const res = db.prepare('DELETE FROM api_keys WHERE id = ?').run(apiKeyId)
         if (res.changes === 0) return json({ error: 'api key not found' }, 404)
         return json({ success: true })
       }
@@ -7881,8 +8004,8 @@ Bun.serve({
                 }
                 if (changed) plan.allowedModels = updatedAllowed
               }
-              if (Array.isArray(plan.modelRules) && newAlias) {
-                plan.modelRules = plan.modelRules.map((rule) => {
+              if (Array.isArray(plan.assignedModels) && newAlias) {
+                plan.assignedModels = plan.assignedModels.map((rule) => {
                   if (!rule || typeof rule !== 'object') return rule
                   const r = rule as Record<string, unknown>
                   const mStr = String(r.model || '').trim()
@@ -14709,7 +14832,7 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
       const guardResult = applyGuardrailPolicies(passthroughPayload, guardrailPolicies, {
         projectId: passthroughProjectId,
         userId: String(userRow?.id || ''),
-        keyId: String(keyRow?.id || ''),
+        apiKeyId: String(keyRow?.id || ''),
         providerKeys,
         modelKeys: targetKeys,
       })

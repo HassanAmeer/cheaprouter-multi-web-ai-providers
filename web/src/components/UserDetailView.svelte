@@ -480,7 +480,7 @@
     if (!selectedPlan) return bankLimits
     const seen = new Set<string>()
     const items: BankModelOption[] = []
-    for (const r of selectedPlan.modelRules ?? []) {
+    for (const r of selectedPlan.assignedModels ?? []) {
       const raw = (r.model || '').trim()
       if (!raw) continue
       const key = raw.toLowerCase()
@@ -567,7 +567,7 @@
     } else {
       formPlanExpiresAt = ''
     }
-    const rules = plan.modelRules ?? []
+    const rules = plan.assignedModels ?? []
     const allowed = plan.allowedModels ?? []
     const nextMap: Record<string, UserModelLimit> = {}
     for (const r of rules) {

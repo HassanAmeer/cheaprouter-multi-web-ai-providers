@@ -293,9 +293,9 @@ export interface APIKey {
   /** Window the budget resets on. Empty means monthly — the engine's default. */
   budgetPeriod?: PlanPeriod
   /** Warn at this percentage of the period budget, 0-100. 0 means no warning. */
-  alertPct?: number
+  alertPercentage?: number
   /** True when exhausted requests are refused with 402; false when they only carry a warning header. */
-  hardCutoff?: boolean
+  isLimitExceeded?: boolean
   userId?: string
 }
 
@@ -325,9 +325,9 @@ export interface APIKeyPolicy {
   /** Window the budget resets on: "daily" | "weekly" | "monthly" | "total". Always sent; empty means monthly. */
   budgetPeriod?: string
   /** Warn at this percentage of the period budget, 0-100. 0 means no warning. */
-  alertPct?: number
+  alertPercentage?: number
   /** True when exhausted requests are refused with 402; false when they only carry a warning header. */
-  hardCutoff?: boolean
+  isLimitExceeded?: boolean
   userId?: string
 }
 
@@ -345,9 +345,9 @@ export interface ApiKeyBudget {
   /** Window the numbers reset on. */
   period: PlanPeriod
   /** Warning threshold, 0-100. 0 means no warning. */
-  alertPct: number
+  alertPercentage: number
   /** True when exhausted requests are refused with 402; false when they only carry a warning header. */
-  hardCutoff: boolean
+  isLimitExceeded: boolean
   /** A budget is armed when at least one axis has a nonzero ceiling. */
   armed: boolean
   /** Spend recorded in the open window, integer USD micros. */
@@ -359,14 +359,17 @@ export interface ApiKeyBudget {
   remainingTokens: number
   /** RFC3339 UTC. Empty for the "total" period, which never resets. */
   resetAt: string
-  /** "ok", "approaching" (past alertPct) or "exhausted". */
+  /** "ok", "approaching" (past alertPercentage) or "exhausted". */
   status: 'ok' | 'approaching' | 'exhausted'
   /** Present when spend cannot be measured — e.g. a key whose secret was hashed away. */
   note?: string
 }
 /** A reusable policy template (F-3). Keys inherit its limits as defaults. */
 export interface PlanModelRule {
-  model: string
+  selectedPipeModelId?: string
+  modelId?: string
+  modelName?: string
+  model?: string
   rpmLimit?: number
   tokenLimit?: number
   period?: PlanPeriod
@@ -388,12 +391,12 @@ export interface Plan {
   oldLimitMicros?: number
   limitTokens: number
   rpmLimit: number
-  concurrencyLimit: number
+  queueReq: number
   period: PlanPeriod
-  alertPct: number
-  hardCutoff: boolean
+  alertPercentage: number
+  isLimitExceeded: boolean
   allowedModels: string[]
-  modelRules?: PlanModelRule[]
+  assignedModels?: PlanModelRule[]
   couponEnabled?: boolean
   coupons?: PlanCoupon[]
   offerLabel?: string

@@ -24,7 +24,7 @@
     userId?: string
     userName?: string
     plan?: string
-    keyId?: string
+    apiKeyId?: string
     provider?: string
     model?: string
     requestHeaders: Record<string, string>

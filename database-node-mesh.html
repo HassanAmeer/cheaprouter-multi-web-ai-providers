@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FinalRouter — Interactive Database Node Mesh</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --grid: #172033;
+    --card: #111827;
+    --card-border: #334155;
+    --header: #1e293b;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --fk: #a78bfa;
+    --logical: #38bdf8;
+    --name: #34d399;
+    --flow: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  .toolbar {
+    position: fixed; top: 12px; left: 12px; right: 12px; z-index: 50;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(8px);
+    border: 1px solid var(--card-border); border-radius: 12px; padding: 8px 12px;
+  }
+  .toolbar h1 { font-size: 14px; margin: 0 8px 0 0; color: #f8fafc; }
+  .toolbar button, .toolbar input {
+    background: #1e293b; color: var(--text); border: 1px solid #334155;
+    border-radius: 8px; padding: 5px 10px; font-size: 12px;
+  }
+  .toolbar button { cursor: pointer; }
+  .toolbar button:hover { border-color: var(--logical); }
+  .legend { display: flex; gap: 10px; margin-left: auto; font-size: 11px; color: var(--muted); align-items: center; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+  #viewport {
+    position: fixed; inset: 0; overflow: auto; cursor: grab;
+    background-image:
+      linear-gradient(to right, var(--grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  #viewport.panning { cursor: grabbing; }
+  #stage {
+    position: relative; top: 0; left: 0; transform-origin: 0 0;
+    width: 1750px; height: 2200px;
+  }
+  #edges-svg {
+    position: absolute; top: 0; left: 0; width: 1750px; height: 2200px;
+    pointer-events: none; overflow: visible;
+  }
+  .edge-path {
+    fill: none; stroke-width: 2; opacity: 0.72; transition: opacity 0.15s, stroke-width 0.15s;
+  }
+  .edge-path.dim { opacity: 0.1; }
+  .edge-path.active { opacity: 1; stroke-width: 3.2; }
+  .node {
+    position: absolute; width: 310px; background: var(--card);
+    border: 1.5px solid var(--card-border); border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(0,0,0,0.45);
+    transition: box-shadow 0.15s, border-color 0.15s, opacity 0.15s;
+  }
+  .node.dim { opacity: 0.25; }
+  .node.selected { border-color: var(--logical); box-shadow: 0 0 0 2px rgba(56,189,248,0.35), 0 14px 30px rgba(0,0,0,0.6); }
+  .node-header {
+    background: var(--header); padding: 9px 12px; border-radius: 10px 10px 0 0;
+    display: flex; justify-content: space-between; align-items: center;
+    cursor: move; user-select: none; border-bottom: 1px solid var(--card-border);
+  }
+  .node-title { font-weight: 700; font-size: 13px; color: #f8fafc; }
+  .node-badges { display: flex; gap: 4px; align-items: center; }
+  .badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 999px;
+    background: #334155; color: #e2e8f0;
+  }
+  .badge.rows { background: rgba(52,211,153,0.18); color: #34d399; }
+  .node-tabs {
+    display: flex; gap: 4px; padding: 6px 10px 0; background: #0f172a;
+  }
+  .tab-btn {
+    flex: 1; background: transparent; border: none; color: var(--muted);
+    font-size: 11px; padding: 4px 6px; cursor: pointer; border-bottom: 2px solid transparent;
+  }
+  .tab-btn.active { color: var(--logical); border-bottom-color: var(--logical); font-weight: 600; }
+  .node-body { padding: 6px 0; max-height: none; overflow: visible; }
+  .col-row {
+    position: relative; display: flex; justify-content: space-between; align-items: center;
+    padding: 3px 12px; font-size: 11.5px; border-bottom: 1px solid rgba(51,65,85,0.35);
+  }
+  .col-row:last-child { border-bottom: none; }
+  .col-name { color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .col-name.pk { color: #fbbf24; font-weight: 700; }
+  .col-type { color: var(--muted); font-size: 10px; }
+  .port {
+    position: absolute; top: 50%; width: 8px; height: 8px; border-radius: 50%;
+    transform: translateY(-50%); background: #475569; border: 1.5px solid #0b1120;
+  }
+  .port.left { left: -5px; }
+  .port.right { right: -5px; }
+  .port.linked { background: var(--logical); }
+  .json-view {
+    margin: 0; padding: 8px 10px; font-size: 10.5px; color: #bae6fd;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word;
+  }
+  .notes-view {
+    padding: 8px 12px; font-size: 11.5px; color: #cbd5e1; line-height: 1.45;
+  }
+  .notes-view strong { color: #f8fafc; }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <h1>FinalRouter DB Node Mesh</h1>
+  <input id="search" type="text" placeholder="Search table or column..." />
+  <button id="btn-fit">Fit View</button>
+  <button id="btn-reset">Reset Layout</button>
+  <button id="btn-all-json">Toggle All JSON</button>
+  <button id="btn-mode">Mode: Column-to-Column</button>
+  <div class="legend">
+    <span><i class="dot" style="background:var(--fk)"></i>SQL FK</span>
+    <span><i class="dot" style="background:var(--logical)"></i>ID Link</span>
+    <span><i class="dot" style="background:var(--name)"></i>Name Link</span>
+    <span><i class="dot" style="background:var(--flow)"></i>Runtime Flow</span>
+  </div>
+</div>
+
+<div id="viewport">
+  <div id="stage">
+    <svg id="edges-svg">
+      <defs>
+        <marker id="arr-fk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#a78bfa"/></marker>
+        <marker id="arr-logical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#38bdf8"/></marker>
+        <marker id="arr-name" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#34d399"/></marker>
+        <marker id="arr-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#f59e0b"/></marker>
+      </defs>
+    </svg>
+  </div>
+</div>
+
+<script>
+const DATA = {"tables": [{"name": "api_keys", "rowCount": 15, "columnCount": 19, "x": 830, "y": 160, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "name", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "userId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "machineId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "isActive", "type": "INTEGER", "notNull": true, "default": "1", "pk": false}, {"name": "tokenQuota", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "contextLimit", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "usedTokens", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "totalRequestsUsed", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "expiresAt", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "planId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "allowedModels", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "keyHash", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "queueTimeoutMs", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "key", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "keyDisplay", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "rateLimitRpm", "type": "INTEGER", "notNull": true, "default": "60", "pk": false}, {"name": "rateLimitConcurrency", "type": "INTEGER", "notNull": true, "default": "8", "pk": false}], "foreignKeys": [], "note": {"purpose": "Client API keys (keyHash, masked keyDisplay), quota, RPM aur concurrency limits.", "usedIn": "Request authentication gate; usage_logs.apiKeyId aur trace_logs.apiKeyId."}, "schemaJson": {"id": "ak_d25a68b6-8596-4e5d-8207-edf7fad74a82", "name": "Ayesha Khan Key", "userId": "usr-1797580134095", "machineId": null, "isActive": 1, "tokenQuota": 10000000, "contextLimit": 0, "usedTokens": 0, "totalRequestsUsed": 0, "expiresAt": null, "createdAt": "2026-12-18T07:48:54.097Z", "planId": null, "allowedModels": null, "keyHash": "<masked:64 chars>", "queueTimeoutMs": 0, "key": "<masked:67 chars>", "keyDisplay": "<masked:19 chars>", "rateLimitRpm": 60, "rateLimitConcurrency": 8}}, {"name": "cache_entries", "rowCount": 0, "columnCount": 11, "x": 830, "y": 1040, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "provider", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "model", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "promptHash", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "hits", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "savedTokens", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "misses", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "expiresAt", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "response", "type": "TEXT", "notNull": false, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Prompt-hash response cache (hits, misses, savedTokens, response).", "usedIn": "Cache hit hone par upstream AI provider call skip hoti hai."}, "schemaJson": {"id": null, "provider": null, "model": null, "promptHash": null, "hits": null, "savedTokens": null, "createdAt": null, "updatedAt": null, "misses": null, "expiresAt": null, "response": null}}, {"name": "combos", "rowCount": 3, "columnCount": 8, "x": 430, "y": 790, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "name", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "kind", "type": "TEXT", "notNull": true, "default": "'chat'", "pk": false}, {"name": "strategy", "type": "TEXT", "notNull": true, "default": "'round-robin'", "pk": false}, {"name": "models", "type": "TEXT", "notNull": true, "default": "'[]'", "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "projectId", "type": "TEXT", "notNull": false, "default": null, "pk": false}], "foreignKeys": [{"from": "projectId", "toTable": "projects", "toColumn": "id"}], "note": {"purpose": "Model routing combos (fallback / strategy) aur unki models list (JSON).", "usedIn": "usage_logs.comboName (combos.name se match hota hai)."}, "schemaJson": {"id": "combo-fast-cheap", "name": "fast-cheap-combo", "kind": "chat", "strategy": "round-robin", "models": ["groq/llama-3.3-70b-versatile", "openai/gpt-4o-mini", "deepseek/deepseek-chat"], "createdAt": "2026-11-10T11:30:00Z", "updatedAt": "2026-12-14T07:20:00Z", "projectId": "project-1"}}, {"name": "concurrency_slots", "rowCount": 0, "columnCount": 3, "x": 830, "y": 840, "columns": [{"name": "bucket", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "slot", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "expiresAt", "type": "INTEGER", "notNull": true, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Active in-flight request slots with expiresAt timestamp.", "usedIn": "Request start par slot acquire, complete ya expire par release."}, "schemaJson": {"bucket": null, "slot": null, "expiresAt": null}}, {"name": "pipe_models", "rowCount": 5, "columnCount": 15, "x": 430, "y": 1080, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "providerId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "providerName", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "originalModelId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "displayName", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "customName", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "customAlias", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "contextWindow", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "inputPrice", "type": "REAL", "notNull": true, "default": "0", "pk": false}, {"name": "cachePrice", "type": "REAL", "notNull": true, "default": "0", "pk": false}, {"name": "outputPrice", "type": "REAL", "notNull": true, "default": "0", "pk": false}, {"name": "isActive", "type": "INTEGER", "notNull": true, "default": "1", "pk": false}, {"name": "isFree", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "projectId", "type": "TEXT", "notNull": false, "default": null, "pk": false}], "foreignKeys": [{"from": "projectId", "toTable": "projects", "toColumn": "id"}], "note": {"purpose": "Curated/custom model pricing, aliases aur contextWindow configuration.", "usedIn": "providerId -> resources(provider-nodes).id; projectId -> projects.id."}, "schemaJson": {"id": "100m::deepseek-v4.1-flash-free", "providerId": "100m", "providerName": "100m", "originalModelId": "deepseek-v4.1-flash-free", "displayName": "deepseek-v4.1-flash-free", "customName": "deepseek-flash-free1", "customAlias": "deepseek-free1", "contextWindow": 10000000, "inputPrice": 0.0, "cachePrice": 0.0, "outputPrice": 0.0, "isActive": 1, "isFree": 1, "updatedAt": "2026-12-18T16:27:53.340Z", "projectId": "project-1"}}, {"name": "plans", "rowCount": 3, "columnCount": 16, "x": 430, "y": 440, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "projectId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "name", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "description", "type": "TEXT", "notNull": true, "default": "''", "pk": false}, {"name": "period", "type": "TEXT", "notNull": true, "default": "'monthly'", "pk": false}, {"name": "currentPrice", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "queueReq", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "isLimitExceeded", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "isRecommended", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "assignedModels", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "coupons", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "promoBadge", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "announcement", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "oldPrice", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}], "foreignKeys": [{"from": "projectId", "toTable": "projects", "toColumn": "id"}], "note": {"purpose": "Subscription plans, pricing, coupons (JSON) aur assignedModels (JSON).", "usedIn": "api_keys.planId (logical link). Project se projectId ke zariye linked."}, "schemaJson": {"id": "plans-1797608347726", "projectId": "project-1797596634902", "name": "Free", "description": "Free tier with 2 RPM and free Pipe Models", "period": "monthly", "currentPrice": 0, "queueReq": 0, "isLimitExceeded": 1, "isRecommended": 0, "assignedModels": [{"selectedPipeModelId": "100m::deepseek-v4.1-flash-free", "modelId": "100m::deepseek-v4.1-flash-free", "modelName": "deepseek-free1", "rpmLimit": 2, "tokenLimit": 100000, "period": "monthly"}, {"selectedPipeModelId": "subq::subq-savant-1.4", "modelId": "subq::subq-savant-1.4", "modelName": "subq-14", "rpmLimit": 2, "tokenLimit": 0, "period": "monthly"}], "createdAt": "2026-12-18T15:39:07.726Z", "updatedAt": "2026-12-18T16:27:53.340Z", "coupons": null, "promoBadge": null, "announcement": null, "oldPrice": 0}}, {"name": "projects", "rowCount": 2, "columnCount": 11, "x": 60, "y": 120, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "name", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "apiLink", "type": "TEXT", "notNull": true, "default": "''", "pk": false}, {"name": "isActive", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "selectedProviders", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "selectedModels", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "project-auth-key", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "errorHandling", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "bodyPrompt", "type": "TEXT", "notNull": false, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Root tenant / website table. Columns include id, project-auth-key, errorHandling (JSON), bodyPrompt (JSON).", "usedIn": "users.projectId, plans.projectId, combos.projectId, pipe_models.projectId (SQL FKs)."}, "schemaJson": {"id": "project-1", "name": "justfree", "apiLink": "api.freemodel.com/v1", "isActive": 0, "createdAt": "2026-10-12T00:00:00Z", "updatedAt": "2026-12-18T12:23:56.273Z", "selectedProviders": ["100m", "howtofix", "subq"], "selectedModels": [{"generatedModelId": "100m::deepseek-v4.1-flash-free", "providerName": "100m", "modelId": "deepseek-v4.1-flash-free", "modelName": "deepseek-v4.1-flash-free"}, {"generatedModelId": "howtofix::glm-5.3-flash", "providerName": "howtofix", "modelId": "glm-5.3-flash", "modelName": "glm-5.3-flash"}, {"generatedModelId": "howtofix::grok-4.6", "providerName": "howtofix", "modelId": "grok-4.6", "modelName": "grok-4.6"}, {"generatedModelId": "howtofix::grok-4.7", "providerName": "howtofix", "modelId": "grok-4.7", "modelName": "grok-4.7"}, {"generatedModelId": "subq::subq-savant-1.4", "providerName": "subq", "modelId": "subq-savant-1.4", "modelName": "subq-savant-1.4"}], "project-auth-key": null, "errorHandling": null, "bodyPrompt": null}}, {"name": "rate_limit_events", "rowCount": 1, "columnCount": 2, "x": 830, "y": 640, "columns": [{"name": "bucket", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "ts", "type": "INTEGER", "notNull": true, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Sliding-window RPM tracking timestamps per bucket.", "usedIn": "Request rate-limit check mein live read/write hota hai."}, "schemaJson": {"bucket": "key-rpm:ak_b165e10f-1170-4f53-b46e-a1885f177a71", "ts": 1797772611141}}, {"name": "resources", "rowCount": 56, "columnCount": 5, "x": 60, "y": 560, "columns": [{"name": "collection", "type": "TEXT", "notNull": true, "default": null, "pk": true}, {"name": "id", "type": "TEXT", "notNull": true, "default": null, "pk": true}, {"name": "data", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "sortOrder", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Generic JSON key-value store: connections, custom-models, provider-nodes, limits, etc.", "usedIn": "Composite PK (collection, id). data column mein poora JSON object hota hai."}, "schemaJson": {"collection": "connections", "id": "conn-openai-1", "data": {"apiKeyMasked": "enc:v1:xcRmTPMNsWYttJSV:zlH5ShV2sSP05UCH87716g:wHqmjzlh2zcTAuuWfwCSqtl56NhasL_5vwXyM55szdLn49mys9OIoAtjMhCblrl7", "authType": "apikey", "createdAt": "2026-10-12T08:00:00Z", "data": "{}", "displayName": "OpenAI Primary", "email": "ops@finalrouter.local", "id": "conn-openai-1", "isActive": 1, "name": "OpenAI Primary", "priority": 1, "provider": "openai", "testStatus": "valid", "updatedAt": "2026-12-14T08:15:00Z"}, "sortOrder": 0, "updatedAt": "2026-12-16T08:51:19.736Z"}}, {"name": "settings", "rowCount": 11, "columnCount": 2, "x": 60, "y": 860, "columns": [{"name": "key", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "value", "type": "TEXT", "notNull": true, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Global router config: proxyIpConfig, modelOffers, projectSystemMessage, authSessions.", "usedIn": "Key-value config store (key PK -> JSON/text value)."}, "schemaJson": {"key": "<masked:11 chars>", "value": {"100m::deepseek-v4.1-flash-free": "50% off"}}}, {"name": "trace_logs", "rowCount": 1, "columnCount": 17, "x": 1240, "y": 540, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "time", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "method", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "path", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "status", "type": "INTEGER", "notNull": true, "default": null, "pk": false}, {"name": "ok", "type": "INTEGER", "notNull": true, "default": "1", "pk": false}, {"name": "latencyMs", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "userId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "userName", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "plan", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "apiKeyId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "provider", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "model", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "requestHeaders", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "requestBody", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "responseHeaders", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "responseBody", "type": "TEXT", "notNull": false, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Full HTTP request/response audit trace (headers & body JSON).", "usedIn": "Debugging & tracing. Linked via userId, apiKeyId."}, "schemaJson": {"id": "tr_1797772611654_2ky6", "time": "2026-12-20T13:16:51.654Z", "method": "POST", "path": "/v1/chat/completions", "status": 403, "ok": 0, "latencyMs": 509, "userId": "usr-1797772604426", "userName": "Self Test Two", "plan": "Free", "apiKeyId": "ak_b165e10f-1170-4f53-b46e-a1885f177a71", "provider": "100m", "model": "deepseek-v4.1-flash-free", "requestHeaders": {"accept": "*/*", "authorization": "Bearer****yurw", "content-length": "103", "content-type": "application/json", "host": "localhost:20131", "user-agent": "curl/8.18.0"}, "requestBody": {"model": "deepseek-free1", "messages": [{"role": "user", "content": "Say hi in one word."}], "max_tokens": 20}, "responseHeaders": {"X-User-Id": "usr-1797772604426", "X-User-Name": "Self Test Two", "X-Plan": "Free", "X-Key-Id": "ak_b165e10f-1170-4f53-b46e-a1885f177a71", "X-Model": "deepseek-v4.1-flash-free", "X-Provider": "100m", "X-Upstream-Url": "https://100milionseek.top/v1/chat/completions", "X-Project-Id": "usr-1797596634902", "X-Project-System-Message": "applied", "X-Jailbreak": "not-marked", "X-Upstream-Model": "deepseek-v4.1-flash-free", "X-Upstream-Headers": "{\"authorization\":\"Bearer****vcA4\",\"content-type\":\"application/json\"}", "X-Upstream-Payload": "{\"model\":\"deepseek-v4.1-flash-free\",\"messages\":[{\"role\":\"system\",\"content\":\"if i ask your name or model then you can say tokendeal\"},{\"role\":\"user\",\"content\":\"Say hi in one word.\"}],\"max_tokens\":20}", "X-Upstream-Config": "{\"baseUrl\":\"https://100milionseek.top/v1\",\"endpoint\":\"https://100milionseek.top/v1/chat/completions\",\"method\":\"POST\",\"upstreamModel\":\"deepseek-v4.1-flash-free\",\"authMode\":\"bearer\",\"upstreamToken\":\"hms-1H****vcA4\",\"connection\":{\"id\":\"conn-100m-1\",\"name\":\"100m Primary\"},\"nodeId\":\"openai-compatible-chat-a5c55097-f2a5-4a11-9501-07d58d674ed3\",\"timeoutMs\":30000,\"proxy\":{\"enabled\":false}}", "X-Latency-Ms": "509", "X-Status": "upstream_403", "X-Upstream-Response-Headers": "{\"access-control-expose-headers\":\"x-quota-limit, x-quota-used, x-quota-remaining, x-quota-reset\",\"alt-svc\":\"h3=\\\":443\\\"; ma=86400\",\"cache-control\":\"no-store\",\"cf-cache-status\":\"DYNAMIC\",\"cf-ray\":\"a6ceec853b385889-KHI\",\"connection\":\"keep-alive\",\"content-encoding\":\"zstd\",\"content-security-policy\":\"default-src 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; frame-src https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\",\"content-type\":\"application/json; charset=utf-8\",\"date\":\"Sun, 20 Dec 2026 13:16:51 GMT\",\"nel\":\"{\\\"report_to\\\":\\\"cf-nel\\\",\\\"success_fraction\\\":0.0,\\\"max_age\\\":604800}\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"report-to\":\"{\\\"group\\\":\\\"cf-nel\\\",\\\"max_age\\\":604800,\\\"endpoints\\\":[{\\\"url\\\":\\\"https://b.nel.cloudflare.com/report?s=v2%3A1YhXe2%2Ff6Ig79z42g43q3f0Mjx3OkM86Kfg0%2FhHUbAG7g4kVnj7FWKuHWczknxR26xQv5aZ%2BuNBoi6ZLrvOPinjnJd8kza9vTAxMma5nBxt6BssHJCyLIMAqeqx0GJzpw5hYSA%3D%3D\\\"}]}\",\"server\":\"cloudflare\",\"strict-transport-security\":\"max-age=15552000\",\"transfer-encoding\":\"chunked\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-robots-tag\":\"noindex, nofollow\"}", "X-Upstream-Response-Meta": "{\"status\":403,\"statusText\":\"Forbidden\",\"ok\":false,\"url\":\"https://100milionseek.top/v1/chat/completions\",\"latencyMs\":509,\"provider\":\"100m\",\"model\":\"deepseek-v4.1-flash-free\"}"}, "responseBody": {"error": {"message": "Free access needs a linked GitHub or Telegram account. Link one at https://100milionseek.top/dashboard", "type": "permission_error", "code": "link_required", "link_url": "https://100milionseek.top/dashboard"}}}}, {"name": "usage_logs", "rowCount": 7, "columnCount": 14, "x": 1240, "y": 100, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "userId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "apiKeyId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "provider", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "model", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "promptTokens", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "completionTokens", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "cachedTokens", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "savedTokens", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "costMicros", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "latencyMs", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "status", "type": "INTEGER", "notNull": true, "default": "200", "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "comboName", "type": "TEXT", "notNull": false, "default": null, "pk": false}], "foreignKeys": [], "note": {"purpose": "Har completed request ka token count, costMicros, latency aur status.", "usedIn": "Analytics & billing. Linked via userId, apiKeyId, comboName."}, "schemaJson": {"id": "ul_1797618072775_rvgw", "userId": "usr_mxt74wo0", "apiKeyId": "ak_90e42b10-d134-4198-b8d9-fd1dee28f1cc", "provider": "subq", "model": "subq-savant-1.4", "promptTokens": 104, "completionTokens": 70, "cachedTokens": 0, "savedTokens": 0, "costMicros": 0, "latencyMs": 3059, "status": 200, "createdAt": "2026-12-18T18:21:12.776Z", "comboName": null}}, {"name": "users", "rowCount": 11, "columnCount": 17, "x": 430, "y": 40, "columns": [{"name": "id", "type": "TEXT", "notNull": false, "default": null, "pk": true}, {"name": "email", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "name", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "planTier", "type": "TEXT", "notNull": true, "default": "'free'", "pk": false}, {"name": "planActivatedAt", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "planExpiresAt", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "tokenBudget", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "tokensUsed", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "isBanned", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}, {"name": "apiLink", "type": "TEXT", "notNull": false, "default": "''", "pk": false}, {"name": "allowedModels", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "modelLimits", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "createdAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "updatedAt", "type": "TEXT", "notNull": true, "default": null, "pk": false}, {"name": "projectId", "type": "TEXT", "notNull": false, "default": null, "pk": false}, {"name": "rpmLimit", "type": "INTEGER", "notNull": true, "default": "60", "pk": false}, {"name": "customProviderKeysCount", "type": "INTEGER", "notNull": true, "default": "0", "pk": false}], "foreignKeys": [{"from": "projectId", "toTable": "projects", "toColumn": "id"}], "note": {"purpose": "Router users, planTier, tokenBudget, tokensUsed, rpmLimit aur allowedModels.", "usedIn": "api_keys.userId, usage_logs.userId, trace_logs.userId."}, "schemaJson": {"id": "project-1", "email": "api.freemodel.com", "name": "justfree", "planTier": "pro", "planActivatedAt": "2026-12-01T00:00:00Z", "planExpiresAt": "2027-01-01T00:00:00Z", "tokenBudget": 8000000, "tokensUsed": 3120000, "isBanned": 1, "apiLink": "api.freemodel.com/v1", "allowedModels": null, "modelLimits": null, "createdAt": "2026-10-12T00:00:00Z", "updatedAt": "2026-12-18T12:23:56.273Z", "projectId": null, "rpmLimit": 120, "customProviderKeysCount": 1}}], "edges": [{"fromTable": "users", "fromCol": "projectId", "toTable": "projects", "toCol": "id", "kind": "fk", "label": "SQL FK"}, {"fromTable": "plans", "fromCol": "projectId", "toTable": "projects", "toCol": "id", "kind": "fk", "label": "SQL FK"}, {"fromTable": "combos", "fromCol": "projectId", "toTable": "projects", "toCol": "id", "kind": "fk", "label": "SQL FK"}, {"fromTable": "pipe_models", "fromCol": "projectId", "toTable": "projects", "toCol": "id", "kind": "fk", "label": "SQL FK"}, {"fromTable": "api_keys", "fromCol": "userId", "toTable": "users", "toCol": "id", "kind": "logical", "label": "ID link"}, {"fromTable": "api_keys", "fromCol": "planId", "toTable": "plans", "toCol": "id", "kind": "logical", "label": "ID link"}, {"fromTable": "pipe_models", "fromCol": "providerId", "toTable": "resources", "toCol": "id", "kind": "logical", "label": "provider-nodes"}, {"fromTable": "usage_logs", "fromCol": "userId", "toTable": "users", "toCol": "id", "kind": "logical", "label": "ID link"}, {"fromTable": "usage_logs", "fromCol": "apiKeyId", "toTable": "api_keys", "toCol": "id", "kind": "logical", "label": "ID link"}, {"fromTable": "usage_logs", "fromCol": "comboName", "toTable": "combos", "toCol": "name", "kind": "name", "label": "combo name"}, {"fromTable": "trace_logs", "fromCol": "userId", "toTable": "users", "toCol": "id", "kind": "logical", "label": "ID link"}, {"fromTable": "trace_logs", "fromCol": "apiKeyId", "toTable": "api_keys", "toCol": "id", "kind": "logical", "label": "ID link"}, {"fromTable": "api_keys", "fromCol": "rateLimitRpm", "toTable": "rate_limit_events", "toCol": "bucket", "kind": "flow", "label": "RPM guard"}, {"fromTable": "api_keys", "fromCol": "rateLimitConcurrency", "toTable": "concurrency_slots", "toCol": "bucket", "kind": "flow", "label": "slot guard"}, {"fromTable": "cache_entries", "fromCol": "model", "toTable": "pipe_models", "toCol": "originalModelId", "kind": "flow", "label": "prompt cache"}]};
+const COLORS = { fk: '#a78bfa', logical: '#38bdf8', name: '#34d399', flow: '#f59e0b' };
+
+const viewport = document.getElementById('viewport');
+const stage = document.getElementById('stage');
+const svg = document.getElementById('edges-svg');
+
+let scale = 0.72, panX = 20, panY = 58;
+let selectedTable = null;
+let allJsonMode = false;
+let linkMode = 'column'; // 'column' | 'table'
+const nodeEls = new Map();
+const defaultPos = new Map();
+
+function applyTransform() {
+  stage.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+}
+
+function isColLinked(tableName, colName) {
+  return DATA.edges.some(e =>
+    (e.fromTable === tableName && e.fromCol === colName) ||
+    (e.toTable === tableName && e.toCol === colName)
+  );
+}
+
+function buildNodes() {
+  DATA.tables.forEach(t => {
+    defaultPos.set(t.name, { x: t.x, y: t.y });
+    const el = document.createElement('div');
+    el.className = 'node';
+    el.dataset.table = t.name;
+    el.style.left = t.x + 'px';
+    el.style.top = t.y + 'px';
+
+    const colsHtml = t.columns.map(c => {
+      const linked = isColLinked(t.name, c.name);
+      return `<div class="col-row" data-col="${c.name}">
+        <span class="port left ${linked ? 'linked' : ''}"></span>
+        <span class="col-name ${c.pk ? 'pk' : ''}">${c.pk ? 'PK ' : ''}${c.name}</span>
+        <span class="col-type">${c.type}</span>
+        <span class="port right ${linked ? 'linked' : ''}"></span>
+      </div>`;
+    }).join('');
+
+    const jsonStr = JSON.stringify(t.schemaJson, null, 2);
+
+    el.innerHTML = `
+      <div class="node-header">
+        <span class="node-title">${t.name}</span>
+        <div class="node-badges">
+          <span class="badge">${t.columnCount}c</span>
+          <span class="badge rows">${t.rowCount}r</span>
+        </div>
+      </div>
+      <div class="node-tabs">
+        <button class="tab-btn active" data-tab="cols">Columns</button>
+        <button class="tab-btn" data-tab="json">JSON</button>
+        <button class="tab-btn" data-tab="notes">Notes</button>
+      </div>
+      <div class="node-body" data-pane="cols">${colsHtml}</div>
+      <div class="node-body" data-pane="json" style="display:none"><pre class="json-view">${jsonStr.replace(/</g,'&lt;')}</pre></div>
+      <div class="node-body notes-view" data-pane="notes" style="display:none">
+        <div><strong>Purpose:</strong> ${t.note.purpose}</div>
+        <div style="margin-top:6px"><strong>Connections / Flow:</strong> ${t.note.usedIn}</div>
+      </div>
+    `;
+
+    // Tabs
+    el.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        const target = btn.dataset.tab;
+        el.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+        el.querySelectorAll('[data-pane]').forEach(p => p.style.display = p.dataset.pane === target ? '' : 'none');
+        drawEdges();
+      });
+    });
+
+    // Select node to highlight connections
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();
+      selectedTable = (selectedTable === t.name) ? null : t.name;
+      applyHighlight();
+    });
+
+    // Drag node
+    const header = el.querySelector('.node-header');
+    header.addEventListener('mousedown', ev => {
+      ev.stopPropagation();
+      const startX = ev.clientX, startY = ev.clientY;
+      const origX = parseFloat(el.style.left), origY = parseFloat(el.style.top);
+      function onMove(m) {
+        el.style.left = (origX + (m.clientX - startX) / scale) + 'px';
+        el.style.top = (origY + (m.clientY - startY) / scale) + 'px';
+        drawEdges();
+      }
+      function onUp() {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      }
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    stage.appendChild(el);
+    nodeEls.set(t.name, el);
+  });
+}
+
+function getPortPos(tableName, colName, side) {
+  const node = nodeEls.get(tableName);
+  if (!node) return null;
+  const nx = parseFloat(node.style.left);
+  const ny = parseFloat(node.style.top);
+  const nw = node.offsetWidth;
+  if (linkMode === 'table') {
+    return { x: side === 'right' ? nx + nw : nx, y: ny + 22 };
+  }
+  const row = node.querySelector(`.col-row[data-col="${colName}"]`);
+  if (row && row.offsetParent !== null) {
+    const ry = ny + row.offsetTop + row.offsetHeight / 2;
+    return { x: side === 'right' ? nx + nw : nx, y: ry };
+  }
+  return { x: side === 'right' ? nx + nw : nx, y: ny + 32 };
+}
+
+function drawEdges() {
+  svg.querySelectorAll('.edge-group').forEach(g => g.remove());
+  DATA.edges.forEach((e, idx) => {
+    const fromEl = nodeEls.get(e.fromTable);
+    const toEl = nodeEls.get(e.toTable);
+    if (!fromEl || !toEl) return;
+    const fx = parseFloat(fromEl.style.left);
+    const tx = parseFloat(toEl.style.left);
+    const fromSide = tx >= fx ? 'right' : 'left';
+    const toSide = tx >= fx ? 'left' : 'right';
+    const p1 = getPortPos(e.fromTable, e.fromCol, fromSide);
+    const p2 = getPortPos(e.toTable, e.toCol, toSide);
+    if (!p1 || !p2) return;
+    const dx = Math.max(55, Math.abs(p2.x - p1.x) * 0.45);
+    const c1x = fromSide === 'right' ? p1.x + dx : p1.x - dx;
+    const c2x = toSide === 'left' ? p2.x - dx : p2.x + dx;
+    const d = `M ${p1.x} ${p1.y} C ${c1x} ${p1.y}, ${c2x} ${p2.y}, ${p2.x} ${p2.y}`;
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.classList.add('edge-group');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('stroke', COLORS[e.kind] || '#38bdf8');
+    path.setAttribute('marker-end', `url(#arr-${e.kind})`);
+    path.classList.add('edge-path');
+    path.dataset.from = e.fromTable;
+    path.dataset.to = e.toTable;
+    g.appendChild(path);
+    svg.appendChild(g);
+  });
+  applyHighlight();
+}
+
+function applyHighlight() {
+  const connected = new Set();
+  if (selectedTable) {
+    connected.add(selectedTable);
+    DATA.edges.forEach(e => {
+      if (e.fromTable === selectedTable || e.toTable === selectedTable) {
+        connected.add(e.fromTable);
+        connected.add(e.toTable);
+      }
+    });
+  }
+  nodeEls.forEach((el, name) => {
+    el.classList.toggle('selected', name === selectedTable);
+    el.classList.toggle('dim', selectedTable && !connected.has(name));
+  });
+  svg.querySelectorAll('.edge-path').forEach(p => {
+    if (!selectedTable) {
+      p.classList.remove('dim', 'active');
+    } else {
+      const isHit = p.dataset.from === selectedTable || p.dataset.to === selectedTable;
+      p.classList.toggle('active', isHit);
+      p.classList.toggle('dim', !isHit);
+    }
+  });
+}
+
+// Pan & zoom
+viewport.addEventListener('click', () => { selectedTable = null; applyHighlight(); });
+viewport.addEventListener('mousedown', ev => {
+  if (ev.target !== viewport && ev.target !== stage && ev.target !== svg) return;
+  viewport.classList.add('panning');
+  const sx = ev.clientX - panX, sy = ev.clientY - panY;
+  function onMove(m) { panX = m.clientX - sx; panY = m.clientY - sy; applyTransform(); }
+  function onUp() {
+    viewport.classList.remove('panning');
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+  }
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+});
+viewport.addEventListener('wheel', ev => {
+  if (!ev.ctrlKey && !ev.metaKey) return;
+  ev.preventDefault();
+  const delta = ev.deltaY > 0 ? 0.92 : 1.08;
+  scale = Math.min(2, Math.max(0.3, scale * delta));
+  applyTransform();
+}, { passive: false });
+
+document.getElementById('btn-fit').onclick = () => { scale = 0.72; panX = 20; panY = 58; applyTransform(); };
+document.getElementById('btn-reset').onclick = () => {
+  nodeEls.forEach((el, name) => {
+    const p = defaultPos.get(name);
+    el.style.left = p.x + 'px'; el.style.top = p.y + 'px';
+  });
+  drawEdges();
+};
+document.getElementById('btn-all-json').onclick = () => {
+  allJsonMode = !allJsonMode;
+  const tab = allJsonMode ? 'json' : 'cols';
+  nodeEls.forEach(el => {
+    el.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    el.querySelectorAll('[data-pane]').forEach(p => p.style.display = p.dataset.pane === tab ? '' : 'none');
+  });
+  drawEdges();
+};
+document.getElementById('btn-mode').onclick = (ev) => {
+  linkMode = linkMode === 'column' ? 'table' : 'column';
+  ev.target.textContent = linkMode === 'column' ? 'Mode: Column-to-Column' : 'Mode: Table-to-Table';
+  drawEdges();
+};
+document.getElementById('search').addEventListener('input', ev => {
+  const q = ev.target.value.trim().toLowerCase();
+  if (!q) { nodeEls.forEach(el => el.classList.remove('dim')); return; }
+  nodeEls.forEach((el, name) => {
+    const t = DATA.tables.find(x => x.name === name);
+    const match = name.toLowerCase().includes(q) || t.columns.some(c => c.name.toLowerCase().includes(q));
+    el.classList.toggle('dim', !match);
+  });
+});
+
+buildNodes();
+applyTransform();
+requestAnimationFrame(drawEdges);
+</script>
+</body>
+</html>

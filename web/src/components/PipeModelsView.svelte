@@ -53,18 +53,6 @@
   }
   let offerMessages = $state<Record<string, string>>({})
 
-  const RESET_LABELS: Record<'lifetime' | 'monthly' | 'weekly' | 'daily', string> = {
-    lifetime: 'Lifetime',
-    monthly: 'Monthly',
-    weekly: 'Weekly',
-    daily: 'Daily',
-  }
-
-  const EXHAUSTION_LABELS: Record<'error' | 'fallback', string> = {
-    error: 'Return Error',
-    fallback: 'Silent Fallback',
-  }
-
   interface DraftLimitPolicy {
     id: string
     totalTokenPoolM: number | ''
@@ -1666,49 +1654,6 @@
                   {/if}
                 </div>
               </div>
-
-              <!-- Reset, On Exhaustion, Error Msg & Offer (Bottom outside split-container) -->
-              {#if limitDraft}
-                <div class="mt-4 pt-3.5 border-t border-[#271f3b] grid grid-cols-1 sm:grid-cols-[auto_auto_minmax(0,1fr)] gap-2.5">
-                  <div>
-                    <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">RESET</div>
-                    <CustomSelect
-                      bind:value={limitDraft.resetWindow}
-                      ariaLabel="Reset window"
-                      class="w-full sm:w-auto"
-                      options={Object.entries(RESET_LABELS).map(([val, label]) => ({ value: val, label }))}
-                    />
-                  </div>
-                  <div>
-                    <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">ON EXHAUSTION</div>
-                    <CustomSelect
-                      bind:value={limitDraft.onExhaustion}
-                      ariaLabel="On exhaustion"
-                      class="w-full sm:w-auto"
-                      options={Object.entries(EXHAUSTION_LABELS).map(([val, label]) => ({ value: val, label }))}
-                    />
-                  </div>
-                  <div class="min-w-0">
-                    {#if limitDraft.onExhaustion === 'fallback'}
-                      <div class="text-[9px] font-mono text-[#b794f6] tracking-wider mb-1">FALLBACK</div>
-                      <input
-                        type="text"
-                        bind:value={limitDraft.fallbackTarget}
-                        placeholder="model or combo"
-                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-1.5 text-xs font-mono text-[#ece9f2] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
-                      />
-                    {:else}
-                      <div class="text-[9px] font-mono text-[#7d7296] tracking-wider mb-1">ERROR MSG</div>
-                      <input
-                        type="text"
-                        bind:value={limitDraft.customErrorMessage}
-                        placeholder="Original (leave empty) or custom error..."
-                        class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-1.5 text-xs font-mono text-[#ece9f2] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none"
-                      />
-                    {/if}
-                  </div>
-                </div>
-              {/if}
 
               <!-- Offer Message (Bottom outside split-container) -->
               <div class="mt-3 pt-3 border-t border-[#271f3b] flex items-center gap-2.5">

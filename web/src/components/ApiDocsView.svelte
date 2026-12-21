@@ -212,7 +212,7 @@
       "oldLimitMicros": 15000000,
       "limitTokens": 5000000,
       "rpmLimit": 60,
-      "concurrencyLimit": 5,
+      "queueReq": 0,
       "allowedModels": ["gpt-4o-mini"],
       "coupons": [
         {
@@ -498,7 +498,7 @@
       "oldLimitMicros": 15000000,
       "limitTokens": 5000000,
       "rpmLimit": 60,
-      "concurrencyLimit": 5,
+      "queueReq": 0,
       "allowedModels": ["gpt-4o-mini"],
       "coupons": []
     }
@@ -1055,7 +1055,7 @@
           path: '/api/plans',
           label: 'List plans',
           description:
-            'Returns every plan with its full details: websiteId, name, description, period, price (limitMicros), old price, token/RPM/concurrency limits, alert %, hard cutoff, allowedModels, modelRules, offer label, recommended flag, announcement and coupons.',
+            'Returns every plan with its full details: websiteId, name, description, period, price (limitMicros), old price, token/RPM/concurrency limits, alert %, hard cutoff, allowedModels, assignedModels, offer label, recommended flag, announcement and coupons.',
           sample: `curl ${base}/api/plans`,
         },
         {
@@ -1074,10 +1074,10 @@
     "limitTokens": 5000000,
     "rpmLimit": 60,
     "concurrencyLimit": 5,
-    "alertPct": 80,
-    "hardCutoff": true,
+    "alertPercentage": 80,
+    "isLimitExceeded": true,
     "allowedModels": ["gpt-4o-mini", "claude-sonnet-4"],
-    "modelRules": [{ "model": "gpt-4o-mini", "rpmLimit": 30, "tokenLimit": 2000000, "period": "monthly" }],
+    "assignedModels": [{ "model": "gpt-4o-mini", "rpmLimit": 30, "tokenLimit": 2000000, "period": "monthly" }],
     "offerLabel": "Launch offer",
     "isRecommended": true,
     "couponEnabled": true,

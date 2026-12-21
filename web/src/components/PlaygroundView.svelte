@@ -281,7 +281,7 @@
 
     if (selectedPlan) {
       const map = new Map<string, PlaygroundModelOption>()
-      for (const r of selectedPlan.modelRules ?? []) {
+      for (const r of selectedPlan.assignedModels ?? []) {
         if (!r.model) continue
         const opt = toOption(r.model, r)
         map.set(opt.id.toLowerCase(), opt)

@@ -309,8 +309,8 @@
       const tokensUsed = Math.max(keyTokens, userTokens)
       const requestsCount = matchedKeys.reduce((acc, k) => acc + (Number(k.usedCount) || 0), 0)
       const activeKeysCount = matchedKeys.filter((k) => k.isActive !== 0).length
-      const modelsCount = plan.modelRules?.length || plan.allowedModels?.length || 0
-      const rules = plan.modelRules ?? []
+      const modelsCount = plan.assignedModels?.length || plan.allowedModels?.length || 0
+      const rules = plan.assignedModels ?? []
       let limitedRuleTokens = 0
       let unlimitedModelsCount = 0
       for (const r of rules) {

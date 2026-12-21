@@ -1,0 +1,2644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FinalRouter — Interactive Database Architect & AI Prompt Generator</title>
+<style>
+  :root {
+    --bg: #0b1120; --grid: #172033; --panel: #0f172a; --card: #111827;
+    --header: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8;
+    --fk: #a78bfa; --logical: #38bdf8; --name: #34d399; --flow: #f59e0b;
+    --btn: #1e293b; --btn-hover: #334155; --accent: #38bdf8; --danger: #ef4444; --ok: #10b981;
+    --scroll-track: #0f172a; --scroll-thumb: #334155; --scroll-thumb-hover: #475569;
+  }
+  body.light {
+    --bg: #f1f5f9; --grid: #e2e8f0; --panel: #ffffff; --card: #ffffff;
+    --header: #e2e8f0; --border: #94a3b8; --text: #0f172a; --muted: #475569;
+    --fk: #6d28d9; --logical: #0284c7; --name: #059669; --flow: #d97706;
+    --btn: #f8fafc; --btn-hover: #e2e8f0; --accent: #0284c7; --danger: #dc2626; --ok: #059669;
+    --scroll-track: #e2e8f0; --scroll-thumb: #94a3b8; --scroll-thumb-hover: #64748b;
+  }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) var(--scroll-track); }
+  *::-webkit-scrollbar { width: 9px; height: 9px; }
+  *::-webkit-scrollbar-track { background: var(--scroll-track); border-radius: 999px; }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb); border-radius: 999px; border: 2px solid var(--scroll-track);
+  }
+  *::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
+  *::-webkit-scrollbar-corner { background: var(--scroll-track); }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  .layout { display: flex; height: 100vh; width: 100vw; }
+  .sidebar {
+    width: 235px; min-width: 235px; background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden; z-index: 30;
+  }
+  .sidebar h2 { font-size: 13px; margin: 12px 12px 6px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+  .sb-search {
+    margin: 0 8px 6px; padding: 6px 8px; border-radius: 8px; font-size: 12px;
+    background: var(--card); color: var(--text); border: 1px solid var(--border); outline: none;
+  }
+  .sb-search:focus { border-color: var(--accent); }
+  .sidebar-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+  .sb-item {
+    width: 100%; text-align: left; background: transparent; color: var(--text);
+    border: 1px solid transparent; border-radius: 8px; padding: 7px 10px;
+    font-size: 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;
+  }
+  .sb-item:hover { background: var(--btn-hover); }
+  .sb-item.active { background: rgba(56,189,248,0.16); border-color: var(--accent); font-weight: 700; }
+  .sb-count { color: var(--muted); font-size: 10.5px; }
+  .sb-footer { border-top: 1px solid var(--border); padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--card); }
+  .sb-footer button {
+    width: 100%; background: var(--btn); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 8px; font-size: 11.5px; cursor: pointer;
+  }
+  .sb-footer button:hover { border-color: var(--accent); }
+
+  .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    padding: 7px 10px; background: var(--panel); border-bottom: 1px solid var(--border); z-index: 25;
+  }
+  .toolbar button, .toolbar select {
+    background: var(--btn); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 8px; font-size: 11.5px; cursor: pointer;
+  }
+  .toolbar button:hover:not(:disabled) { border-color: var(--accent); }
+  .toolbar button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; font-weight: 600; }
+  .btn-save { background: var(--ok) !important; color: #fff !important; border-color: var(--ok) !important; font-weight: 600; }
+  .btn-danger { color: var(--danger) !important; border-color: rgba(239,68,68,0.4) !important; }
+  .zoom-val { font-size: 11px; color: var(--muted); min-width: 36px; text-align: center; }
+  .legend-bar { display: flex; gap: 8px; align-items: center; font-size: 10.5px; color: var(--muted); }
+  .toolbar-right { display: flex; align-items: center; gap: 5px; margin-left: auto; flex-wrap: wrap; }
+  .legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 3px; }
+  .sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; }
+  .state-switch {
+    display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card);
+  }
+  .state-switch button {
+    border: none !important; border-radius: 0 !important; background: transparent !important;
+    padding: 5px 9px; font-size: 11px; color: var(--muted); cursor: pointer;
+  }
+  .state-switch button.active {
+    background: var(--accent) !important; color: #fff !important; font-weight: 700;
+  }
+  .readonly-banner {
+    display: none; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+    background: rgba(245,158,11,0.16); border-bottom: 1px solid rgba(245,158,11,0.5);
+    color: var(--text); font-size: 11.5px; font-weight: 600; padding: 6px 12px; z-index: 24;
+  }
+  body.realtime-view .readonly-banner { display: flex; }
+  body.realtime-view .node { opacity: 0.96; border-style: dashed; }
+
+  #viewport {
+    flex: 1; overflow: auto; position: relative; cursor: grab;
+    background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px), linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  #stage { position: relative; width: 1850px; height: 2300px; transform-origin: 0 0; }
+  #edges-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  .edge-path { fill: none; stroke-width: 2.4; opacity: 0.82; pointer-events: stroke; cursor: pointer; transition: stroke-width 0.14s, opacity 0.14s, filter 0.14s; }
+  .edge-hit { fill: none; stroke: transparent; stroke-width: 20px; pointer-events: stroke; cursor: pointer; }
+  .edge-group:hover .edge-path { stroke-width: 4.5; opacity: 1; filter: drop-shadow(0 0 4px rgba(56,189,248,0.55)); }
+  .edge-handle {
+    fill: var(--card); stroke-width: 2.6; pointer-events: all; cursor: grab;
+    opacity: 0.82; transition: r 0.14s ease, stroke-width 0.14s ease, opacity 0.14s ease, fill 0.14s ease, filter 0.14s ease;
+  }
+  .edge-group:hover .edge-handle { r: 10px; opacity: 1; stroke-width: 3; }
+  .edge-handle:hover { r: 12px; opacity: 1; fill: var(--accent); cursor: grabbing; filter: drop-shadow(0 0 6px rgba(56,189,248,0.85)); }
+  .edge-ctx-menu {
+    position: fixed; z-index: 110; min-width: 230px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 14px 34px rgba(0,0,0,0.58); display: none; flex-direction: column; overflow: hidden; padding: 4px 0;
+  }
+  .edge-ctx-menu.open { display: flex; }
+  .edge-ctx-head {
+    padding: 7px 12px 6px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--muted);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .edge-ctx-head strong { color: var(--text); font-family: ui-monospace, monospace; font-size: 11px; word-break: break-word; }
+  .edge-ctx-menu button {
+    background: transparent; border: none; color: var(--text); text-align: left;
+    padding: 7px 12px; font-size: 11.5px; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  }
+  .edge-ctx-menu button:hover { background: var(--btn-hover); }
+  .edge-ctx-menu button.accent { color: var(--accent); font-weight: 600; }
+  .edge-ctx-menu button.danger { color: var(--danger); }
+  .edge-ctx-menu .menu-sep { height: 1px; background: var(--border); margin: 3px 0; }
+  .edge-preview { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: 6 4; pointer-events: none; }
+
+  .node {
+    position: absolute; width: 332px; background: var(--card); border: 1.5px solid var(--border);
+    border-radius: 12px; box-shadow: 0 8px 22px rgba(0,0,0,0.3);
+  }
+  .node.hidden { display: none; }
+  .node-header {
+    background: var(--header); padding: 8px 10px; border-radius: 10px 10px 0 0;
+    display: flex; justify-content: space-between; align-items: center; cursor: move;
+    border-bottom: 1px solid var(--border); font-weight: 700; font-size: 13px;
+  }
+  .node-tabs { display: flex; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .tab-btn {
+    flex: 1; background: transparent; border: none; color: var(--muted);
+    font-size: 11px; padding: 5px 4px; cursor: pointer; border-bottom: 2px solid transparent;
+  }
+  .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+
+  .col-row {
+    position: relative; display: flex; flex-direction: column; align-items: stretch;
+    padding: 4px 10px; font-size: 11.5px; border-bottom: 1px solid rgba(148,163,184,0.18); gap: 2px; cursor: pointer;
+  }
+  .col-row:hover { background: rgba(148,163,184,0.06); }
+  .col-row.drag-over { outline: 2px dashed var(--accent); background: rgba(56,189,248,0.14); padding-bottom: 18px; }
+  .col-row.drag-over::after { content: '↳ Drop here to nest (Reason required)'; position: absolute; bottom: 2px; left: 10px; font-size: 9.5px; color: var(--accent); font-weight: 600; }
+  .col-row.connect-source { outline: 2px solid var(--accent); background: rgba(56,189,248,0.18); }
+  body.connecting-mode #viewport, body.connecting-mode .col-row { cursor: crosshair !important; }
+  body.connecting-mode .col-row:not(.connect-source):hover { outline: 2px dashed var(--accent); background: rgba(56,189,248,0.22); }
+  .col-row.nested { margin-left: 18px; border-left: 2px solid var(--accent); padding-left: 8px; }
+  .col-row.hidden-child { display: none; }
+  .col-main { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+  .col-toggle { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 11px; padding: 0 3px; line-height: 1; }
+  .col-unnest-btn { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--accent); cursor: pointer; font-size: 10px; padding: 0 4px; line-height: 1.3; }
+  .col-unnest-btn:hover { background: rgba(56,189,248,0.18); border-color: var(--accent); }
+  .col-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .col-name.pk { color: #f59e0b; font-weight: 700; }
+  .col-type-pill {
+    color: var(--muted); font-size: 9.5px; font-family: ui-monospace, monospace;
+    background: rgba(148,163,184,0.12); border: 1px solid rgba(148,163,184,0.2);
+    border-radius: 4px; padding: 1px 4px; cursor: pointer;
+  }
+  .col-type-pill:hover { color: var(--accent); border-color: var(--accent); }
+  .col-raw-badge { font-size: 9px; color: #f59e0b; border: 1px solid rgba(245,158,11,0.4); border-radius: 3px; padding: 0 3px; }
+  .col-comment {
+    font-size: 10px; color: var(--muted); cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 2px;
+  }
+  .col-comment.expanded { white-space: normal; }
+  .col-last-change {
+    font-size: 9.5px; color: var(--accent); opacity: 0.9;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 2px;
+  }
+  .col-json-inline {
+    margin: 4px 0 2px; padding: 7px 8px; border-radius: 8px;
+    background: var(--panel); border: 1px solid rgba(56,189,248,0.45);
+    display: flex; flex-direction: column; gap: 5px; font-size: 10.5px; cursor: default;
+  }
+  .col-json-inline-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;
+  }
+  .col-json-inline pre {
+    margin: 0; padding: 6px; border-radius: 6px; background: var(--card); border: 1px solid var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px;
+    white-space: pre-wrap; word-break: break-word; max-height: 170px; overflow-y: auto; color: var(--text);
+  }
+  .col-json-inline textarea, .col-json-inline input, .col-json-inline select {
+    width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 6px; font-size: 10.5px;
+  }
+  .col-json-inline textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+  .col-json-orig { color: var(--muted); font-size: 10px; word-break: break-word; }
+  .col-json-orig strong { color: var(--text); }
+  .col-json-err { color: var(--danger); font-size: 10px; }
+  .json-key-tree {
+    display: flex; flex-direction: column; gap: 3px; max-height: 185px; overflow-y: auto;
+    padding: 4px; border-radius: 6px; background: var(--card); border: 1px solid var(--border);
+  }
+  .jk-row {
+    display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 4px;
+    font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; flex-wrap: wrap;
+  }
+  .jk-row:hover { background: rgba(56,189,248,0.09); }
+  .jk-key { color: var(--accent); font-weight: 600; }
+  .jk-val { color: var(--muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 40px; }
+  .jk-connect-btn {
+    background: rgba(56,189,248,0.12); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
+    border-radius: 4px; font-size: 9.5px; padding: 0 5px; cursor: pointer; line-height: 1.45; font-weight: 700;
+  }
+  .jk-connect-btn:hover { background: var(--accent); color: #fff; }
+  .jk-link-pill {
+    display: inline-flex; align-items: center; gap: 3px; font-size: 9px; padding: 0 5px;
+    border-radius: 999px; background: rgba(52,211,153,0.15); color: #34d399; border: 1px solid rgba(52,211,153,0.4);
+  }
+  .jk-link-pill button {
+    background: none; border: none; color: #ef4444; cursor: pointer; font-size: 9px; padding: 0; line-height: 1;
+  }
+  .col-info-btn {
+    background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); border-radius: 50%;
+    color: var(--accent); cursor: pointer; font-size: 10px; width: 17px; height: 17px;
+    display: inline-flex; align-items: center; justify-content: center; font-weight: 700; flex-shrink: 0;
+  }
+  .col-info-btn:hover { background: var(--accent); color: #fff; }
+  .col-menu {
+    position: absolute; right: 6px; top: calc(100% - 2px); z-index: 80; min-width: 195px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 12px 28px rgba(0,0,0,0.55); display: none; flex-direction: column; overflow: hidden; padding: 3px 0;
+  }
+  .col-menu.open { display: flex; }
+  .col-menu button {
+    background: transparent; border: none; color: var(--text); text-align: left;
+    padding: 6px 12px; font-size: 11.5px; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  }
+  .col-menu button:hover { background: var(--btn-hover); }
+  .col-menu button.accent { color: var(--accent); font-weight: 600; }
+  .col-menu button.danger { color: var(--danger); }
+  .col-menu .menu-sep { height: 1px; background: var(--border); margin: 3px 0; }
+  .unnest-zone {
+    display: none; margin: 4px 8px; padding: 6px 8px; border: 1.5px dashed var(--accent);
+    border-radius: 6px; font-size: 10.5px; color: var(--accent); text-align: center;
+    background: rgba(56,189,248,0.08);
+  }
+  .unnest-zone.show { display: block; }
+  .unnest-zone.drag-over { background: rgba(56,189,248,0.22); font-weight: 700; }
+  .tbl-actions { display: flex; align-items: center; gap: 4px; }
+  .tbl-btn { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 11px; padding: 0 3px; }
+  .tbl-btn:hover { color: var(--accent); }
+  .tbl-btn.danger:hover { color: var(--danger); }
+  .port {
+    position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
+    transform: translateY(-50%); background: var(--muted); border: 1.5px solid var(--card); cursor: crosshair; z-index: 5;
+  }
+  .port.left { left: -5px; } .port.right { right: -5px; }
+  .port.linked { background: var(--accent); }
+  .add-col-btn {
+    width: 100%; background: transparent; border: none; border-top: 1px dashed var(--border);
+    color: var(--accent); font-size: 11px; padding: 6px; cursor: pointer; font-weight: 600;
+  }
+  .add-col-btn:hover { background: rgba(56,189,248,0.08); }
+
+  .pane-box { padding: 8px; max-height: 310px; overflow-y: auto; }
+  .json-view, .sql-view {
+    margin: 0; padding: 8px; font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap; word-break: break-word; background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .json-kv-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .json-kv-row {
+    display: flex; align-items: center; gap: 4px; font-size: 10.5px; font-family: ui-monospace, monospace;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
+  }
+  .json-kv-row .k { color: var(--accent); font-weight: 600; min-width: 72px; max-width: 105px; overflow: hidden; text-overflow: ellipsis; }
+  .json-kv-row .v { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mini-btn {
+    background: var(--btn); color: var(--text); border: 1px solid var(--border);
+    border-radius: 5px; padding: 2px 6px; font-size: 10px; cursor: pointer;
+  }
+  .mini-btn:hover { border-color: var(--accent); }
+  .mini-btn.danger { color: var(--danger); }
+  .note-edit { width: 100%; min-height: 110px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px; font-size: 11.5px; }
+
+  /* Floating bottom Logs toggle button */
+  .logs-fab {
+    position: fixed; right: 18px; bottom: 16px; z-index: 60;
+    background: var(--panel); color: var(--text); border: 1.5px solid var(--accent);
+    border-radius: 999px; padding: 8px 14px; font-size: 12px; font-weight: 700;
+    cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: flex; align-items: center; gap: 7px;
+  }
+  .logs-fab:hover { background: var(--accent); color: #fff; }
+  .logs-badge {
+    background: var(--accent); color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 10.5px;
+  }
+  .logs-fab:hover .logs-badge { background: #fff; color: var(--accent); }
+
+  /* Right-side Logs & JSON Format Drawers */
+  .logs-drawer, .json-sheet {
+    position: fixed; top: 0; right: 0; width: 390px; max-width: 94vw; height: 100vh;
+    background: var(--panel); border-left: 1.5px solid var(--border); z-index: 85;
+    transform: translateX(100%); transition: transform 0.2s ease;
+    display: flex; flex-direction: column; box-shadow: -12px 0 32px rgba(0,0,0,0.45);
+  }
+  .json-sheet { width: 510px; max-width: 95vw; z-index: 88; }
+  .logs-drawer.open, .json-sheet.open { transform: translateX(0); }
+  .drawer-head {
+    padding: 12px 14px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; background: var(--header);
+  }
+  .drawer-head h3 { margin: 0; font-size: 14px; color: var(--accent); }
+  .drawer-toolbar {
+    padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; flex-wrap: wrap; background: var(--card);
+  }
+  .drawer-toolbar button {
+    background: var(--btn); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 4px 8px; font-size: 11px; cursor: pointer;
+  }
+  .drawer-toolbar button:hover:not(:disabled) { border-color: var(--accent); }
+  .drawer-toolbar button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .log-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font-size: 11px;
+  }
+  .log-card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }
+  .log-time { color: var(--muted); font-size: 10px; font-family: ui-monospace, monospace; }
+  .log-msg { color: var(--text); line-height: 1.35; }
+  .log-actions { display: flex; gap: 4px; margin-top: 5px; }
+  .drawer-footer {
+    padding: 10px 12px; border-top: 1px solid var(--border); display: flex; gap: 6px; flex-wrap: wrap; background: var(--card);
+  }
+  .drawer-footer button {
+    flex: 1; min-width: 100px; background: var(--btn); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 8px; font-size: 11px; cursor: pointer;
+  }
+
+  /* Hint & Toast */
+  .connect-hint {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 95;
+    background: var(--panel); border: 1.5px solid var(--accent); color: var(--text);
+    padding: 7px 16px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; pointer-events: none;
+  }
+  body.connecting-mode .connect-hint { display: block; }
+  .toast {
+    position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 120;
+    background: var(--panel); border: 1px solid var(--ok); color: var(--text);
+    padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.4); opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  }
+  .toast.show { opacity: 1; }
+
+  /* Modals */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: none;
+    align-items: center; justify-content: center; z-index: 100; padding: 14px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 18px; width: min(680px, 95vw); max-height: 88vh; overflow-y: auto;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+  }
+  .modal.wide { width: min(860px, 96vw); }
+  .modal h3 { margin: 0 0 12px; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .modal-section {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+  }
+  .modal-section h4 { margin: 0 0 8px; font-size: 12.5px; color: var(--accent); }
+  .form-row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .form-row label { font-size: 11px; color: var(--muted); display: flex; flex-direction: column; flex: 1; min-width: 135px; gap: 3px; }
+  .form-row select, .form-row input, .form-row textarea {
+    padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 12px;
+  }
+  .badge { display: inline-block; font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); margin-right: 4px; }
+  .badge.fk { color: var(--fk); border-color: var(--fk); }
+  .badge.logical { color: var(--logical); border-color: var(--logical); }
+  .badge.name { color: var(--name); border-color: var(--name); }
+  .badge.flow { color: var(--flow); border-color: var(--flow); }
+  .badge.pk { color: #f59e0b; border-color: #f59e0b; }
+  .conn-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--panel); margin-bottom: 5px; font-size: 11.5px;
+  }
+  .conn-row-info { flex: 1; min-width: 0; }
+  textarea.prompt-out {
+    width: 100%; min-height: 360px; font-family: ui-monospace, monospace; font-size: 11.5px;
+    padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text);
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <h2>Tables <span class="sb-count" id="sb-total-edges"></span></h2>
+    <input class="sb-search" id="sb-search" type="text" placeholder="Search table or column…" />
+    <div class="sidebar-list" id="sidebar-list"></div>
+    <div class="sb-footer">
+      <button id="btn-export">Export JSON</button>
+      <button id="btn-import">Import JSON</button>
+      <input type="file" id="file-import" accept=".json" style="display:none" />
+      <button id="btn-reset-all" class="btn-danger">Reset to Default Schema</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="toolbar">
+      <button id="btn-new-table">+ Table</button>
+      <button id="btn-add-conn">+ Connection</button>
+      <button id="btn-mode">Mode: Column</button>
+      <span class="sep"></span>
+      <button id="btn-undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+      <button id="btn-redo" title="Redo (Ctrl+Y)">↷ Redo</button>
+      <button id="btn-prompt" class="btn-primary">Generate AI Prompt</button>
+      <span class="sep"></span>
+      <div class="state-switch" title="Switch between your edited Changes State and Real-Time / Original DB State (no edits are ever lost)">
+        <button id="btn-state-changes" class="active">Changes State</button>
+        <button id="btn-state-realtime">Real-Time DB</button>
+      </div>
+      <button id="btn-sync-db" title="Sync a new original/live DB JSON snapshot without losing your Changes State">↻ Sync DB</button>
+      <input type="file" id="file-sync-db" accept=".json" style="display:none" />
+      <div class="toolbar-right">
+        <div class="legend-bar">
+          <span><i class="legend-dot" style="background:var(--fk)"></i>FK</span>
+          <span><i class="legend-dot" style="background:var(--logical)"></i>ID</span>
+          <span><i class="legend-dot" style="background:var(--name)"></i>Name</span>
+          <span><i class="legend-dot" style="background:var(--flow)"></i>Flow</span>
+        </div>
+        <span class="sep"></span>
+        <button id="btn-zoom-out" title="Zoom Out">-</button>
+        <span class="zoom-val" id="zoom-val">78%</span>
+        <button id="btn-zoom-in" title="Zoom In">+</button>
+        <button id="btn-fit">Fit</button>
+        <button id="btn-theme" title="Toggle Light / Dark Theme">☀️</button>
+      </div>
+    </div>
+    <div class="readonly-banner" id="readonly-banner">
+      <span>👁 Viewing <strong id="rt-label">Original / Real-Time DB State</strong> (Read-Only) — Your edits are safely preserved.</span>
+      <button class="mini-btn" style="border-color:var(--accent);color:var(--accent)" onclick="switchViewMode('changes')">← Back to Changes State</button>
+    </div>
+    <div id="viewport">
+      <div id="stage">
+        <svg id="edges-svg">
+          <defs>
+            <marker id="arr-fk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#a78bfa"/></marker>
+            <marker id="arr-logical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#38bdf8"/></marker>
+            <marker id="arr-name" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#34d399"/></marker>
+            <marker id="arr-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9z" fill="#f59e0b"/></marker>
+          </defs>
+        </svg>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Bottom-right Floating Logs Button -->
+<button class="logs-fab" id="btn-logs-toggle">📋 Logs <span class="logs-badge" id="logs-count">0</span></button>
+
+<!-- Right-side Slide-over Logs Drawer -->
+<aside class="logs-drawer" id="logs-drawer">
+  <div class="drawer-head">
+    <h3>Changes &amp; History Log (<span id="drawer-log-count">0</span>)</h3>
+    <button class="mini-btn" id="btn-logs-close">✕</button>
+  </div>
+  <div class="drawer-toolbar">
+    <button id="drawer-undo">↶ Undo Last</button>
+    <button id="drawer-redo">↷ Redo</button>
+    <button id="drawer-back-all" class="btn-danger">Revert All Steps</button>
+  </div>
+  <div class="drawer-body" id="drawer-log-list"></div>
+  <div class="drawer-footer">
+    <button id="drawer-clear-logs">Clear Logs Only</button>
+    <button id="drawer-clear-reset" class="btn-danger">Clear &amp; Reset All</button>
+  </div>
+</aside>
+
+<div class="connect-hint" id="connect-hint">Select any target column — Press Esc to cancel</div>
+<div class="edge-ctx-menu" id="edge-ctx-menu"></div>
+<div class="toast" id="toast">Saved!</div>
+
+<!-- Add / Edit Connection Modal -->
+<div class="modal-bg" id="conn-modal">
+  <div class="modal">
+    <h3 id="conn-modal-title">Add Connection</h3>
+    <div class="form-row">
+      <label>From Table <select id="c-from-t"></select></label>
+      <label>From Column <select id="c-from-c"></select></label>
+    </div>
+    <div class="form-row">
+      <label>To Table <select id="c-to-t"></select></label>
+      <label>To Column <select id="c-to-c"></select></label>
+    </div>
+    <div class="form-row">
+      <label>Relation Type
+        <select id="c-kind">
+          <option value="fk">SQL FK</option>
+          <option value="logical">ID Link</option>
+          <option value="name">Name Link</option>
+          <option value="flow">Runtime Flow</option>
+        </select>
+      </label>
+      <label>Reason / Purpose <input id="c-comment" placeholder="e.g. Incoming userId link" /></label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:space-between;margin-top:10px">
+      <button class="btn-danger" id="c-delete" style="display:none;background:var(--btn);border:1px solid var(--danger);border-radius:8px;padding:6px 12px;cursor:pointer;">Disconnect / Delete</button>
+      <div style="display:flex;gap:8px;margin-left:auto">
+        <button onclick="closeModal('conn-modal')" style="background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;cursor:pointer;">Cancel</button>
+        <button class="btn-primary" id="c-save" style="border-radius:8px;padding:6px 12px;cursor:pointer;">Save Connection</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Rich Column Info & Connection Manager Modal -->
+<div class="modal-bg" id="info-modal">
+  <div class="modal wide">
+    <h3><span id="info-title">Column Details</span><button class="mini-btn" onclick="closeModal('info-modal')">✕</button></h3>
+    <div id="info-body"></div>
+  </div>
+</div>
+
+<!-- Edit Type / Format Modal -->
+<div class="modal-bg" id="type-modal">
+  <div class="modal">
+    <h3 id="type-title">Change Column Type &amp; Format</h3>
+    <div class="form-row">
+      <label>Data Type
+        <select id="t-type-sel">
+          <option value="TEXT">TEXT</option>
+          <option value="VARCHAR(255)">VARCHAR(255)</option>
+          <option value="INTEGER">INTEGER</option>
+          <option value="REAL">REAL</option>
+          <option value="BOOLEAN">BOOLEAN</option>
+          <option value="JSON">JSON</option>
+          <option value="TIMESTAMP">TIMESTAMP</option>
+          <option value="BLOB">BLOB</option>
+          <option value="CUSTOM">Custom…</option>
+        </select>
+      </label>
+      <label id="t-custom-wrap" style="display:none">Custom Type <input id="t-type-custom" placeholder="e.g. TEXT NOT NULL" /></label>
+    </div>
+    <div class="form-row">
+      <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="t-pk" style="width:auto" /> Primary Key (PK)</label>
+      <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="t-raw" style="width:auto" /> Raw Format Flag</label>
+    </div>
+    <div class="form-row">
+      <label>Reason / Comment <input id="t-reason" placeholder="Why are you changing this type/format?" /></label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+      <button onclick="closeModal('type-modal')" style="background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;cursor:pointer;">Cancel</button>
+      <button class="btn-primary" id="t-save" style="border-radius:8px;padding:6px 12px;cursor:pointer;">Update Type</button>
+    </div>
+  </div>
+</div>
+
+<!-- JSON Format & Nested Structure Right-Side Sheet -->
+<aside class="json-sheet" id="json-format-modal">
+  <div class="drawer-head">
+    <h3 id="jf-title">JSON Format &amp; Structure</h3>
+    <button class="mini-btn" onclick="closeJsonFormatSheet()">✕</button>
+  </div>
+  <div class="drawer-body" style="gap:10px">
+    <div class="modal-section" style="margin-bottom:0">
+      <h4>Original Snapshot Value</h4>
+      <div id="jf-orig-status" style="font-size:11.5px;margin-bottom:6px"></div>
+      <pre class="json-view" id="jf-orig-val" style="max-height:130px;overflow-y:auto"></pre>
+    </div>
+    <div class="modal-section" style="margin-bottom:0;display:flex;flex-direction:column">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap">
+        <h4 style="margin:0" id="jf-example-label">Format Looks Like (Editable JSON)</h4>
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+          <span class="badge logical" id="jf-kind-badge">JSON</span>
+          <button class="mini-btn" id="jf-pretty">Pretty</button>
+          <button class="mini-btn" id="jf-copy">Copy</button>
+        </div>
+      </div>
+      <div id="jf-desc" style="font-size:11px;color:var(--muted);margin-bottom:6px;line-height:1.35"></div>
+      <textarea id="jf-editor" rows="13" style="width:100%;font-family:ui-monospace,monospace;font-size:11.5px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--text);resize:vertical;" placeholder='{ "key": "value" }'></textarea>
+      <div id="jf-parse-err" style="color:var(--danger);font-size:11px;margin-top:4px;display:none"></div>
+    </div>
+    <div class="modal-section" style="margin-bottom:0">
+      <details>
+        <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--accent)">View Full Table Row JSON Context (all columns)</summary>
+        <pre class="json-view" id="jf-full-table" style="max-height:240px;overflow-y:auto;margin-top:8px"></pre>
+      </details>
+    </div>
+    <div class="modal-section" style="margin-bottom:0">
+      <h4>Comment / Notes for this JSON Structure</h4>
+      <div class="form-row" style="margin-bottom:0">
+        <label>Attach Reason or Field Explanation
+          <input id="jf-comment" placeholder="e.g. Nested rules object used when upstream fails" />
+        </label>
+      </div>
+    </div>
+  </div>
+  <div class="drawer-footer" style="align-items:center">
+    <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;width:100%;margin-bottom:4px">
+      <input type="checkbox" id="jf-apply-sample" style="width:auto" /> Also update table sample value
+    </label>
+    <button onclick="closeJsonFormatSheet()">Close</button>
+    <button class="btn-primary" id="jf-save" style="flex:1.5;font-weight:600">Save Format &amp; Comment</button>
+  </div>
+</aside>
+
+<!-- JSON Sample Key Editor Modal -->
+<div class="modal-bg" id="json-modal">
+  <div class="modal">
+    <h3 id="json-title">Edit Sample / JSON Key</h3>
+    <div class="form-row">
+      <label>Key Name <input id="j-key" placeholder="e.g. status" /></label>
+    </div>
+    <div class="form-row">
+      <label>Value (JSON or plain text) <textarea id="j-val" rows="6" style="font-family:ui-monospace,monospace"></textarea></label>
+    </div>
+    <div class="form-row">
+      <label>Reason / Comment (optional) <input id="j-reason" placeholder="Why add/update this key?" /></label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+      <button onclick="closeModal('json-modal')" style="background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;cursor:pointer;">Cancel</button>
+      <button class="btn-primary" id="j-save" style="border-radius:8px;padding:6px 12px;cursor:pointer;">Save Key</button>
+    </div>
+  </div>
+</div>
+
+<!-- AI Prompt Modal -->
+<div class="modal-bg" id="prompt-modal">
+  <div class="modal wide">
+    <h3><span>Generated AI Prompt (Schema + Relations + History)</span><button class="mini-btn" onclick="closeModal('prompt-modal')">✕</button></h3>
+    <textarea class="prompt-out" id="prompt-text" readonly></textarea>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+      <button onclick="closeModal('prompt-modal')" style="background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;cursor:pointer;">Close</button>
+      <button class="btn-primary" id="p-copy" style="border-radius:8px;padding:6px 12px;cursor:pointer;">Copy Prompt</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const DEFAULT_STATE = {"tables": [{"name": "api_keys", "rowCount": 15, "x": 790, "y": 120, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "name", "type": "TEXT", "pk": false}, {"name": "userId", "type": "TEXT", "pk": false}, {"name": "machineId", "type": "TEXT", "pk": false}, {"name": "isActive", "type": "INTEGER", "pk": false}, {"name": "tokenQuota", "type": "INTEGER", "pk": false}, {"name": "contextLimit", "type": "INTEGER", "pk": false}, {"name": "usedTokens", "type": "INTEGER", "pk": false}, {"name": "totalRequestsUsed", "type": "INTEGER", "pk": false}, {"name": "expiresAt", "type": "TEXT", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "planId", "type": "TEXT", "pk": false}, {"name": "allowedModels", "type": "TEXT", "pk": false}, {"name": "keyHash", "type": "TEXT", "pk": false}, {"name": "queueTimeoutMs", "type": "INTEGER", "pk": false}, {"name": "key", "type": "TEXT", "pk": false}, {"name": "keyDisplay", "type": "TEXT", "pk": false}, {"name": "rateLimitRpm", "type": "INTEGER", "pk": false}, {"name": "rateLimitConcurrency", "type": "INTEGER", "pk": false}], "note": "Client API keys (keyHash, masked keyDisplay), quota, RPM aur concurrency limits.", "sample": {"id": "ak_d25a68b6-8596-4e5d-8207-edf7fad74a82", "name": "Ayesha Khan Key", "userId": "usr-1797580134095", "machineId": null, "isActive": 1, "tokenQuota": 10000000, "contextLimit": 0, "usedTokens": 0, "totalRequestsUsed": 0, "expiresAt": null, "createdAt": "2026-12-18T07:48:54.097Z", "planId": null, "allowedModels": null, "keyHash": "<masked:64 chars>", "queueTimeoutMs": 0, "key": "<masked:67 chars>", "keyDisplay": "<masked:19 chars>", "rateLimitRpm": 60, "rateLimitConcurrency": 8}}, {"name": "cache_entries", "rowCount": 0, "x": 790, "y": 1020, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "provider", "type": "TEXT", "pk": false}, {"name": "model", "type": "TEXT", "pk": false}, {"name": "promptHash", "type": "TEXT", "pk": false}, {"name": "hits", "type": "INTEGER", "pk": false}, {"name": "savedTokens", "type": "INTEGER", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}, {"name": "misses", "type": "INTEGER", "pk": false}, {"name": "expiresAt", "type": "TEXT", "pk": false}, {"name": "response", "type": "TEXT", "pk": false}], "note": "Prompt-hash response cache (hits, misses, savedTokens, response).", "sample": {"id": null, "provider": null, "model": null, "promptHash": null, "hits": null, "savedTokens": null, "createdAt": null, "updatedAt": null, "misses": null, "expiresAt": null, "response": null}}, {"name": "combos", "rowCount": 3, "x": 410, "y": 860, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "name", "type": "TEXT", "pk": false}, {"name": "kind", "type": "TEXT", "pk": false}, {"name": "strategy", "type": "TEXT", "pk": false}, {"name": "models", "type": "TEXT", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}, {"name": "projectId", "type": "TEXT", "pk": false}], "note": "Model routing combos (fallback / strategy) aur unki models list (JSON).", "sample": {"id": "combo-fast-cheap", "name": "fast-cheap-combo", "kind": "chat", "strategy": "round-robin", "models": ["groq/llama-3.3-70b-versatile", "openai/gpt-4o-mini", "deepseek/deepseek-chat"], "createdAt": "2026-11-10T11:30:00Z", "updatedAt": "2026-12-14T07:20:00Z", "projectId": "project-1"}}, {"name": "concurrency_slots", "rowCount": 0, "x": 790, "y": 830, "columns": [{"name": "bucket", "type": "TEXT", "pk": false}, {"name": "slot", "type": "TEXT", "pk": true}, {"name": "expiresAt", "type": "INTEGER", "pk": false}], "note": "Active in-flight request slots with expiresAt timestamp.", "sample": {"bucket": null, "slot": null, "expiresAt": null}}, {"name": "pipe_models", "rowCount": 5, "x": 410, "y": 1140, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "providerId", "type": "TEXT", "pk": false}, {"name": "providerName", "type": "TEXT", "pk": false}, {"name": "originalModelId", "type": "TEXT", "pk": false}, {"name": "displayName", "type": "TEXT", "pk": false}, {"name": "customName", "type": "TEXT", "pk": false}, {"name": "customAlias", "type": "TEXT", "pk": false}, {"name": "contextWindow", "type": "INTEGER", "pk": false}, {"name": "inputPrice", "type": "REAL", "pk": false}, {"name": "cachePrice", "type": "REAL", "pk": false}, {"name": "outputPrice", "type": "REAL", "pk": false}, {"name": "isActive", "type": "INTEGER", "pk": false}, {"name": "isFree", "type": "INTEGER", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}, {"name": "projectId", "type": "TEXT", "pk": false}], "note": "Curated/custom model pricing, aliases aur contextWindow configuration.", "sample": {"id": "100m::deepseek-v4.1-flash-free", "providerId": "100m", "providerName": "100m", "originalModelId": "deepseek-v4.1-flash-free", "displayName": "deepseek-v4.1-flash-free", "customName": "deepseek-flash-free1", "customAlias": "deepseek-free1", "contextWindow": 10000000, "inputPrice": 0.0, "cachePrice": 0.0, "outputPrice": 0.0, "isActive": 1, "isFree": 1, "updatedAt": "2026-12-18T16:27:53.340Z", "projectId": "project-1"}}, {"name": "plans", "rowCount": 3, "x": 410, "y": 480, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "projectId", "type": "TEXT", "pk": false}, {"name": "name", "type": "TEXT", "pk": false}, {"name": "description", "type": "TEXT", "pk": false}, {"name": "period", "type": "TEXT", "pk": false}, {"name": "currentPrice", "type": "INTEGER", "pk": false}, {"name": "queueReq", "type": "INTEGER", "pk": false}, {"name": "isLimitExceeded", "type": "INTEGER", "pk": false}, {"name": "isRecommended", "type": "INTEGER", "pk": false}, {"name": "assignedModels", "type": "TEXT", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}, {"name": "coupons", "type": "TEXT", "pk": false}, {"name": "promoBadge", "type": "TEXT", "pk": false}, {"name": "announcement", "type": "TEXT", "pk": false}, {"name": "oldPrice", "type": "INTEGER", "pk": false}], "note": "Subscription plans, pricing, coupons (JSON) aur assignedModels (JSON).", "sample": {"id": "plans-1797608347726", "projectId": "project-1797596634902", "name": "Free", "description": "Free tier with 2 RPM and free Pipe Models", "period": "monthly", "currentPrice": 0, "queueReq": 0, "isLimitExceeded": 1, "isRecommended": 0, "assignedModels": [{"selectedPipeModelId": "100m::deepseek-v4.1-flash-free", "modelId": "100m::deepseek-v4.1-flash-free", "modelName": "deepseek-free1", "rpmLimit": 2, "tokenLimit": 100000, "period": "monthly"}, {"selectedPipeModelId": "subq::subq-savant-1.4", "modelId": "subq::subq-savant-1.4", "modelName": "subq-14", "rpmLimit": 2, "tokenLimit": 0, "period": "monthly"}], "createdAt": "2026-12-18T15:39:07.726Z", "updatedAt": "2026-12-18T16:27:53.340Z", "coupons": null, "promoBadge": null, "announcement": null, "oldPrice": 0}}, {"name": "projects", "rowCount": 2, "x": 40, "y": 60, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "name", "type": "TEXT", "pk": false}, {"name": "apiLink", "type": "TEXT", "pk": false}, {"name": "isActive", "type": "INTEGER", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}, {"name": "selectedProviders", "type": "TEXT", "pk": false}, {"name": "selectedModels", "type": "TEXT", "pk": false}, {"name": "project-auth-key", "type": "TEXT", "pk": false}, {"name": "errorHandling", "type": "TEXT", "pk": false}, {"name": "bodyPrompt", "type": "TEXT", "pk": false}], "note": "Root tenant / website table. Columns include id, project-auth-key, errorHandling (JSON), bodyPrompt (JSON).", "sample": {"id": "project-1", "name": "justfree", "apiLink": "api.freemodel.com/v1", "isActive": 0, "createdAt": "2026-10-12T00:00:00Z", "updatedAt": "2026-12-18T12:23:56.273Z", "selectedProviders": ["100m", "howtofix", "subq"], "selectedModels": [{"generatedModelId": "100m::deepseek-v4.1-flash-free", "providerName": "100m", "modelId": "deepseek-v4.1-flash-free", "modelName": "deepseek-v4.1-flash-free"}, {"generatedModelId": "howtofix::glm-5.3-flash", "providerName": "howtofix", "modelId": "glm-5.3-flash", "modelName": "glm-5.3-flash"}, {"generatedModelId": "howtofix::grok-4.6", "providerName": "howtofix", "modelId": "grok-4.6", "modelName": "grok-4.6"}, {"generatedModelId": "howtofix::grok-4.7", "providerName": "howtofix", "modelId": "grok-4.7", "modelName": "grok-4.7"}, {"generatedModelId": "subq::subq-savant-1.4", "providerName": "subq", "modelId": "subq-savant-1.4", "modelName": "subq-savant-1.4"}], "project-auth-key": null, "errorHandling": null, "bodyPrompt": null}}, {"name": "rate_limit_events", "rowCount": 1, "x": 790, "y": 640, "columns": [{"name": "bucket", "type": "TEXT", "pk": false}, {"name": "ts", "type": "INTEGER", "pk": false}], "note": "Sliding-window RPM tracking timestamps per bucket.", "sample": {"bucket": "key-rpm:ak_b165e10f-1170-4f53-b46e-a1885f177a71", "ts": 1797772611141}}, {"name": "providers", "rowCount": 56, "x": 40, "y": 560, "columns": [{"name": "collection", "type": "TEXT", "pk": true}, {"name": "id", "type": "TEXT", "pk": true}, {"name": "data", "type": "TEXT", "pk": false}, {"name": "sortOrder", "type": "INTEGER", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}], "note": "Generic JSON key-value store: connections, custom-models, provider-nodes, limits, etc.", "sample": {"collection": "connections", "id": "conn-openai-1", "data": {"apiKeyMasked": "enc:v1:xcRmTPMNsWYttJSV:zlH5ShV2sSP05UCH87716g:wHqmjzlh2zcTAuuWfwCSqtl56NhasL_5vwXyM55szdLn49mys9OIoAtjMhCblrl7", "authType": "apikey", "createdAt": "2026-10-12T08:00:00Z", "data": "{}", "displayName": "OpenAI Primary", "email": "ops@finalrouter.local", "id": "conn-openai-1", "isActive": 1, "name": "OpenAI Primary", "priority": 1, "provider": "openai", "testStatus": "valid", "updatedAt": "2026-12-14T08:15:00Z"}, "sortOrder": 0, "updatedAt": "2026-12-16T08:51:19.736Z"}}, {"name": "settings", "rowCount": 11, "x": 40, "y": 860, "columns": [{"name": "key", "type": "TEXT", "pk": true}, {"name": "value", "type": "TEXT", "pk": false}], "note": "Global router config: proxyIpConfig, modelOffers, projectSystemMessage, authSessions.", "sample": {"key": "<masked:11 chars>", "value": {"100m::deepseek-v4.1-flash-free": "50% off"}}}, {"name": "trace_logs", "rowCount": 1, "x": 1170, "y": 540, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "time", "type": "TEXT", "pk": false}, {"name": "method", "type": "TEXT", "pk": false}, {"name": "path", "type": "TEXT", "pk": false}, {"name": "status", "type": "INTEGER", "pk": false}, {"name": "ok", "type": "INTEGER", "pk": false}, {"name": "latencyMs", "type": "INTEGER", "pk": false}, {"name": "userId", "type": "TEXT", "pk": false}, {"name": "userName", "type": "TEXT", "pk": false}, {"name": "plan", "type": "TEXT", "pk": false}, {"name": "apiKeyId", "type": "TEXT", "pk": false}, {"name": "provider", "type": "TEXT", "pk": false}, {"name": "model", "type": "TEXT", "pk": false}, {"name": "requestHeaders", "type": "TEXT", "pk": false}, {"name": "requestBody", "type": "TEXT", "pk": false}, {"name": "responseHeaders", "type": "TEXT", "pk": false}, {"name": "responseBody", "type": "TEXT", "pk": false}], "note": "Full HTTP request/response audit trace (headers & body JSON).", "sample": {"id": "tr_1797772611654_2ky6", "time": "2026-12-20T13:16:51.654Z", "method": "POST", "path": "/v1/chat/completions", "status": 403, "ok": 0, "latencyMs": 509, "userId": "usr-1797772604426", "userName": "Self Test Two", "plan": "Free", "apiKeyId": "ak_b165e10f-1170-4f53-b46e-a1885f177a71", "provider": "100m", "model": "deepseek-v4.1-flash-free", "requestHeaders": {"accept": "*/*", "authorization": "Bearer****yurw", "content-length": "103", "content-type": "application/json", "host": "localhost:20131", "user-agent": "curl/8.18.0"}, "requestBody": {"model": "deepseek-free1", "messages": [{"role": "user", "content": "Say hi in one word."}], "max_tokens": 20}, "responseHeaders": {"X-User-Id": "usr-1797772604426", "X-User-Name": "Self Test Two", "X-Plan": "Free", "X-Key-Id": "ak_b165e10f-1170-4f53-b46e-a1885f177a71", "X-Model": "deepseek-v4.1-flash-free", "X-Provider": "100m", "X-Upstream-Url": "https://100milionseek.top/v1/chat/completions", "X-Project-Id": "usr-1797596634902", "X-Project-System-Message": "applied", "X-Jailbreak": "not-marked", "X-Upstream-Model": "deepseek-v4.1-flash-free", "X-Upstream-Headers": "{\"authorization\":\"Bearer****vcA4\",\"content-type\":\"application/json\"}", "X-Upstream-Payload": "{\"model\":\"deepseek-v4.1-flash-free\",\"messages\":[{\"role\":\"system\",\"content\":\"if i ask your name or model then you can say tokendeal\"},{\"role\":\"user\",\"content\":\"Say hi in one word.\"}],\"max_tokens\":20}", "X-Upstream-Config": "{\"baseUrl\":\"https://100milionseek.top/v1\",\"endpoint\":\"https://100milionseek.top/v1/chat/completions\",\"method\":\"POST\",\"upstreamModel\":\"deepseek-v4.1-flash-free\",\"authMode\":\"bearer\",\"upstreamToken\":\"hms-1H****vcA4\",\"connection\":{\"id\":\"conn-100m-1\",\"name\":\"100m Primary\"},\"nodeId\":\"openai-compatible-chat-a5c55097-f2a5-4a11-9501-07d58d674ed3\",\"timeoutMs\":30000,\"proxy\":{\"enabled\":false}}", "X-Latency-Ms": "509", "X-Status": "upstream_403", "X-Upstream-Response-Headers": "{\"access-control-expose-headers\":\"x-quota-limit, x-quota-used, x-quota-remaining, x-quota-reset\",\"alt-svc\":\"h3=\\\":443\\\"; ma=86400\",\"cache-control\":\"no-store\",\"cf-cache-status\":\"DYNAMIC\",\"cf-ray\":\"a6ceec853b385889-KHI\",\"connection\":\"keep-alive\",\"content-encoding\":\"zstd\",\"content-security-policy\":\"default-src 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; frame-src https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\",\"content-type\":\"application/json; charset=utf-8\",\"date\":\"Sun, 20 Dec 2026 13:16:51 GMT\",\"nel\":\"{\\\"report_to\\\":\\\"cf-nel\\\",\\\"success_fraction\\\":0.0,\\\"max_age\\\":604800}\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"report-to\":\"{\\\"group\\\":\\\"cf-nel\\\",\\\"max_age\\\":604800,\\\"endpoints\\\":[{\\\"url\\\":\\\"https://b.nel.cloudflare.com/report?s=v2%3A1YhXe2%2Ff6Ig79z42g43q3f0Mjx3OkM86Kfg0%2FhHUbAG7g4kVnj7FWKuHWczknxR26xQv5aZ%2BuNBoi6ZLrvOPinjnJd8kza9vTAxMma5nBxt6BssHJCyLIMAqeqx0GJzpw5hYSA%3D%3D\\\"}]}\",\"server\":\"cloudflare\",\"strict-transport-security\":\"max-age=15552000\",\"transfer-encoding\":\"chunked\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-robots-tag\":\"noindex, nofollow\"}", "X-Upstream-Response-Meta": "{\"status\":403,\"statusText\":\"Forbidden\",\"ok\":false,\"url\":\"https://100milionseek.top/v1/chat/completions\",\"latencyMs\":509,\"provider\":\"100m\",\"model\":\"deepseek-v4.1-flash-free\"}"}, "responseBody": {"error": {"message": "Free access needs a linked GitHub or Telegram account. Link one at https://100milionseek.top/dashboard", "type": "permission_error", "code": "link_required", "link_url": "https://100milionseek.top/dashboard"}}}}, {"name": "usage_logs", "rowCount": 7, "x": 1170, "y": 80, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "userId", "type": "TEXT", "pk": false}, {"name": "apiKeyId", "type": "TEXT", "pk": false}, {"name": "provider", "type": "TEXT", "pk": false}, {"name": "model", "type": "TEXT", "pk": false}, {"name": "promptTokens", "type": "INTEGER", "pk": false}, {"name": "completionTokens", "type": "INTEGER", "pk": false}, {"name": "cachedTokens", "type": "INTEGER", "pk": false}, {"name": "savedTokens", "type": "INTEGER", "pk": false}, {"name": "costMicros", "type": "INTEGER", "pk": false}, {"name": "latencyMs", "type": "INTEGER", "pk": false}, {"name": "status", "type": "INTEGER", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "comboName", "type": "TEXT", "pk": false}], "note": "Har completed request ka token count, costMicros, latency aur status.", "sample": {"id": "ul_1797618072775_rvgw", "userId": "usr_mxt74wo0", "apiKeyId": "ak_90e42b10-d134-4198-b8d9-fd1dee28f1cc", "provider": "subq", "model": "subq-savant-1.4", "promptTokens": 104, "completionTokens": 70, "cachedTokens": 0, "savedTokens": 0, "costMicros": 0, "latencyMs": 3059, "status": 200, "createdAt": "2026-12-18T18:21:12.776Z", "comboName": null}}, {"name": "users", "rowCount": 11, "x": 410, "y": 30, "columns": [{"name": "id", "type": "TEXT", "pk": true}, {"name": "email", "type": "TEXT", "pk": false}, {"name": "name", "type": "TEXT", "pk": false}, {"name": "planTier", "type": "TEXT", "pk": false}, {"name": "planActivatedAt", "type": "TEXT", "pk": false}, {"name": "planExpiresAt", "type": "TEXT", "pk": false}, {"name": "tokenBudget", "type": "INTEGER", "pk": false}, {"name": "tokensUsed", "type": "INTEGER", "pk": false}, {"name": "isBanned", "type": "INTEGER", "pk": false}, {"name": "apiLink", "type": "TEXT", "pk": false}, {"name": "allowedModels", "type": "TEXT", "pk": false}, {"name": "modelLimits", "type": "TEXT", "pk": false}, {"name": "createdAt", "type": "TEXT", "pk": false}, {"name": "updatedAt", "type": "TEXT", "pk": false}, {"name": "projectId", "type": "TEXT", "pk": false}, {"name": "rpmLimit", "type": "INTEGER", "pk": false}, {"name": "customProviderKeysCount", "type": "INTEGER", "pk": false}], "note": "Router users, planTier, tokenBudget, tokensUsed, rpmLimit aur allowedModels.", "sample": {"id": "project-1", "email": "api.freemodel.com", "name": "justfree", "planTier": "pro", "planActivatedAt": "2026-12-01T00:00:00Z", "planExpiresAt": "2027-01-01T00:00:00Z", "tokenBudget": 8000000, "tokensUsed": 3120000, "isBanned": 1, "apiLink": "api.freemodel.com/v1", "allowedModels": null, "modelLimits": null, "createdAt": "2026-10-12T00:00:00Z", "updatedAt": "2026-12-18T12:23:56.273Z", "projectId": null, "rpmLimit": 120, "customProviderKeysCount": 1}}], "edges": [{"fromTable": "projects", "fromCol": "id", "toTable": "users", "toCol": "projectId", "kind": "fk", "comment": "Project ID flows into users.projectId"}, {"fromTable": "projects", "fromCol": "id", "toTable": "plans", "toCol": "projectId", "kind": "fk", "comment": "Project ID flows into plans.projectId"}, {"fromTable": "projects", "fromCol": "id", "toTable": "combos", "toCol": "projectId", "kind": "fk", "comment": "Project ID flows into combos.projectId"}, {"fromTable": "projects", "fromCol": "id", "toTable": "pipe_models", "toCol": "projectId", "kind": "fk", "comment": "Project ID flows into pipe_models.projectId"}, {"fromTable": "providers", "fromCol": "id", "toTable": "projects", "toCol": "selectedProviders", "kind": "logical", "comment": "Provider IDs stored in projects.selectedProviders"}, {"fromTable": "users", "fromCol": "id", "toTable": "api_keys", "toCol": "userId", "kind": "logical", "comment": "User ID flows into api_keys.userId"}, {"fromTable": "plans", "fromCol": "id", "toTable": "api_keys", "toCol": "planId", "kind": "logical", "comment": "Plan ID flows into api_keys.planId"}, {"fromTable": "users", "fromCol": "id", "toTable": "usage_logs", "toCol": "userId", "kind": "logical", "comment": "User ID flows into usage_logs.userId"}, {"fromTable": "api_keys", "fromCol": "id", "toTable": "usage_logs", "toCol": "apiKeyId", "kind": "logical", "comment": "API key ID flows into usage_logs.apiKeyId"}, {"fromTable": "combos", "fromCol": "name", "toTable": "usage_logs", "toCol": "comboName", "kind": "name", "comment": "Combo name flows into usage_logs.comboName"}, {"fromTable": "users", "fromCol": "id", "toTable": "trace_logs", "toCol": "userId", "kind": "logical", "comment": "User ID flows into trace_logs.userId"}, {"fromTable": "api_keys", "fromCol": "id", "toTable": "trace_logs", "toCol": "apiKeyId", "kind": "logical", "comment": "API key ID flows into trace_logs.apiKeyId"}, {"fromTable": "api_keys", "fromCol": "rateLimitRpm", "toTable": "rate_limit_events", "toCol": "bucket", "kind": "flow", "comment": "RPM guard"}, {"fromTable": "api_keys", "fromCol": "rateLimitConcurrency", "toTable": "concurrency_slots", "toCol": "bucket", "kind": "flow", "comment": "In-flight concurrency guard"}, {"fromTable": "pipe_models", "fromCol": "originalModelId", "toTable": "cache_entries", "toCol": "model", "kind": "flow", "comment": "Model ID flows into prompt cache"}]};
+const STATE = JSON.parse(JSON.stringify(DEFAULT_STATE));
+const COLORS = { fk: '#a78bfa', logical: '#38bdf8', name: '#34d399', flow: '#f59e0b' };
+const LS_STATE = 'db_designer_state_v2';
+const LS_HIST = 'db_designer_history_v2';
+const LS_REDO = 'db_designer_redo_v2';
+const LS_REALTIME = 'db_designer_realtime_v1';
+const MAX_HISTORY = 50;
+let REALTIME_STATE = JSON.parse(JSON.stringify(DEFAULT_STATE));
+let viewMode = 'changes'; // 'changes' | 'realtime'
+let draftBackup = null;
+
+let activeFilter = 'ALL';
+let linkMode = 'column';
+let scale = 0.78;
+let history = [];
+let redoStack = [];
+let editingEdgeIdx = null;
+let typeModalTarget = null;
+let jsonModalTarget = null;
+let activeConnect = null;
+
+const viewport = document.getElementById('viewport');
+const stage = document.getElementById('stage');
+const svg = document.getElementById('edges-svg');
+const sbList = document.getElementById('sidebar-list');
+const nodeEls = new Map();
+
+function esc(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function cloneState() {
+  return JSON.stringify({ tables: STATE.tables, edges: STATE.edges });
+}
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 1800);
+}
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+
+function saveAll() {
+  if (viewMode === 'realtime') return; // Never overwrite saved draft edits while viewing Real-Time DB
+  try {
+    localStorage.setItem(LS_STATE, cloneState());
+    localStorage.setItem(LS_HIST, JSON.stringify(history));
+    localStorage.setItem(LS_REDO, JSON.stringify(redoStack));
+  } catch (e) {
+    // If localStorage is full, trim oldest history entries and retry
+    while (history.length > 10) {
+      history.pop();
+      try {
+        localStorage.setItem(LS_STATE, cloneState());
+        localStorage.setItem(LS_HIST, JSON.stringify(history));
+        localStorage.setItem(LS_REDO, JSON.stringify(redoStack));
+        return;
+      } catch {}
+    }
+  }
+}
+
+function loadAll() {
+  try {
+    const saved = localStorage.getItem(LS_STATE);
+    if (saved) {
+      const p = JSON.parse(saved);
+      if (p && Array.isArray(p.tables) && Array.isArray(p.edges)) {
+        STATE.tables = p.tables;
+        STATE.edges = p.edges;
+      }
+    }
+    const h = localStorage.getItem(LS_HIST);
+    if (h) {
+      const ph = JSON.parse(h);
+      if (Array.isArray(ph)) history = ph;
+    }
+    const r = localStorage.getItem(LS_REDO);
+    if (r) {
+      const pr = JSON.parse(r);
+      if (Array.isArray(pr)) redoStack = pr;
+    }
+    const rt = localStorage.getItem(LS_REALTIME);
+    if (rt) {
+      const prt = JSON.parse(rt);
+      if (prt && Array.isArray(prt.tables) && Array.isArray(prt.edges)) REALTIME_STATE = prt;
+    }
+  } catch {}
+}
+loadAll();
+
+function switchViewMode(mode) {
+  if (mode === viewMode) return;
+  if (mode === 'realtime') {
+    draftBackup = cloneState();
+    saveAll();
+    viewMode = 'realtime';
+    document.body.classList.add('realtime-view');
+    document.getElementById('btn-state-changes')?.classList.remove('active');
+    document.getElementById('btn-state-realtime')?.classList.add('active');
+    const rt = JSON.parse(JSON.stringify(REALTIME_STATE));
+    STATE.tables = rt.tables;
+    STATE.edges = rt.edges;
+    const syncedAt = REALTIME_STATE._syncedAt ? ` (synced ${REALTIME_STATE._syncedAt})` : '';
+    const lbl = document.getElementById('rt-label');
+    if (lbl) lbl.textContent = `Original / Real-Time DB State${syncedAt}`;
+    showToast('Viewing Real-Time DB (your edits are safe)');
+  } else {
+    viewMode = 'changes';
+    document.body.classList.remove('realtime-view');
+    document.getElementById('btn-state-realtime')?.classList.remove('active');
+    document.getElementById('btn-state-changes')?.classList.add('active');
+    const src = draftBackup || localStorage.getItem(LS_STATE);
+    if (src) {
+      const p = JSON.parse(src);
+      STATE.tables = p.tables;
+      STATE.edges = p.edges;
+    }
+    showToast('Switched back to your Changes State');
+  }
+  renderAll();
+}
+
+function commitChange(msg, beforeSnap, targetRef) {
+  if (viewMode === 'realtime') {
+    // Revert in-memory change immediately and protect edits
+    const rt = JSON.parse(JSON.stringify(REALTIME_STATE));
+    STATE.tables = rt.tables; STATE.edges = rt.edges;
+    renderAll();
+    showToast('Read-Only Real-Time DB! Switch to Changes State to edit.');
+    return;
+  }
+  const afterSnap = cloneState();
+  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  history.unshift({ id: Date.now() + '_' + Math.random().toString(36).slice(2, 6), time, msg, target: targetRef || '', before: beforeSnap, after: afterSnap });
+  if (history.length > MAX_HISTORY) history.pop();
+  redoStack = [];
+  saveAll();
+  renderLogs();
+  updateUndoButtons();
+}
+
+function applySnapshot(snapJson) {
+  const parsed = JSON.parse(snapJson);
+  STATE.tables = parsed.tables;
+  STATE.edges = parsed.edges;
+  saveAll();
+  renderAll();
+}
+
+function performUndo() {
+  if (!history.length) { showToast('Nothing to undo'); return; }
+  const entry = history.shift();
+  redoStack.unshift(entry);
+  applySnapshot(entry.before);
+  showToast('Undid: ' + entry.msg.slice(0, 42));
+}
+
+function performRedo() {
+  if (!redoStack.length) { showToast('Nothing to redo'); return; }
+  const entry = redoStack.shift();
+  history.unshift(entry);
+  applySnapshot(entry.after);
+  showToast('Redid: ' + entry.msg.slice(0, 42));
+}
+
+function revertToIndex(idx) {
+  const entry = history[idx];
+  if (!entry) return;
+  if (!confirm(`Revert schema back to BEFORE this step?
+
+"${entry.msg}"
+
+All later steps (${idx + 1}) will move to Redo.`)) return;
+  const moved = history.splice(0, idx + 1);
+  redoStack = moved.reverse().concat(redoStack);
+  applySnapshot(entry.before);
+  showToast('Reverted ' + (idx + 1) + ' step(s)');
+}
+
+function updateUndoButtons() {
+  document.getElementById('btn-undo').disabled = !history.length;
+  document.getElementById('btn-redo').disabled = !redoStack.length;
+  document.getElementById('drawer-undo').disabled = !history.length;
+  document.getElementById('drawer-redo').disabled = !redoStack.length;
+  document.getElementById('drawer-back-all').disabled = !history.length;
+}
+
+function renderLogs() {
+  const count = history.length;
+  document.getElementById('logs-count').textContent = count;
+  document.getElementById('drawer-log-count').textContent = count;
+  const list = document.getElementById('drawer-log-list');
+  if (!count) {
+    list.innerHTML = '<div class="log-card" style="color:var(--muted)">No changes recorded yet. Every rename, type change, nesting, JSON key edit, and connection will appear here with persistent Undo/Redo.</div>';
+    return;
+  }
+  list.innerHTML = history.map((h, i) => `
+    <div class="log-card">
+      <div class="log-card-top">
+        <span class="log-time">#${count - i} • ${esc(h.time)}</span>
+        ${h.target ? `<span class="badge">${esc(h.target)}</span>` : ''}
+      </div>
+      <div class="log-msg">${esc(h.msg)}</div>
+      <div class="log-actions">
+        <button class="mini-btn" onclick="revertToIndex(${i})">↶ Revert to before this</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function requireReason(msg, defaultVal = '') {
+  while (true) {
+    const val = prompt(msg + '\n(Required — explain reason):', defaultVal);
+    if (val === null) return null;
+    if (val.trim()) return val.trim();
+    alert('Reason is required for this change.');
+  }
+}
+
+function hasCycle(table, childName, candidateParentName) {
+  let cur = candidateParentName;
+  const seen = new Set([childName]);
+  while (cur) {
+    if (seen.has(cur)) return true;
+    seen.add(cur);
+    const col = table.columns.find(x => x.name === cur);
+    cur = col?.parentCol || null;
+  }
+  return false;
+}
+
+function getConnectedSet(tableName) {
+  const s = new Set([tableName]);
+  STATE.edges.forEach(e => {
+    if (e.fromTable === tableName) s.add(e.toTable);
+    if (e.toTable === tableName) s.add(e.fromTable);
+  });
+  return s;
+}
+
+function isLinked(tName, cName) {
+  return STATE.edges.some(e => (e.fromTable === tName && e.fromCol === cName) || (e.toTable === tName && e.toCol === cName));
+}
+
+function expandStageIfNeeded() {
+  let maxX = 1850, maxY = 2300;
+  STATE.tables.forEach(t => {
+    maxX = Math.max(maxX, t.x + 480);
+    maxY = Math.max(maxY, t.y + 620);
+  });
+  stage.style.width = maxX + 'px';
+  stage.style.height = maxY + 'px';
+}
+
+function generateTableSQL(t) {
+  const pks = t.columns.filter(c => c.pk).map(c => c.name);
+  const quote = n => /[^a-zA-Z0-9_]/.test(n) ? '"' + n + '"' : n;
+  const lines = t.columns.map(c => {
+    let line = '  ' + quote(c.name) + ' ' + c.type;
+    if (c.pk && pks.length === 1) line += ' PRIMARY KEY';
+    if (c.comment || c.parentCol) {
+      const notes = [];
+      if (c.parentCol) notes.push('under ' + c.parentCol);
+      if (c.comment) notes.push(c.comment);
+      line += ' -- ' + notes.join(' | ');
+    }
+    return line;
+  });
+  if (pks.length > 1) lines.push('  PRIMARY KEY (' + pks.map(quote).join(', ') + ')');
+  const fks = STATE.edges.filter(e => e.toTable === t.name && e.kind === 'fk');
+  fks.forEach(e => {
+    lines.push(`  FOREIGN KEY (${quote(e.toCol)}) REFERENCES ${quote(e.fromTable)}(${quote(e.fromCol)})`);
+  });
+  return `CREATE TABLE IF NOT EXISTS ${quote(t.name)} (\n${lines.join(',\n')}\n);`;
+}
+
+function copyTextSafe(text, btnEl, label = 'Copied!') {
+  const done = () => {
+    if (!btnEl) { showToast(label); return; }
+    const old = btnEl.textContent;
+    btnEl.textContent = label;
+    setTimeout(() => btnEl.textContent = old, 1400);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch {}
+  ta.remove();
+  done();
+}
+
+function renderSidebar() {
+  const q = (document.getElementById('sb-search')?.value || '').trim().toLowerCase();
+  document.getElementById('sb-total-edges').textContent = STATE.edges.length + ' links';
+  sbList.innerHTML = '';
+  const allBtn = document.createElement('button');
+  allBtn.className = 'sb-item' + (activeFilter === 'ALL' ? ' active' : '');
+  allBtn.innerHTML = `<span>All Tables</span><span class="sb-count">${STATE.tables.length}</span>`;
+  allBtn.onclick = () => { activeFilter = 'ALL'; renderSidebar(); applyVisibility(); drawEdges(); };
+  sbList.appendChild(allBtn);
+  STATE.tables
+    .filter(t => !q || t.name.toLowerCase().includes(q) || t.columns.some(c => c.name.toLowerCase().includes(q)))
+    .forEach(t => {
+      const btn = document.createElement('button');
+      btn.className = 'sb-item' + (activeFilter === t.name ? ' active' : '');
+      btn.innerHTML = `<span>${esc(t.name)}</span><span class="sb-count">${t.columns.length}c</span>`;
+      btn.onclick = () => { activeFilter = t.name; renderSidebar(); applyVisibility(); drawEdges(); };
+      sbList.appendChild(btn);
+    });
+}
+
+function renderNodes() {
+  nodeEls.forEach(el => el.remove());
+  nodeEls.clear();
+  expandStageIfNeeded();
+
+  STATE.tables.forEach(t => {
+    if (!t.sample || typeof t.sample !== 'object' || Array.isArray(t.sample)) t.sample = {};
+    const el = document.createElement('div');
+    el.className = 'node';
+    el.style.left = t.x + 'px';
+    el.style.top = t.y + 'px';
+    el.dataset.table = t.name;
+    const hasChildren = name => t.columns.some(x => x.parentCol === name);
+
+    const colsHtml = t.columns.map((c, idx) => {
+      const parent = c.parentCol ? t.columns.find(x => x.name === c.parentCol) : null;
+      const isHiddenChild = parent && parent.collapsed;
+      const toggleBtn = hasChildren(c.name) ? `<button class="col-toggle" title="Collapse/Expand children" data-toggle="${idx}">${c.collapsed ? '▸' : '▾'}</button>` : '';
+      const lastEntry = history.find(h => h.target === `${t.name}.${c.name}`);
+      const hasSKey = t.sample && Object.prototype.hasOwnProperty.call(t.sample, c.name);
+      const origSVal = hasSKey ? t.sample[c.name] : undefined;
+      const isNullS = origSVal === null || origSVal === undefined;
+      let inlineJsonHtml = '';
+      if (c._jsonOpen) {
+        const meta = getColumnFormatMeta(t, c, origSVal);
+        const exText = typeof meta.example === 'string' ? meta.example : JSON.stringify(meta.example, null, 2);
+        const origLabel = origSVal === undefined ? 'not set' : (origSVal === null ? 'null' : JSON.stringify(origSVal));
+        const actionBtnLabel = (isNullS && c.jsonExample === undefined) ? 'Set' : 'Edit';
+        inlineJsonHtml = `
+        <div class="col-json-inline" data-json-inline="${idx}">
+          <div class="col-json-inline-head">
+            <span class="badge logical" style="margin:0;font-size:9.5px">${esc(c.jsonKind || meta.kind)}</span>
+            <div style="display:flex;gap:4px">
+              ${!c._jsonEdit ? `<button class="mini-btn" style="color:var(--accent);border-color:var(--accent)" data-ji-edit="${idx}">${actionBtnLabel}</button>` : ''}
+              <button class="mini-btn" data-ji-close="${idx}" title="Collapse">✕</button>
+            </div>
+          </div>
+          <div class="col-json-orig"><strong>Original value:</strong> ${esc(origLabel.length > 140 ? origLabel.slice(0, 140) + '…' : origLabel)}</div>
+          <div style="color:var(--muted);font-size:9.5px">${esc(meta.desc)}</div>
+          ${!c._jsonEdit ? `
+            <div style="font-size:9.5px;color:var(--accent);font-weight:600">${c.jsonExample !== undefined ? 'Saved Format:' : (isNullS ? 'Example Format (click Set to customize):' : 'Current Format:')}</div>
+            ${(meta.example && typeof meta.example === 'object') ? `<div style="font-size:9px;color:var(--muted)">Nested Keys — click <strong>↗</strong> next to any key to connect it:</div>${renderJsonKeyTree(t.name, c.name, meta.example)}` : `<pre>${esc(exText)}</pre>`}
+            ${c.jsonComment ? `<div class="col-json-orig"><strong>Reason:</strong> ${esc(c.jsonComment)}</div>` : ''}
+          ` : `
+            <select data-ji-kind="${idx}" title="Value format type">
+              <option value="Auto" ${(!c.jsonKind || c.jsonKind === 'Auto') ? 'selected' : ''}>Type: Auto (${esc(meta.kind)})</option>
+              <option value="JSON Object" ${c.jsonKind === 'JSON Object' ? 'selected' : ''}>JSON Object</option>
+              <option value="JSON Array" ${c.jsonKind === 'JSON Array' ? 'selected' : ''}>JSON Array</option>
+              <option value="TEXT" ${c.jsonKind === 'TEXT' ? 'selected' : ''}>Single Value: TEXT</option>
+              <option value="INTEGER" ${c.jsonKind === 'INTEGER' ? 'selected' : ''}>Single Value: INTEGER</option>
+              <option value="REAL" ${c.jsonKind === 'REAL' ? 'selected' : ''}>Single Value: REAL</option>
+              <option value="BOOLEAN" ${c.jsonKind === 'BOOLEAN' ? 'selected' : ''}>Single Value: BOOLEAN</option>
+              <option value="ISO Timestamp" ${c.jsonKind === 'ISO Timestamp' ? 'selected' : ''}>Single Value: Timestamp</option>
+            </select>
+            <textarea rows="6" data-ji-val="${idx}" placeholder="JSON object / array / value">${esc(exText)}</textarea>
+            <input type="text" data-ji-reason="${idx}" value="${esc(c.jsonComment || '')}" placeholder="Reason for this format / change…" />
+            <div class="col-json-err" data-ji-err="${idx}" style="display:none"></div>
+            <div style="display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap">
+              <button class="mini-btn" data-ji-pretty="${idx}">Pretty</button>
+              <button class="mini-btn" data-ji-cancel="${idx}">Cancel</button>
+              <button class="mini-btn" style="background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600" data-ji-save="${idx}">✓ Save</button>
+            </div>
+          `}
+        </div>`;
+      }
+      return `
+      <div class="col-row ${c.parentCol ? 'nested' : ''} ${isHiddenChild ? 'hidden-child' : ''}" draggable="true" data-col="${esc(c.name)}" data-table="${esc(t.name)}" data-idx="${idx}">
+        <span class="port left ${isLinked(t.name, c.name) ? 'linked' : ''}" data-port-t="${esc(t.name)}" data-port-c="${esc(c.name)}"></span>
+        <div class="col-main">
+          ${toggleBtn}
+          <span class="col-name ${c.pk ? 'pk' : ''}" title="Click for options / Drag to nest">${c.pk ? '🔑 ' : ''}${esc(c.name)}</span>
+          ${c.rawFormat ? '<span class="col-raw-badge" title="Raw format">RAW</span>' : ''}
+          <span class="col-type-pill" data-type-edit="${idx}" title="Click to change type">${esc(c.type)}</span>
+          ${c.parentCol ? `<button class="col-unnest-btn" title="Move out to root" data-unnest-btn="${idx}">↖</button>` : ''}
+          <button class="col-info-btn" title="View full details, history &amp; connections" data-info="${idx}">i</button>
+          <div class="col-menu" data-menu="${idx}">
+            <button class="accent" data-act="connect" data-idx="${idx}">↗ Create Connection</button>
+            <button data-act="rename" data-idx="${idx}">Rename Column…</button>
+            <button data-act="type" data-idx="${idx}">Change Type / Format…</button>
+            <button data-act="togglepk" data-idx="${idx}">${c.pk ? 'Remove Primary Key' : 'Set as Primary Key'}</button>
+            <button data-act="comment" data-idx="${idx}">Add / Edit Reason…</button>
+            <div class="menu-sep"></div>
+            <button data-act="nestcol" data-idx="${idx}">Nest Under Column…</button>
+            ${c.parentCol ? `<button data-act="unnest" data-idx="${idx}">Move Out to Root</button>` : ''}
+            <button data-act="assign" data-idx="${idx}">Move to Another Table…</button>
+            <button class="accent" data-act="viewjson" data-idx="${idx}">{ } View JSON Format…</button>
+            <button data-act="jsonkey" data-idx="${idx}">Edit JSON / Sample Value…</button>
+            <button data-act="createnode" data-idx="${idx}">Create New Node / Table…</button>
+            <div class="menu-sep"></div>
+            <button class="danger" data-act="delete" data-idx="${idx}">Delete Column</button>
+          </div>
+        </div>
+        ${c.comment ? `<div class="col-comment" title="Click to expand" data-comment="${idx}">${esc(c.comment)}</div>` : ''}
+        ${lastEntry ? `<div class="col-last-change" title="${esc(lastEntry.msg)}">↻ ${esc(lastEntry.msg)}</div>` : ''}
+        ${inlineJsonHtml}
+        <span class="port right ${isLinked(t.name, c.name) ? 'linked' : ''}" data-port-t="${esc(t.name)}" data-port-c="${esc(c.name)}"></span>
+      </div>`;
+    }).join('');
+
+    const sampleKeys = Object.keys(t.sample);
+    const kvHtml = sampleKeys.map(k => {
+      const valStr = typeof t.sample[k] === 'object' ? JSON.stringify(t.sample[k]) : String(t.sample[k]);
+      return `<div class="json-kv-row">
+        <span class="k" title="${esc(k)}">${esc(k)}</span>
+        <span class="v" title="${esc(valStr)}">${esc(valStr)}</span>
+        <button class="mini-btn" data-j-edit="${esc(k)}">✎</button>
+        <button class="mini-btn danger" data-j-del="${esc(k)}">✕</button>
+      </div>`;
+    }).join('');
+
+    el.innerHTML = `
+      <div class="node-header">
+        <span>${esc(t.name)}</span>
+        <div class="tbl-actions">
+          <span class="sb-count">${t.columns.length}c/${t.rowCount || 0}r</span>
+          <button class="tbl-btn" title="Rename table" data-t-rename="1">✎</button>
+          <button class="tbl-btn danger" title="Delete table" data-t-del="1">✕</button>
+        </div>
+      </div>
+      <div class="node-tabs">
+        <button class="tab-btn active" data-tab="cols">Columns</button>
+        <button class="tab-btn" data-tab="schema">Schema</button>
+        <button class="tab-btn" data-tab="json">JSON</button>
+        <button class="tab-btn" data-tab="notes">Notes</button>
+      </div>
+      <div data-pane="cols">${colsHtml}<div class="unnest-zone" data-unnest-zone="1">↖ Drop here to move out to root level</div><button class="add-col-btn">+ Add Column</button></div>
+      <div data-pane="schema" class="pane-box" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:10.5px;color:var(--muted)">SQLite CREATE TABLE</span>
+          <button class="mini-btn" data-copy-sql="1">Copy SQL</button>
+        </div>
+        <pre class="sql-view">${esc(generateTableSQL(t))}</pre>
+      </div>
+      <div data-pane="json" class="pane-box" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:10.5px;color:var(--muted)">Example Response Keys (${sampleKeys.length})</span>
+          <button class="mini-btn" data-j-add="1">+ Add Key</button>
+        </div>
+        <div class="json-kv-list">${kvHtml || '<div style="font-size:10.5px;color:var(--muted)">No sample keys.</div>'}</div>
+        <pre class="json-view">${esc(JSON.stringify(t.sample, null, 2))}</pre>
+      </div>
+      <div data-pane="notes" class="pane-box" style="display:none"><textarea class="note-edit" placeholder="Table description / architecture notes…">${esc(t.note || '')}</textarea></div>
+    `;
+
+    // Tabs
+    el.querySelectorAll('.tab-btn').forEach(btn => btn.onclick = () => {
+      const tab = btn.dataset.tab;
+      el.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+      el.querySelectorAll('[data-pane]').forEach(p => p.style.display = p.dataset.pane === tab ? '' : 'none');
+      drawEdges();
+    });
+
+    el.querySelector('[data-copy-sql]')?.addEventListener('click', ev => {
+      copyTextSafe(generateTableSQL(t), ev.target, 'Copied!');
+    });
+
+    // JSON key CRUD inside tab
+    el.querySelector('[data-j-add]')?.addEventListener('click', () => openJsonKeyModal(t.name, '', null));
+    el.querySelectorAll('[data-j-edit]').forEach(btn => btn.onclick = () => openJsonKeyModal(t.name, btn.dataset.jEdit, t.sample[btn.dataset.jEdit]));
+    el.querySelectorAll('[data-j-del]').forEach(btn => btn.onclick = () => {
+      const k = btn.dataset.jDel;
+      if (!confirm(`Delete JSON key "${k}" from ${t.name} example response?`)) return;
+      const before = cloneState();
+      delete t.sample[k];
+      commitChange(`Deleted JSON key ${t.name}.${k}`, before, `${t.name}.${k}`);
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+
+    // Column rows
+    el.querySelectorAll('.col-row').forEach(row => {
+      const idx = +row.dataset.idx;
+      row.onclick = ev => {
+        if (activeConnect) return;
+        if (ev.target.closest('.col-info-btn') || ev.target.closest('.col-menu') || ev.target.closest('.port') || ev.target.closest('.col-comment') || ev.target.closest('.col-type-pill') || ev.target.closest('.col-toggle') || ev.target.closest('.col-unnest-btn') || ev.target.closest('.col-json-inline')) return;
+        ev.stopPropagation();
+        const menu = el.querySelector(`[data-menu="${idx}"]`);
+        document.querySelectorAll('.col-menu.open').forEach(m => { if (m !== menu) m.classList.remove('open'); });
+        menu.classList.toggle('open');
+      };
+      row.ondragstart = ev => {
+        ev.dataTransfer.setData('text/plain', JSON.stringify({ fromTable: t.name, idx }));
+        if (t.columns[idx]?.parentCol) el.querySelectorAll('.unnest-zone').forEach(z => z.classList.add('show'));
+      };
+      row.ondragend = () => document.querySelectorAll('.unnest-zone').forEach(z => z.classList.remove('show', 'drag-over'));
+      row.ondragover = ev => { ev.preventDefault(); row.classList.add('drag-over'); };
+      row.ondragleave = () => row.classList.remove('drag-over');
+      row.ondrop = ev => {
+        ev.preventDefault();
+        row.classList.remove('drag-over');
+        try {
+          const d = JSON.parse(ev.dataTransfer.getData('text/plain'));
+          if (!d) return;
+          const srcTbl = STATE.tables.find(x => x.name === d.fromTable);
+          const col = srcTbl?.columns[d.idx];
+          if (!col) return;
+          const targetColName = row.dataset.col;
+          if (d.fromTable === t.name) {
+            if (col.name === targetColName) return;
+            if (hasCycle(t, col.name, targetColName)) { alert('Cannot nest a column under its own child (circular nesting).'); return; }
+            const reason = requireReason(`Nest "${col.name}" under "${targetColName}" in ${t.name}`);
+            if (reason === null) return;
+            const before = cloneState();
+            const [moved] = t.columns.splice(d.idx, 1);
+            moved.parentCol = targetColName;
+            moved.comment = `[Under ${targetColName}] ${reason}`;
+            const pIdx = t.columns.findIndex(x => x.name === targetColName);
+            t.columns.splice(pIdx + 1, 0, moved);
+            commitChange(`Nested ${t.name}.${moved.name} under ${targetColName} (${reason})`, before, `${t.name}.${moved.name}`);
+            renderNodes(); applyVisibility(); drawEdges();
+            return;
+          }
+          const reason = requireReason(`Move "${col.name}" from ${d.fromTable} into ${t.name} under ${targetColName}`);
+          if (reason === null) return;
+          const before = cloneState();
+          const moved = srcTbl.columns.splice(d.idx, 1)[0];
+          moved.parentCol = targetColName;
+          moved.comment = `[Moved from ${d.fromTable}] ${reason}`;
+          const pIdx = t.columns.findIndex(x => x.name === targetColName);
+          t.columns.splice(pIdx + 1, 0, moved);
+          STATE.edges.push({ fromTable: d.fromTable, fromCol: srcTbl.columns[0]?.name || 'id', toTable: t.name, toCol: moved.name, kind: 'flow', comment: reason });
+          commitChange(`Moved ${d.fromTable}.${moved.name} -> ${t.name} (${reason})`, before, `${t.name}.${moved.name}`);
+          renderAll();
+        } catch {}
+      };
+    });
+
+    el.querySelectorAll('[data-type-edit]').forEach(pill => pill.onclick = ev => {
+      ev.stopPropagation();
+      openTypeModal(t.name, +pill.dataset.typeEdit);
+    });
+
+    el.querySelectorAll('[data-unnest-btn]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const col = t.columns[+btn.dataset.unnestBtn];
+      if (!col || !col.parentCol) return;
+      const oldP = col.parentCol;
+      const reason = requireReason(`Move "${col.name}" out of "${oldP}" to root level in ${t.name}`);
+      if (reason === null) return;
+      const before = cloneState();
+      delete col.parentCol;
+      col.comment = `[Root from ${oldP}] ${reason}`;
+      commitChange(`Un-nested ${t.name}.${col.name} from ${oldP} (${reason})`, before, `${t.name}.${col.name}`);
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+
+    const unnestZone = el.querySelector('[data-unnest-zone]');
+    const handleUnnestDrop = ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      unnestZone?.classList.remove('show', 'drag-over');
+      try {
+        const d = JSON.parse(ev.dataTransfer.getData('text/plain'));
+        if (!d || d.fromTable !== t.name) return;
+        const col = t.columns[d.idx];
+        if (!col || !col.parentCol) return;
+        const prevParent = col.parentCol;
+        const reason = requireReason(`Move "${col.name}" out of "${prevParent}" to root level in ${t.name}`);
+        if (reason === null) return;
+        const before = cloneState();
+        delete col.parentCol;
+        col.comment = `[Root from ${prevParent}] ${reason}`;
+        commitChange(`Un-nested ${t.name}.${col.name} from ${prevParent} (${reason})`, before, `${t.name}.${col.name}`);
+        renderNodes(); applyVisibility(); drawEdges();
+      } catch {}
+    };
+    if (unnestZone) {
+      unnestZone.ondragover = ev => { ev.preventDefault(); unnestZone.classList.add('drag-over'); };
+      unnestZone.ondragleave = () => unnestZone.classList.remove('drag-over');
+      unnestZone.ondrop = handleUnnestDrop;
+    }
+    const hdr = el.querySelector('.node-header');
+    hdr.ondragover = ev => ev.preventDefault();
+    hdr.ondrop = handleUnnestDrop;
+
+    el.querySelectorAll('[data-toggle]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      t.columns[+btn.dataset.toggle].collapsed = !t.columns[+btn.dataset.toggle].collapsed;
+      saveAll();
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+
+    // Popup Menu Actions
+    el.querySelectorAll('[data-act]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const idx = +btn.dataset.idx;
+      const act = btn.dataset.act;
+      const col = t.columns[idx];
+      document.querySelectorAll('.col-menu.open').forEach(m => m.classList.remove('open'));
+      if (act === 'connect') {
+        startVisualConnect(t.name, col.name);
+      } else if (act === 'rename') {
+        const oldName = col.name;
+        const nw = prompt('Rename column:', oldName);
+        if (!nw || !nw.trim() || nw.trim() === oldName) return;
+        const name = nw.trim();
+        const reason = prompt('Reason / comment (optional):', col.comment || '');
+        const before = cloneState();
+        col.name = name;
+        if (reason !== null && reason.trim()) col.comment = reason.trim();
+        t.columns.forEach(x => { if (x.parentCol === oldName) x.parentCol = name; });
+        STATE.edges.forEach(e => {
+          if (e.fromTable === t.name && e.fromCol === oldName) e.fromCol = name;
+          if (e.toTable === t.name && e.toCol === oldName) e.toCol = name;
+        });
+        if (t.sample && Object.prototype.hasOwnProperty.call(t.sample, oldName)) {
+          t.sample[name] = t.sample[oldName];
+          delete t.sample[oldName];
+        }
+        commitChange(`Renamed ${t.name}.${oldName} -> ${name}`, before, `${t.name}.${name}`);
+        renderAll();
+      } else if (act === 'type') {
+        openTypeModal(t.name, idx);
+      } else if (act === 'togglepk') {
+        const before = cloneState();
+        col.pk = !col.pk;
+        commitChange(`${col.pk ? 'Marked' : 'Removed'} PK on ${t.name}.${col.name}`, before, `${t.name}.${col.name}`);
+        renderNodes(); applyVisibility(); drawEdges();
+      } else if (act === 'comment') {
+        const cmt = prompt(`Reason / comment for ${t.name}.${col.name}:`, col.comment || '');
+        if (cmt === null) return;
+        const before = cloneState();
+        col.comment = cmt.trim();
+        commitChange(`Commented ${t.name}.${col.name}: ${col.comment || '(cleared)'}`, before, `${t.name}.${col.name}`);
+        renderNodes(); applyVisibility(); drawEdges();
+      } else if (act === 'nestcol') {
+        const others = t.columns.filter(x => x.name !== col.name).map(x => x.name);
+        const parentName = prompt(`Nest "${col.name}" under which column in ${t.name}?\n(${others.join(', ')})`);
+        if (!parentName) return;
+        const pCol = t.columns.find(x => x.name === parentName.trim() && x.name !== col.name);
+        if (!pCol) { alert('Column not found: ' + parentName); return; }
+        if (hasCycle(t, col.name, pCol.name)) { alert('Circular nesting is not allowed.'); return; }
+        const reason = requireReason(`Nest ${t.name}.${col.name} under ${t.name}.${pCol.name}`);
+        if (reason === null) return;
+        const before = cloneState();
+        col.parentCol = pCol.name;
+        col.comment = `[Under ${pCol.name}] ${reason}`;
+        commitChange(`Nested ${t.name}.${col.name} under ${pCol.name} (${reason})`, before, `${t.name}.${col.name}`);
+        renderNodes(); applyVisibility(); drawEdges();
+      } else if (act === 'unnest') {
+        const oldP = col.parentCol;
+        const reason = requireReason(`Move ${t.name}.${col.name} out of ${oldP} to root level`);
+        if (reason === null) return;
+        const before = cloneState();
+        delete col.parentCol;
+        col.comment = `[Root from ${oldP}] ${reason}`;
+        commitChange(`Un-nested ${t.name}.${col.name} from ${oldP} (${reason})`, before, `${t.name}.${col.name}`);
+        renderNodes(); applyVisibility(); drawEdges();
+      } else if (act === 'assign') {
+        const target = prompt(`Move "${col.name}" to which table? (${STATE.tables.map(x => x.name).join(', ')})`);
+        if (!target) return;
+        const targetTbl = STATE.tables.find(x => x.name === target.trim());
+        if (!targetTbl) { alert('Table not found: ' + target); return; }
+        const reason = requireReason(`Reason for moving ${t.name}.${col.name} to ${targetTbl.name}`);
+        if (reason === null) return;
+        const before = cloneState();
+        const moved = t.columns.splice(idx, 1)[0];
+        delete moved.parentCol;
+        moved.comment = `[Moved from ${t.name}] ${reason}`;
+        targetTbl.columns.push(moved);
+        STATE.edges.push({ fromTable: t.name, fromCol: t.columns[0]?.name || 'id', toTable: targetTbl.name, toCol: moved.name, kind: 'flow', comment: reason });
+        commitChange(`Moved ${t.name}.${moved.name} -> ${targetTbl.name} (${reason})`, before, `${targetTbl.name}.${moved.name}`);
+        renderAll();
+      } else if (act === 'viewjson') {
+        openJsonFormatModal(t.name, idx);
+      } else if (act === 'jsonkey') {
+        openJsonKeyModal(t.name, col.name, t.sample?.[col.name]);
+      } else if (act === 'createnode') {
+        const nt = prompt(`New table/node name created from ${t.name}.${col.name}:`);
+        if (!nt || !nt.trim()) return;
+        const name = nt.trim();
+        if (STATE.tables.some(x => x.name === name)) { alert('Table already exists!'); return; }
+        const reason = prompt(`Reason / purpose for creating "${name}":`, '') || '';
+        const before = cloneState();
+        STATE.tables.push({
+          name, rowCount: 0, x: t.x + 380, y: t.y + 40,
+          columns: [{ name: 'id', type: 'TEXT', pk: true }, { name: t.name + 'Id', type: 'TEXT', pk: false, comment: reason.trim() }],
+          note: reason.trim(), sample: { id: null, [t.name + 'Id']: null }
+        });
+        STATE.edges.push({ fromTable: t.name, fromCol: col.name, toTable: name, toCol: t.name + 'Id', kind: 'logical', comment: reason.trim() });
+        commitChange(`Created node "${name}" from ${t.name}.${col.name}`, before, `${name}`);
+        renderAll();
+      } else if (act === 'delete') {
+        const colName = col.name;
+        if (!confirm(`Delete column "${colName}" from ${t.name}?`)) return;
+        const before = cloneState();
+        t.columns.splice(idx, 1);
+        t.columns.forEach(x => { if (x.parentCol === colName) delete x.parentCol; });
+        STATE.edges = STATE.edges.filter(e => !((e.fromTable === t.name && e.fromCol === colName) || (e.toTable === t.name && e.toCol === colName)));
+        commitChange(`Deleted column ${t.name}.${colName}`, before, `${t.name}.${colName}`);
+        renderAll();
+      }
+    });
+
+    // Info Modal
+    el.querySelectorAll('[data-info]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      openColumnInfoModal(t.name, +btn.dataset.info);
+    });
+
+    // Port Drag Connect
+    el.querySelectorAll('[data-port-t]').forEach(port => port.onmousedown = ev => {
+      ev.stopPropagation();
+      const fromT = port.dataset.portT, fromC = port.dataset.portC;
+      const startSide = port.classList.contains('left') ? 'left' : 'right';
+      const pStart = getPort(fromT, fromC, startSide) || { x: 0, y: 0 };
+      const preview = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      preview.setAttribute('class', 'edge-preview');
+      svg.appendChild(preview);
+      const onMove = mv => {
+        const rect = stage.getBoundingClientRect();
+        const mx = (mv.clientX - rect.left) / scale;
+        const my = (mv.clientY - rect.top) / scale;
+        const dx = Math.max(40, Math.abs(mx - pStart.x) * 0.45);
+        preview.setAttribute('d', `M ${pStart.x} ${pStart.y} C ${startSide==='right'?pStart.x+dx:pStart.x-dx} ${pStart.y}, ${mx-dx} ${my}, ${mx} ${my}`);
+      };
+      const onUp = upEv => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        preview.remove();
+        const targetRow = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest('.col-row');
+        if (!targetRow) return;
+        const toT = targetRow.dataset.table, toC = targetRow.dataset.col;
+        if (!toT || !toC || (toT === fromT && toC === fromC)) return;
+        const reason = requireReason(`Connect ${fromT}.${fromC} -> ${toT}.${toC}`);
+        if (reason === null) return;
+        const before = cloneState();
+        STATE.edges.push({ fromTable: fromT, fromCol: fromC, toTable: toT, toCol: toC, kind: 'logical', comment: reason });
+        commitChange(`Connected ${fromT}.${fromC} -> ${toT}.${toC} (${reason})`, before, `${fromT}.${fromC}`);
+        renderAll();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    el.querySelector('[data-t-rename]').onclick = ev => {
+      ev.stopPropagation();
+      const oldName = t.name;
+      const nw = prompt('Rename table:', oldName);
+      if (!nw || !nw.trim() || nw.trim() === oldName) return;
+      const name = nw.trim();
+      if (STATE.tables.some(x => x.name === name)) { alert('Table already exists!'); return; }
+      const before = cloneState();
+      t.name = name;
+      STATE.edges.forEach(e => { if (e.fromTable === oldName) e.fromTable = name; if (e.toTable === oldName) e.toTable = name; });
+      if (activeFilter === oldName) activeFilter = name;
+      commitChange(`Renamed table ${oldName} -> ${name}`, before, name);
+      renderAll();
+    };
+    el.querySelector('[data-t-del]').onclick = ev => {
+      ev.stopPropagation();
+      if (!confirm(`Delete table "${t.name}" and all its connections?`)) return;
+      const name = t.name;
+      const before = cloneState();
+      STATE.tables = STATE.tables.filter(x => x.name !== name);
+      STATE.edges = STATE.edges.filter(e => e.fromTable !== name && e.toTable !== name);
+      if (activeFilter === name) activeFilter = 'ALL';
+      commitChange(`Deleted table ${name}`, before, name);
+      renderAll();
+    };
+    el.querySelectorAll('[data-comment]').forEach(cm => cm.onclick = ev => {
+      ev.stopPropagation();
+      cm.classList.toggle('expanded');
+      drawEdges();
+    });
+    // Inline JSON Format controls
+    el.querySelectorAll('[data-json-inline]').forEach(box => {
+      box.onclick = ev => ev.stopPropagation();
+      box.onmousedown = ev => ev.stopPropagation();
+      box.ondragstart = ev => { ev.preventDefault(); ev.stopPropagation(); };
+    });
+    el.querySelectorAll('[data-ji-edit]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      t.columns[+btn.dataset.jiEdit]._jsonEdit = true;
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+    el.querySelectorAll('[data-jk-connect]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const colName = btn.dataset.jkCol;
+      const keyPath = btn.dataset.jkConnect;
+      startVisualConnect(t.name, colName, keyPath);
+    });
+    el.querySelectorAll('[data-jk-unlink]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const eIdx = +btn.dataset.jkUnlink;
+      const e = STATE.edges[eIdx];
+      if (!e) return;
+      const before = cloneState();
+      STATE.edges.splice(eIdx, 1);
+      commitChange(`Disconnected ${e.fromTable}.${e.fromCol}${e.fromPath || ''} -> ${e.toTable}.${e.toCol}${e.toPath || ''}`, before, `${t.name}.${e.fromCol}`);
+      renderAll();
+    });
+    el.querySelectorAll('[data-ji-close]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const c = t.columns[+btn.dataset.jiClose];
+      c._jsonOpen = false; c._jsonEdit = false;
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+    el.querySelectorAll('[data-ji-cancel]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      t.columns[+btn.dataset.jiCancel]._jsonEdit = false;
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+    el.querySelectorAll('[data-ji-pretty]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const i = +btn.dataset.jiPretty;
+      const ta = el.querySelector(`[data-ji-val="${i}"]`);
+      const err = el.querySelector(`[data-ji-err="${i}"]`);
+      try { ta.value = JSON.stringify(JSON.parse(ta.value), null, 2); err.style.display = 'none'; }
+      catch (e) { err.textContent = 'Invalid JSON: ' + e.message; err.style.display = ''; }
+    });
+    el.querySelectorAll('[data-ji-save]').forEach(btn => btn.onclick = ev => {
+      ev.stopPropagation();
+      const i = +btn.dataset.jiSave;
+      const c = t.columns[i];
+      const ta = el.querySelector(`[data-ji-val="${i}"]`);
+      const rIn = el.querySelector(`[data-ji-reason="${i}"]`);
+      const kSel = el.querySelector(`[data-ji-kind="${i}"]`);
+      const err = el.querySelector(`[data-ji-err="${i}"]`);
+      const raw = (ta.value || '').trim();
+      let parsed = raw;
+      try {
+        parsed = JSON.parse(raw);
+        err.style.display = 'none';
+      } catch (e) {
+        if (raw.startsWith('{') || raw.startsWith('[')) {
+          err.textContent = 'Invalid JSON: ' + e.message;
+          err.style.display = '';
+          return;
+        }
+        parsed = raw;
+      }
+      const reason = (rIn.value || '').trim();
+      const chosenKind = kSel.value;
+      const before = cloneState();
+      c.jsonExample = parsed;
+      c.jsonComment = reason;
+      if (chosenKind && chosenKind !== 'Auto') c.jsonKind = chosenKind;
+      else delete c.jsonKind;
+      if (reason) c.comment = `[JSON Format] ${reason}`;
+      c._jsonEdit = false;
+      commitChange(`Set JSON format for ${t.name}.${c.name}${chosenKind && chosenKind !== 'Auto' ? ' [' + chosenKind + ']' : ''}${reason ? ' (' + reason + ')' : ''}`, before, `${t.name}.${c.name}`);
+      showToast(`Saved ${t.name}.${c.name} format`);
+      renderNodes(); applyVisibility(); drawEdges();
+    });
+    el.querySelector('.add-col-btn').onclick = () => {
+      const name = prompt('New column name:');
+      if (!name || !name.trim()) return;
+      if (t.columns.some(x => x.name === name.trim())) { alert('Column already exists!'); return; }
+      const type = (prompt('Column type (TEXT / INTEGER / REAL / BOOLEAN / JSON / TIMESTAMP):', 'TEXT') || 'TEXT').trim();
+      const comment = (prompt('Reason / comment (optional):', '') || '').trim();
+      const before = cloneState();
+      t.columns.push({ name: name.trim(), type, pk: false, comment });
+      if (t.sample && !Object.prototype.hasOwnProperty.call(t.sample, name.trim())) t.sample[name.trim()] = null;
+      commitChange(`Added column ${t.name}.${name.trim()} (${type})`, before, `${t.name}.${name.trim()}`);
+      renderAll();
+    };
+    el.querySelector('.note-edit').oninput = ev => { t.note = ev.target.value; saveAll(); };
+    el.querySelector('.node-header').onmousedown = ev => {
+      if (ev.target.closest('button')) return;
+      const sx = ev.clientX, sy = ev.clientY, ox = t.x, oy = t.y;
+      const move = m => {
+        t.x = Math.max(0, ox + (m.clientX - sx) / scale);
+        t.y = Math.max(0, oy + (m.clientY - sy) / scale);
+        el.style.left = t.x + 'px'; el.style.top = t.y + 'px';
+        expandStageIfNeeded();
+        drawEdges();
+      };
+      const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); saveAll(); };
+      window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+    };
+
+    stage.appendChild(el);
+    nodeEls.set(t.name, el);
+  });
+}
+
+function openTypeModal(tableName, colIdx) {
+  const t = STATE.tables.find(x => x.name === tableName);
+  const c = t?.columns[colIdx];
+  if (!c) return;
+  typeModalTarget = { tableName, colIdx };
+  document.getElementById('type-title').textContent = `Type & Format: ${tableName}.${c.name}`;
+  const sel = document.getElementById('t-type-sel');
+  const presets = Array.from(sel.options).map(o => o.value);
+  if (presets.includes(c.type)) {
+    sel.value = c.type;
+    document.getElementById('t-custom-wrap').style.display = 'none';
+    document.getElementById('t-type-custom').value = '';
+  } else {
+    sel.value = 'CUSTOM';
+    document.getElementById('t-custom-wrap').style.display = '';
+    document.getElementById('t-type-custom').value = c.type;
+  }
+  document.getElementById('t-pk').checked = !!c.pk;
+  document.getElementById('t-raw').checked = !!c.rawFormat;
+  document.getElementById('t-reason').value = '';
+  openModal('type-modal');
+}
+document.getElementById('t-type-sel').onchange = ev => {
+  document.getElementById('t-custom-wrap').style.display = ev.target.value === 'CUSTOM' ? '' : 'none';
+};
+document.getElementById('t-save').onclick = () => {
+  if (!typeModalTarget) return;
+  const t = STATE.tables.find(x => x.name === typeModalTarget.tableName);
+  const c = t?.columns[typeModalTarget.colIdx];
+  if (!c) return;
+  const selVal = document.getElementById('t-type-sel').value;
+  const newType = selVal === 'CUSTOM' ? (document.getElementById('t-type-custom').value.trim() || c.type) : selVal;
+  const newPk = document.getElementById('t-pk').checked;
+  const newRaw = document.getElementById('t-raw').checked;
+  const reason = document.getElementById('t-reason').value.trim();
+  const before = cloneState();
+  const oldType = c.type;
+  c.type = newType;
+  c.pk = newPk;
+  c.rawFormat = newRaw;
+  if (reason) c.comment = `[Type: ${oldType}->${newType}] ${reason}`;
+  commitChange(`Updated ${t.name}.${c.name} type ${oldType}->${newType}${newPk?' PK':''}${newRaw?' RAW':''}${reason?' ('+reason+')':''}`, before, `${t.name}.${c.name}`);
+  closeModal('type-modal');
+  renderNodes(); applyVisibility(); drawEdges();
+};
+
+let jsonFormatTarget = null;
+const COLUMN_FORMAT_CATALOG = {
+  // Exact table.column shapes verified from FinalRouter server/index.ts & snapshot
+  'api_keys.id': { kind: 'Single Value (Primary Key TEXT)', desc: 'Unique API key identifier prefixed with ak_.', example: 'ak_d25a68b6-8596-4e5d-8207-edf7fad74a82' },
+  'api_keys.machineId': { kind: 'Single Value (Nullable TEXT)', desc: 'Optional client device/machine fingerprint locked to this API key.', example: 'mach_9f8a7c6b5d4e' },
+  'api_keys.expiresAt': { kind: 'Single Value (ISO-8601 Timestamp)', desc: 'Optional expiry date/time after which this key is rejected.', example: '2027-01-31T23:59:59.000Z' },
+  'api_keys.planId': { kind: 'Single Value (ID Reference -> plans.id)', desc: 'Optional subscription plan ID linked to this API key.', example: 'plans-1797608347726' },
+  'api_keys.allowedModels': { kind: 'JSON Array of Strings', desc: 'Restricts this key to only these model IDs (null/empty = all plan models allowed).', example: ['100m::deepseek-v4.1-flash-free', 'subq::subq-savant-1.4'] },
+
+  'cache_entries.id': { kind: 'Single Value (Primary Key TEXT)', desc: 'Cache key combining provider, model, and promptHash.', example: '100m:deepseek-v4.1-flash-free:sha256_9a8b7c6d' },
+  'cache_entries.provider': { kind: 'Single Value (TEXT)', desc: 'Provider slug/ID that generated the cached response.', example: '100m' },
+  'cache_entries.model': { kind: 'Single Value (TEXT)', desc: 'Upstream model ID used for this cache entry.', example: 'deepseek-v4.1-flash-free' },
+  'cache_entries.promptHash': { kind: 'Single Value (SHA-256 TEXT)', desc: 'Deterministic hash of normalized request prompt payload.', example: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d' },
+  'cache_entries.hits': { kind: 'Single Value (INTEGER)', desc: 'Number of times this cached response was served.', example: 14 },
+  'cache_entries.misses': { kind: 'Single Value (INTEGER)', desc: 'Number of cache misses recorded for this entry.', example: 1 },
+  'cache_entries.savedTokens': { kind: 'Single Value (INTEGER)', desc: 'Cumulative tokens saved by returning cached responses.', example: 4200 },
+  'cache_entries.createdAt': { kind: 'Single Value (ISO-8601 Timestamp)', desc: 'When this cache entry was first stored.', example: '2026-12-20T12:00:00.000Z' },
+  'cache_entries.updatedAt': { kind: 'Single Value (ISO-8601 Timestamp)', desc: 'Last time this cache entry was hit or refreshed.', example: '2026-12-20T13:15:00.000Z' },
+  'cache_entries.expiresAt': { kind: 'Single Value (ISO-8601 Timestamp)', desc: 'Expiration timestamp after which cache entry is deleted.', example: '2026-12-21T12:00:00.000Z' },
+  'cache_entries.response': { kind: 'JSON Object (Cached API Response)', desc: 'Full serialized upstream chat/completion response returned on cache hit.', example: { id: 'chatcmpl-cached-01', object: 'chat.completion', model: 'deepseek-v4.1-flash-free', choices: [{ index: 0, message: { role: 'assistant', content: 'Hello from cache!' }, finish_reason: 'stop' }], usage: { prompt_tokens: 18, completion_tokens: 12, total_tokens: 30 } } },
+
+  'concurrency_slots.bucket': { kind: 'Single Value (TEXT)', desc: 'Concurrency rate-limit bucket key (usually scoped to apiKeyId or userId).', example: 'key-conc:ak_b165e10f-1170-4f53-b46e-a1885f177a71' },
+  'concurrency_slots.slot': { kind: 'Single Value (Primary Key TEXT)', desc: 'Unique active in-flight request slot identifier.', example: 'slot_1797772611141_x9k2' },
+  'concurrency_slots.expiresAt': { kind: 'Single Value (Unix ms INTEGER)', desc: 'Lease expiration timestamp in epoch milliseconds.', example: 1797772671141 },
+
+  'plans.coupons': { kind: 'JSON Array of Objects', desc: 'List of promo/discount coupon objects configured on this plan.', example: [{ code: 'WELCOME20', discountPercent: 20, maxUses: 100, usedCount: 5, active: true, expiresAt: '2027-01-31T23:59:59Z' }] },
+  'plans.promoBadge': { kind: 'JSON Object', desc: 'Plan promotional badge object (verified in server/index.ts).', example: { enabled: true, text: '50% OFF' } },
+  'plans.announcement': { kind: 'JSON Object', desc: 'Plan announcement banner object (verified in server/index.ts).', example: { enabled: true, text: 'New free tier models added this week!' } },
+  'plans.assignedModels': { kind: 'JSON Array of Objects', desc: 'Per-model RPM/token quotas assigned to this plan.', example: [{ selectedPipeModelId: '100m::deepseek-v4.1-flash-free', modelId: '100m::deepseek-v4.1-flash-free', modelName: 'deepseek-free1', rpmLimit: 2, tokenLimit: 100000, period: 'monthly' }] },
+
+  'projects.project-auth-key': { kind: 'Single Value (Secret TEXT)', desc: 'Project-level API/auth key used by the reseller/client website to authenticate.', example: 'proj_live_9f8a7c6b5d4e3f2a1b0c' },
+  'projects.errorHandling': { kind: 'JSON Object (Nested Rules)', desc: 'Upstream error handling, retry, and fallback policy for this project.', example: { retryCount: 2, timeoutMs: 30000, fallbackEnabled: true, fallbackModels: ['groq/llama-3.3-70b-versatile', 'openai/gpt-4o-mini'], rules: { on429: 'fallback', on5xx: 'retry', on403: 'return_error', customErrorMessage: 'Model temporarily unavailable' } } },
+  'projects.bodyPrompt': { kind: 'JSON Object (System Prompt Injection)', desc: 'Project-level system prompt / payload injection rules applied before forwarding upstream.', example: { enabled: true, mode: 'prepend_system', systemMessage: 'Answer concisely and helpfully.', injectFields: { temperature: 0.7, max_tokens: 2048 } } },
+  'projects.selectedProviders': { kind: 'JSON Array of Strings', desc: 'Provider IDs enabled for this project.', example: ['100m', 'howtofix', 'subq'] },
+  'projects.selectedModels': { kind: 'JSON Array of Objects', desc: 'Models selected and exposed by this project.', example: [{ generatedModelId: '100m::deepseek-v4.1-flash-free', providerName: '100m', modelId: 'deepseek-v4.1-flash-free', modelName: 'deepseek-v4.1-flash-free' }] },
+
+  'providers.data': { kind: 'JSON Object (Collection Record)', desc: 'Generic JSON document whose shape depends on providers.collection (connections, custom-models, provider-nodes, limits).', example: { id: 'conn-openai-1', name: 'OpenAI Primary', displayName: 'OpenAI Primary', provider: 'openai', authType: 'apikey', apiKeyMasked: 'enc:v1:...', email: 'ops@example.com', isActive: 1, priority: 1, testStatus: 'valid', createdAt: '2026-10-12T08:00:00Z', updatedAt: '2026-12-14T08:15:00Z' } },
+  'settings.value': { kind: 'JSON Object (Dynamic Setting Value)', desc: 'JSON payload for global router setting identified by settings.key.', example: { enabled: true, config: { '100m::deepseek-v4.1-flash-free': '50% off' } } },
+
+  'usage_logs.comboName': { kind: 'Single Value (Name Reference -> combos.name)', desc: 'Combo name if the request was routed via a combo; null for direct model calls.', example: 'fast-cheap-combo' },
+
+  'users.allowedModels': { kind: 'JSON Array of Strings', desc: 'Optional allowlist of model IDs for this user (null = unrestricted by user override).', example: ['100m::deepseek-v4.1-flash-free', 'subq::subq-savant-1.4'] },
+  'users.modelLimits': { kind: 'JSON Array of Objects', desc: 'Per-model token/RPM override limits (verified in server/index.ts parseUserModelLimits).', example: [{ targetId: '100m::deepseek-v4.1-flash-free', targetName: 'deepseek-free1', providerId: '100m', limitMode: 'rpm_and_tokens', tokenLimit: 500000, rpmLimit: 30 }] },
+  'users.projectId': { kind: 'Single Value (FK -> projects.id)', desc: 'Parent project ID owning this user.', example: 'project-1' }
+};
+
+function getColumnFormatMeta(table, col, origVal) {
+  if (col.jsonExample !== undefined) {
+    const v = col.jsonExample;
+    const kind = Array.isArray(v)
+      ? (v.length && typeof v[0] === 'object' ? 'Saved JSON Array of Objects' : 'Saved JSON Array')
+      : (v && typeof v === 'object' ? 'Saved JSON Object' : `Saved Single Value (${typeof v})`);
+    return { kind, desc: col.jsonComment || 'User-defined format example saved on this column.', example: v };
+  }
+  const exact = COLUMN_FORMAT_CATALOG[`${table.name}.${col.name}`];
+  if (exact) {
+    if (origVal !== null && origVal !== undefined && typeof origVal === 'object') {
+      return { kind: Array.isArray(origVal) ? 'Live JSON Array' : 'Live JSON Object', desc: exact.desc, example: origVal };
+    }
+    return exact;
+  }
+  if (origVal !== null && origVal !== undefined && typeof origVal === 'object') {
+    const isArr = Array.isArray(origVal);
+    return {
+      kind: isArr ? (origVal.length && typeof origVal[0] === 'object' ? 'JSON Array of Objects' : 'JSON Array') : 'JSON Object',
+      desc: 'Inferred directly from the live table snapshot value.',
+      example: origVal
+    };
+  }
+  const cType = (col.type || 'TEXT').toUpperCase();
+  const key = (col.name || '').toLowerCase();
+  if (cType.includes('JSON') || key.includes('config') || key.includes('meta') || key.includes('settings') || key.includes('payload') || key.includes('headers') || key.includes('body')) {
+    return { kind: 'JSON Object', desc: 'Expected nested JSON object structure.', example: { enabled: true, key: 'value', nested: { subKey: 'sample' } } };
+  }
+  if (cType.includes('INT')) return { kind: 'Single Value (INTEGER)', desc: 'Numeric integer column value.', example: origVal ?? 0 };
+  if (cType.includes('REAL')) return { kind: 'Single Value (REAL / Float)', desc: 'Decimal floating-point value.', example: origVal ?? 0.0 };
+  if (cType.includes('BOOL')) return { kind: 'Single Value (BOOLEAN)', desc: 'Boolean flag (true/false or 1/0 in SQLite).', example: origVal ?? true };
+  if (key.includes('at') || key.includes('time') || key.includes('date')) return { kind: 'Single Value (ISO-8601 Timestamp)', desc: 'Timestamp string in ISO-8601 format.', example: origVal ?? '2026-12-21T12:00:00.000Z' };
+  return { kind: `Single Value (${cType})`, desc: 'Plain scalar column value (not a nested JSON object).', example: origVal ?? `<${col.name}>` };
+}
+
+function renderJsonKeyTree(tableName, colName, val, prefix = '', depth = 0) {
+  if (depth > 3) return '';
+  let items = [];
+  if (Array.isArray(val)) {
+    if (val.length && typeof val[0] === 'object' && val[0] !== null) {
+      items = Object.entries(val[0]).map(([k, v]) => ({ k, v, path: `${prefix}[].${k}` }));
+    } else {
+      return `<div class="json-key-tree"><div class="jk-row"><span class="jk-key">[]</span><span class="jk-val">${esc(JSON.stringify(val))}</span><button class="jk-connect-btn" title="Connect array values" data-jk-col="${esc(colName)}" data-jk-connect="[]">↗</button></div></div>`;
+    }
+  } else if (val && typeof val === 'object') {
+    items = Object.entries(val).map(([k, v]) => ({ k, v, path: prefix ? `${prefix}.${k}` : k }));
+  }
+  const rows = items.map(({ k, v, path }) => {
+    const isObj = v && typeof v === 'object';
+    const preview = isObj ? (Array.isArray(v) ? `[${v.length}]` : `{${Object.keys(v).length} keys}`) : JSON.stringify(v);
+    const linked = STATE.edges
+      .map((e, i) => ({ e, i }))
+      .filter(({ e }) => (e.fromTable === tableName && e.fromCol === colName && e.fromPath === path) || (e.toTable === tableName && e.toCol === colName && e.toPath === path));
+    const pills = linked.map(({ e, i }) => {
+      const other = (e.fromTable === tableName && e.fromCol === colName && e.fromPath === path)
+        ? `→ ${e.toTable}.${e.toCol}${e.toPath || ''}`
+        : `← ${e.fromTable}.${e.fromCol}${e.fromPath || ''}`;
+      return `<span class="jk-link-pill" title="${esc(e.comment || '')}">${esc(other)} <button title="Disconnect" data-jk-unlink="${i}">✕</button></span>`;
+    }).join('');
+    const pad = depth * 12;
+    let html = `<div class="jk-row" style="padding-left:${pad + 4}px">
+      <span class="jk-key">${esc(prefix.endsWith('[]') || (Array.isArray(val) && !prefix) ? '[].' + k : k)}</span>
+      <span class="jk-val" title="${esc(preview)}">${esc(preview)}</span>
+      ${pills}
+      <button class="jk-connect-btn" title="Connect ${esc(tableName + '.' + colName + (path.startsWith('[') ? path : '.' + path))} to another table/column" data-jk-col="${esc(colName)}" data-jk-connect="${esc(path)}">↗</button>
+    </div>`;
+    if (isObj) html += renderJsonKeyTree(tableName, colName, v, path, depth + 1);
+    return html;
+  }).join('');
+  return depth === 0 ? `<div class="json-key-tree">${rows}</div>` : rows;
+}
+
+function buildFullTableExampleRow(table) {
+  const row = {};
+  table.columns.forEach(col => {
+    const hasKey = table.sample && Object.prototype.hasOwnProperty.call(table.sample, col.name);
+    const origVal = hasKey ? table.sample[col.name] : undefined;
+    if (origVal !== null && origVal !== undefined && col.jsonExample === undefined) {
+      row[col.name] = origVal;
+    } else {
+      row[col.name] = getColumnFormatMeta(table, col, origVal).example;
+    }
+  });
+  return row;
+}
+
+function closeJsonFormatSheet() {
+  document.getElementById('json-format-modal')?.classList.remove('open');
+}
+
+function openJsonFormatModal(tableName, colIdx) {
+  const t = STATE.tables.find(x => x.name === tableName);
+  const col = t?.columns[colIdx];
+  if (!col) return;
+  col._jsonOpen = !col._jsonOpen;
+  if (!col._jsonOpen) col._jsonEdit = false;
+  closeJsonFormatSheet();
+  renderNodes(); applyVisibility(); drawEdges();
+  if (col._jsonOpen) {
+    setTimeout(() => {
+      const node = nodeEls.get(tableName);
+      const box = node?.querySelector(`[data-json-inline="${colIdx}"]`);
+      box?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 30);
+  }
+}
+
+function openJsonFormatSheetLegacy(tableName, colIdx) {
+  const t = STATE.tables.find(x => x.name === tableName);
+  const col = t?.columns[colIdx];
+  if (!col) return;
+  jsonFormatTarget = { tableName, colIdx };
+  const hasKey = t.sample && Object.prototype.hasOwnProperty.call(t.sample, col.name);
+  const origVal = hasKey ? t.sample[col.name] : undefined;
+  const isNullish = origVal === null || origVal === undefined;
+
+  document.getElementById('jf-title').textContent = `${tableName}.${col.name} — JSON Format & Structure`;
+  const statusEl = document.getElementById('jf-orig-status');
+  if (isNullish) {
+    statusEl.innerHTML = `<span class="badge flow">Original value is ${origVal === null ? 'null' : 'not set'}</span> — neeche exact expected format diya gaya hai (edit &amp; save kar sakte hain).`;
+  } else {
+    statusEl.innerHTML = `<span class="badge name">Live sample found</span> <span class="badge">${esc(Array.isArray(origVal) ? 'Array' : typeof origVal)}</span>`;
+  }
+  document.getElementById('jf-orig-val').textContent = origVal === undefined ? '(not present in sample)' : JSON.stringify(origVal, null, 2);
+
+  const meta = getColumnFormatMeta(t, col, origVal);
+  document.getElementById('jf-kind-badge').textContent = meta.kind;
+  document.getElementById('jf-desc').textContent = meta.desc;
+
+  const labelEl = document.getElementById('jf-example-label');
+  labelEl.textContent = col.jsonExample !== undefined
+    ? 'Saved Format Example (Editable Nested JSON)'
+    : (isNullish ? 'Format Looks Like This — Complete Structure (Editable)' : 'Current Format / Nested Structure (Editable)');
+
+  document.getElementById('jf-editor').value = typeof meta.example === 'string' ? meta.example : JSON.stringify(meta.example, null, 2);
+  document.getElementById('jf-full-table').textContent = JSON.stringify(buildFullTableExampleRow(t), null, 2);
+  document.getElementById('jf-comment').value = col.jsonComment || '';
+  document.getElementById('jf-apply-sample').checked = false;
+  document.getElementById('jf-parse-err').style.display = 'none';
+  document.getElementById('logs-drawer')?.classList.remove('open');
+  document.getElementById('json-format-modal').classList.add('open');
+}
+
+document.getElementById('jf-pretty').onclick = () => {
+  const ed = document.getElementById('jf-editor');
+  const errEl = document.getElementById('jf-parse-err');
+  try {
+    ed.value = JSON.stringify(JSON.parse(ed.value), null, 2);
+    errEl.style.display = 'none';
+  } catch (e) {
+    errEl.textContent = 'Invalid JSON: ' + e.message;
+    errEl.style.display = '';
+  }
+};
+document.getElementById('jf-copy').onclick = ev => copyTextSafe(document.getElementById('jf-editor').value, ev.target, 'Copied!');
+document.getElementById('jf-save').onclick = () => {
+  if (!jsonFormatTarget) return;
+  const t = STATE.tables.find(x => x.name === jsonFormatTarget.tableName);
+  const col = t?.columns[jsonFormatTarget.colIdx];
+  if (!col) return;
+  const raw = document.getElementById('jf-editor').value.trim();
+  const errEl = document.getElementById('jf-parse-err');
+  let parsed = raw;
+  try {
+    parsed = JSON.parse(raw);
+    errEl.style.display = 'none';
+  } catch (e) {
+    if (raw.startsWith('{') || raw.startsWith('[')) {
+      errEl.textContent = 'Invalid JSON syntax: ' + e.message;
+      errEl.style.display = '';
+      return;
+    }
+    parsed = raw;
+  }
+  const jComment = document.getElementById('jf-comment').value.trim();
+  const applySample = document.getElementById('jf-apply-sample').checked;
+  const before = cloneState();
+  col.jsonExample = parsed;
+  col.jsonComment = jComment;
+  if (jComment) col.comment = `[JSON Format] ${jComment}`;
+  if (applySample) {
+    if (!t.sample || typeof t.sample !== 'object') t.sample = {};
+    t.sample[col.name] = parsed;
+  }
+  commitChange(`Updated JSON format for ${t.name}.${col.name}${jComment ? ' (' + jComment + ')' : ''}${applySample ? ' [applied to sample]' : ''}`, before, `${t.name}.${col.name}`);
+  closeJsonFormatSheet();
+  showToast(`Saved JSON format for ${t.name}.${col.name}`);
+  renderNodes(); applyVisibility(); drawEdges();
+};
+
+function openJsonKeyModal(tableName, keyName, currentVal) {
+  jsonModalTarget = { tableName, oldKey: keyName || null };
+  document.getElementById('json-title').textContent = keyName ? `Edit Key: ${tableName}.${keyName}` : `Add JSON Key to ${tableName}`;
+  document.getElementById('j-key').value = keyName || '';
+  document.getElementById('j-val').value = currentVal === undefined ? '' : (typeof currentVal === 'string' ? currentVal : JSON.stringify(currentVal, null, 2));
+  document.getElementById('j-reason').value = '';
+  openModal('json-modal');
+}
+document.getElementById('j-save').onclick = () => {
+  if (!jsonModalTarget) return;
+  const t = STATE.tables.find(x => x.name === jsonModalTarget.tableName);
+  if (!t) return;
+  const k = document.getElementById('j-key').value.trim();
+  if (!k) { alert('Key name is required.'); return; }
+  const raw = document.getElementById('j-val').value;
+  let parsedVal = raw;
+  try { parsedVal = JSON.parse(raw); } catch { parsedVal = raw; }
+  const reason = document.getElementById('j-reason').value.trim();
+  const before = cloneState();
+  if (!t.sample || typeof t.sample !== 'object') t.sample = {};
+  if (jsonModalTarget.oldKey && jsonModalTarget.oldKey !== k) delete t.sample[jsonModalTarget.oldKey];
+  t.sample[k] = parsedVal;
+  commitChange(`${jsonModalTarget.oldKey ? 'Updated' : 'Added'} JSON key ${t.name}.${k}${reason?' ('+reason+')':''}`, before, `${t.name}.${k}`);
+  closeModal('json-modal');
+  renderNodes(); applyVisibility(); drawEdges();
+};
+
+function openColumnInfoModal(tableName, colIdx) {
+  const t = STATE.tables.find(x => x.name === tableName);
+  const col = t?.columns[colIdx];
+  if (!col) return;
+  const ref = `${tableName}.${col.name}`;
+  document.getElementById('info-title').textContent = `${ref} — Complete Details & Connections`;
+
+  const relatedEdges = STATE.edges.map((e, i) => ({ e, i })).filter(({ e }) =>
+    (e.fromTable === tableName && e.fromCol === col.name) || (e.toTable === tableName && e.toCol === col.name)
+  );
+  const relatedLogs = history.map((h, i) => ({ h, i })).filter(({ h }) =>
+    h.target === ref || h.msg.includes(ref)
+  );
+  const sampleVal = t.sample && Object.prototype.hasOwnProperty.call(t.sample, col.name) ? JSON.stringify(t.sample[col.name], null, 2) : 'undefined';
+
+  const tblOpts = STATE.tables.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('');
+  const body = document.getElementById('info-body');
+  body.innerHTML = `
+    <div class="modal-section">
+      <h4>Metadata &amp; Quick Controls</h4>
+      <div style="margin-bottom:8px">
+        <span class="badge">${esc(col.type)}</span>
+        ${col.pk ? '<span class="badge pk">PRIMARY KEY</span>' : ''}
+        ${col.rawFormat ? '<span class="badge flow">RAW FORMAT</span>' : ''}
+        ${col.parentCol ? `<span class="badge logical">Under ${esc(col.parentCol)}</span>` : '<span class="badge">Root Column</span>'}
+      </div>
+      <div style="font-size:12px;margin-bottom:8px"><strong>Current Reason / Comment:</strong> ${col.comment ? esc(col.comment) : '<em style="color:var(--muted)">None</em>'}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" id="im-edit-type">Change Type / PK / Raw</button>
+        <button class="mini-btn" id="im-edit-comment">Edit Reason</button>
+        <button class="mini-btn" id="im-edit-json">Edit Sample / JSON Value</button>
+        <button class="mini-btn" id="im-view-json-fmt">{ } View JSON Format</button>
+        <button class="mini-btn" id="im-visual-connect">↗ Visual Connect</button>
+      </div>
+    </div>
+
+    <div class="modal-section">
+      <h4>Sample / Example Value</h4>
+      <pre class="json-view">${esc(sampleVal)}</pre>
+    </div>
+
+    <div class="modal-section">
+      <h4>Active Connections (${relatedEdges.length})</h4>
+      ${relatedEdges.length ? relatedEdges.map(({ e, i }) => `
+        <div class="conn-row">
+          <div class="conn-row-info">
+            <span class="badge ${esc(e.kind)}">${esc(e.kind)}</span>
+            <strong>${esc(e.fromTable)}.${esc(e.fromCol)}</strong> → <strong>${esc(e.toTable)}.${esc(e.toCol)}</strong>
+            ${e.comment ? `<div style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(e.comment)}</div>` : ''}
+          </div>
+          <button class="mini-btn" data-im-edit-edge="${i}">Redirect / Edit</button>
+          <button class="mini-btn danger" data-im-del-edge="${i}">Disconnect</button>
+        </div>
+      `).join('') : '<div style="font-size:11.5px;color:var(--muted)">No active connections yet.</div>'}
+      <div style="border-top:1px dashed var(--border);margin-top:10px;padding-top:10px">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:6px;font-weight:600">Quick Connect to Another Table / Column</div>
+        <div class="form-row">
+          <label>Target Table <select id="im-to-t">${tblOpts}</select></label>
+          <label>Target Column <select id="im-to-c"></select></label>
+          <label>Type
+            <select id="im-kind">
+              <option value="logical">ID Link</option>
+              <option value="fk">SQL FK</option>
+              <option value="name">Name Link</option>
+              <option value="flow">Runtime Flow</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Reason / Purpose <input id="im-reason" placeholder="Why connect these columns?" /></label>
+          <div style="display:flex;align-items:flex-end"><button class="btn-primary" id="im-do-connect" style="border-radius:7px;padding:6px 12px;cursor:pointer;">Connect</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-section">
+      <h4>Change History for this Column (${relatedLogs.length})</h4>
+      ${relatedLogs.length ? relatedLogs.map(({ h, i }) => `
+        <div class="conn-row">
+          <div class="conn-row-info">
+            <span class="log-time">${esc(h.time)}</span> — ${esc(h.msg)}
+          </div>
+          <button class="mini-btn" data-im-revert="${i}">↶ Revert</button>
+        </div>
+      `).join('') : '<div style="font-size:11.5px;color:var(--muted)">No logged changes for this column yet.</div>'}
+    </div>
+  `;
+
+  const toT = document.getElementById('im-to-t'), toC = document.getElementById('im-to-c');
+  fillCols(toT, toC);
+  toT.onchange = () => fillCols(toT, toC);
+
+  document.getElementById('im-edit-type').onclick = () => { closeModal('info-modal'); openTypeModal(tableName, colIdx); };
+  document.getElementById('im-edit-comment').onclick = () => {
+    const cmt = prompt(`Reason / comment for ${ref}:`, col.comment || '');
+    if (cmt === null) return;
+    const before = cloneState();
+    col.comment = cmt.trim();
+    commitChange(`Commented ${ref}: ${col.comment || '(cleared)'}`, before, ref);
+    renderNodes(); applyVisibility(); drawEdges(); openColumnInfoModal(tableName, colIdx);
+  };
+  document.getElementById('im-edit-json').onclick = () => { closeModal('info-modal'); openJsonKeyModal(tableName, col.name, t.sample?.[col.name]); };
+  document.getElementById('im-view-json-fmt').onclick = () => { closeModal('info-modal'); openJsonFormatModal(tableName, colIdx); };
+  document.getElementById('im-visual-connect').onclick = () => { closeModal('info-modal'); startVisualConnect(tableName, col.name); };
+  document.getElementById('im-do-connect').onclick = () => {
+    const tgtT = toT.value, tgtC = toC.value, kind = document.getElementById('im-kind').value;
+    const reason = document.getElementById('im-reason').value.trim() || `Linked from ${ref}`;
+    if (tgtT === tableName && tgtC === col.name) { alert('Cannot connect a column to itself.'); return; }
+    const before = cloneState();
+    STATE.edges.push({ fromTable: tableName, fromCol: col.name, toTable: tgtT, toCol: tgtC, kind, comment: reason });
+    commitChange(`Connected ${ref} -> ${tgtT}.${tgtC} (${reason})`, before, ref);
+    renderNodes(); applyVisibility(); drawEdges(); openColumnInfoModal(tableName, colIdx);
+  };
+  body.querySelectorAll('[data-im-edit-edge]').forEach(btn => btn.onclick = () => {
+    closeModal('info-modal');
+    openConnModal(+btn.dataset.imEditEdge);
+  });
+  body.querySelectorAll('[data-im-del-edge]').forEach(btn => btn.onclick = () => {
+    const i = +btn.dataset.imDelEdge;
+    const e = STATE.edges[i];
+    if (!e || !confirm(`Disconnect ${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}?`)) return;
+    const before = cloneState();
+    STATE.edges.splice(i, 1);
+    commitChange(`Disconnected ${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}`, before, ref);
+    renderNodes(); applyVisibility(); drawEdges(); openColumnInfoModal(tableName, colIdx);
+  });
+  body.querySelectorAll('[data-im-revert]').forEach(btn => btn.onclick = () => {
+    revertToIndex(+btn.dataset.imRevert);
+    closeModal('info-modal');
+  });
+
+  openModal('info-modal');
+}
+
+function applyVisibility() {
+  const visible = activeFilter === 'ALL' ? null : getConnectedSet(activeFilter);
+  nodeEls.forEach((el, name) => el.classList.toggle('hidden', visible && !visible.has(name)));
+}
+
+function getPort(tName, cName, side) {
+  const node = nodeEls.get(tName);
+  if (!node || node.classList.contains('hidden')) return null;
+  const nx = parseFloat(node.style.left), ny = parseFloat(node.style.top), nw = node.offsetWidth;
+  if (linkMode === 'table') return { x: side === 'right' ? nx + nw : nx, y: ny + 20 };
+  const row = node.querySelector(`.col-row[data-col="${cName.replace(/"/g, '\\"')}"]`);
+  if (row && row.offsetParent !== null) return { x: side === 'right' ? nx + nw : nx, y: ny + row.offsetTop + row.offsetHeight / 2 };
+  return { x: side === 'right' ? nx + nw : nx, y: ny + 28 };
+}
+
+function closeEdgeCtxMenu() {
+  document.getElementById('edge-ctx-menu')?.classList.remove('open');
+}
+
+function openEdgeCtxMenu(edgeIdx, clientX, clientY, clickedEnd = null) {
+  const e = STATE.edges[edgeIdx];
+  if (!e) return;
+  document.querySelectorAll('.col-menu.open').forEach(m => m.classList.remove('open'));
+  const menu = document.getElementById('edge-ctx-menu');
+  const endNote = clickedEnd === 'head' ? 'Head (arrow target)' : (clickedEnd === 'tail' ? 'Tail (source)' : 'Connection');
+  menu.innerHTML = `
+    <div class="edge-ctx-head">
+      <span><span class="badge ${esc(e.kind)}">${esc(e.kind)}</span> ${endNote}</span>
+      <strong>${esc(e.fromTable)}.${esc(e.fromCol)}${e.fromPath ? (e.fromPath.startsWith('[') ? esc(e.fromPath) : '.' + esc(e.fromPath)) : ''} → ${esc(e.toTable)}.${esc(e.toCol)}${e.toPath ? (e.toPath.startsWith('[') ? esc(e.toPath) : '.' + esc(e.toPath)) : ''}</strong>
+      ${e.comment ? `<span>${esc(e.comment)}</span>` : ''}
+    </div>
+    <button class="accent" data-ec="move-head">↪ Move Head (Reconnect Target)</button>
+    <button class="accent" data-ec="move-tail">↩ Move Tail (Reconnect Source)</button>
+    <button data-ec="swap">⇄ Swap Direction</button>
+    <button data-ec="edit">✎ Edit Type / Reason / Columns…</button>
+    <div class="menu-sep"></div>
+    <button class="danger" data-ec="delete">✕ Disconnect / Delete</button>
+  `;
+  menu.classList.add('open');
+  // Keep menu inside viewport
+  const mw = 240, mh = 230;
+  const left = Math.min(window.innerWidth - mw - 10, Math.max(8, clientX + 6));
+  const top = Math.min(window.innerHeight - mh - 10, Math.max(8, clientY + 6));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+
+  menu.querySelector('[data-ec="move-head"]').onclick = ev => {
+    ev.stopPropagation(); closeEdgeCtxMenu();
+    startVisualReconnect(edgeIdx, 'head');
+  };
+  menu.querySelector('[data-ec="move-tail"]').onclick = ev => {
+    ev.stopPropagation(); closeEdgeCtxMenu();
+    startVisualReconnect(edgeIdx, 'tail');
+  };
+  menu.querySelector('[data-ec="swap"]').onclick = ev => {
+    ev.stopPropagation(); closeEdgeCtxMenu();
+    const before = cloneState();
+    const cur = STATE.edges[edgeIdx];
+    const tmpT = cur.fromTable, tmpC = cur.fromCol;
+    cur.fromTable = cur.toTable; cur.fromCol = cur.toCol;
+    cur.toTable = tmpT; cur.toCol = tmpC;
+    commitChange(`Swapped connection ${cur.fromTable}.${cur.fromCol} -> ${cur.toTable}.${cur.toCol}`, before, `${cur.fromTable}.${cur.fromCol}`);
+    renderAll();
+  };
+  menu.querySelector('[data-ec="edit"]').onclick = ev => {
+    ev.stopPropagation(); closeEdgeCtxMenu();
+    openConnModal(edgeIdx);
+  };
+  menu.querySelector('[data-ec="delete"]').onclick = ev => {
+    ev.stopPropagation(); closeEdgeCtxMenu();
+    const cur = STATE.edges[edgeIdx];
+    if (!cur) return;
+    const before = cloneState();
+    STATE.edges.splice(edgeIdx, 1);
+    commitChange(`Disconnected ${cur.fromTable}.${cur.fromCol} -> ${cur.toTable}.${cur.toCol}`, before, `${cur.fromTable}.${cur.fromCol}`);
+    renderAll();
+  };
+}
+
+function attachHandleDrag(handle, edgeIdx, end) {
+  handle.onmousedown = ev => {
+    if (ev.button !== 0) return;
+    ev.stopPropagation();
+    const e = STATE.edges[edgeIdx];
+    if (!e) return;
+    const anchorT = end === 'head' ? e.fromTable : e.toTable;
+    const anchorC = end === 'head' ? e.fromCol : e.toCol;
+    const anchorNode = nodeEls.get(anchorT);
+    const sx = ev.clientX, sy = ev.clientY;
+    let moved = false;
+    let preview = null;
+
+    const onMove = mv => {
+      if (!moved && Math.hypot(mv.clientX - sx, mv.clientY - sy) > 5) {
+        moved = true;
+        closeEdgeCtxMenu();
+        preview = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        preview.setAttribute('class', 'edge-preview');
+        svg.appendChild(preview);
+        document.body.classList.add('connecting-mode');
+        document.getElementById('connect-hint').textContent = end === 'head'
+          ? `Dragging HEAD of ${e.fromTable}.${e.fromCol} → Drop on any column`
+          : `Dragging TAIL of ${e.toTable}.${e.toCol} → Drop on any column`;
+      }
+      if (!moved || !preview) return;
+      const rect = stage.getBoundingClientRect();
+      const mx = (mv.clientX - rect.left) / scale;
+      const my = (mv.clientY - rect.top) / scale;
+      const nx = parseFloat(anchorNode?.style.left || 0);
+      const nw = anchorNode?.offsetWidth || 0;
+      const aSide = mx >= nx + nw / 2 ? 'right' : 'left';
+      const pA = getPort(anchorT, anchorC, aSide) || { x: mx, y: my };
+      const dx = Math.max(45, Math.abs(mx - pA.x) * 0.45);
+      const c1x = aSide === 'right' ? pA.x + dx : pA.x - dx;
+      const c2x = aSide === 'right' ? mx - dx : mx + dx;
+      preview.setAttribute('d', `M ${pA.x} ${pA.y} C ${c1x} ${pA.y}, ${c2x} ${my}, ${mx} ${my}`);
+    };
+    const onUp = upEv => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!moved) {
+        openEdgeCtxMenu(edgeIdx, upEv.clientX, upEv.clientY, end);
+        return;
+      }
+      preview?.remove();
+      document.body.classList.remove('connecting-mode');
+      const targetRow = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest?.('.col-row');
+      if (!targetRow) return;
+      const newT = targetRow.dataset.table, newC = targetRow.dataset.col;
+      if (!newT || !newC) return;
+      if (end === 'head' && (newT === e.toTable && newC === e.toCol)) return;
+      if (end === 'tail' && (newT === e.fromTable && newC === e.fromCol)) return;
+      if (newT === anchorT && newC === anchorC) { showToast('Cannot connect a column to itself'); return; }
+      const before = cloneState();
+      const oldDesc = `${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}`;
+      if (end === 'head') { e.toTable = newT; e.toCol = newC; }
+      else { e.fromTable = newT; e.fromCol = newC; }
+      const newDesc = `${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}`;
+      commitChange(`Moved ${end} (${oldDesc} ⇒ ${newDesc})`, before, `${newT}.${newC}`);
+      renderAll();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+}
+
+function drawEdges() {
+  svg.querySelectorAll('.edge-group, .edge-path, .edge-handle').forEach(p => p.remove());
+  STATE.edges.forEach((e, eIdx) => {
+    const f = nodeEls.get(e.fromTable), t = nodeEls.get(e.toTable);
+    if (!f || !t || f.classList.contains('hidden') || t.classList.contains('hidden')) return;
+    const fs = parseFloat(t.style.left) >= parseFloat(f.style.left) ? 'right' : 'left';
+    const ts = fs === 'right' ? 'left' : 'right';
+    const p1 = getPort(e.fromTable, e.fromCol, fs), p2 = getPort(e.toTable, e.toCol, ts);
+    if (!p1 || !p2) return;
+    const color = COLORS[e.kind] || '#38bdf8';
+    const dx = Math.max(55, Math.abs(p2.x - p1.x) * 0.45);
+    const dStr = `M ${p1.x} ${p1.y} C ${fs==='right'?p1.x+dx:p1.x-dx} ${p1.y}, ${ts==='left'?p2.x-dx:p2.x+dx} ${p2.y}, ${p2.x} ${p2.y}`;
+    const tip = `${e.fromTable}.${e.fromCol}${e.fromPath ? (e.fromPath.startsWith('[') ? e.fromPath : '.' + e.fromPath) : ''} → ${e.toTable}.${e.toCol}${e.toPath ? (e.toPath.startsWith('[') ? e.toPath : '.' + e.toPath) : ''} (${e.kind})${e.comment ? '\n' + e.comment : ''}\n(Click line or drag Head/Tail dots to move/disconnect)`;
+
+    const grp = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    grp.setAttribute('class', 'edge-group');
+
+    // Wide invisible hit area so hovering/clicking near the line feels effortless
+    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    hit.setAttribute('d', dStr);
+    hit.setAttribute('class', 'edge-hit');
+    const tiHit = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    tiHit.textContent = tip;
+    hit.appendChild(tiHit);
+    hit.onclick = ev => { ev.stopPropagation(); openEdgeCtxMenu(eIdx, ev.clientX, ev.clientY, null); };
+    grp.appendChild(hit);
+
+    // Visible connection line
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', dStr);
+    path.setAttribute('stroke', color);
+    path.setAttribute('marker-end', `url(#arr-${e.kind})`);
+    path.setAttribute('class', 'edge-path');
+    path.onclick = ev => { ev.stopPropagation(); openEdgeCtxMenu(eIdx, ev.clientX, ev.clientY, null); };
+    grp.appendChild(path);
+
+    // Draggable TAIL handle (source end)
+    const tail = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    tail.setAttribute('cx', p1.x); tail.setAttribute('cy', p1.y); tail.setAttribute('r', '6.5');
+    tail.setAttribute('stroke', color); tail.setAttribute('class', 'edge-handle tail');
+    const tt = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    tt.textContent = `Tail: ${e.fromTable}.${e.fromCol} — Drag to move source or click for options`;
+    tail.appendChild(tt);
+    attachHandleDrag(tail, eIdx, 'tail');
+    grp.appendChild(tail);
+
+    // Draggable HEAD handle (arrow target end)
+    const head = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    head.setAttribute('cx', p2.x); head.setAttribute('cy', p2.y); head.setAttribute('r', '6.5');
+    head.setAttribute('stroke', color); head.setAttribute('class', 'edge-handle head');
+    const ht = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    ht.textContent = `Head: ${e.toTable}.${e.toCol} — Drag to move target or click for options`;
+    head.appendChild(ht);
+    attachHandleDrag(head, eIdx, 'head');
+    grp.appendChild(head);
+
+    svg.appendChild(grp);
+  });
+}
+
+function startVisualReconnect(edgeIdx, end) {
+  const e = STATE.edges[edgeIdx];
+  if (!e) return;
+  cancelVisualConnect();
+  const anchorT = end === 'head' ? e.fromTable : e.toTable;
+  const anchorC = end === 'head' ? e.fromCol : e.toCol;
+  const anchorNode = nodeEls.get(anchorT);
+  const anchorRow = anchorNode?.querySelector(`.col-row[data-col="${anchorC.replace(/"/g, '\\"')}"]`);
+  const preview = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  preview.setAttribute('class', 'edge-preview');
+  svg.appendChild(preview);
+  document.body.classList.add('connecting-mode');
+  if (anchorRow) anchorRow.classList.add('connect-source');
+  document.getElementById('connect-hint').textContent = end === 'head'
+    ? `Moving HEAD of ${e.fromTable}.${e.fromCol} → Click new target column (Esc to cancel)`
+    : `Moving TAIL of ${e.toTable}.${e.toCol} → Click new source column (Esc to cancel)`;
+
+  const onMove = mv => {
+    const rect = stage.getBoundingClientRect();
+    const mx = (mv.clientX - rect.left) / scale;
+    const my = (mv.clientY - rect.top) / scale;
+    const nx = parseFloat(anchorNode?.style.left || 0);
+    const nw = anchorNode?.offsetWidth || 0;
+    const aSide = mx >= nx + nw / 2 ? 'right' : 'left';
+    const pA = getPort(anchorT, anchorC, aSide) || { x: mx, y: my };
+    const dx = Math.max(45, Math.abs(mx - pA.x) * 0.45);
+    const c1x = aSide === 'right' ? pA.x + dx : pA.x - dx;
+    const c2x = aSide === 'right' ? mx - dx : mx + dx;
+    preview.setAttribute('d', `M ${pA.x} ${pA.y} C ${c1x} ${pA.y}, ${c2x} ${my}, ${mx} ${my}`);
+  };
+  const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); cancelVisualConnect(); } };
+  const onClick = ev => {
+    const targetRow = ev.target.closest?.('.col-row');
+    cancelVisualConnect();
+    ev.preventDefault(); ev.stopPropagation();
+    if (!targetRow) return;
+    const newT = targetRow.dataset.table, newC = targetRow.dataset.col;
+    if (!newT || !newC || (newT === anchorT && newC === anchorC)) return;
+    const before = cloneState();
+    const oldDesc = `${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}`;
+    if (end === 'head') { e.toTable = newT; e.toCol = newC; }
+    else { e.fromTable = newT; e.fromCol = newC; }
+    const newDesc = `${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}`;
+    commitChange(`Moved ${end} (${oldDesc} ⇒ ${newDesc})`, before, `${newT}.${newC}`);
+    renderAll();
+  };
+  activeConnect = { fromT: anchorT, fromC: anchorC, preview, sourceRow: anchorRow, onMove, onClick, onKey };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('keydown', onKey);
+  setTimeout(() => { if (activeConnect) window.addEventListener('click', onClick, true); }, 0);
+}
+
+// Visual Click-to-Connect from popup menu
+function cancelVisualConnect() {
+  if (!activeConnect) return;
+  window.removeEventListener('mousemove', activeConnect.onMove);
+  window.removeEventListener('click', activeConnect.onClick, true);
+  window.removeEventListener('keydown', activeConnect.onKey);
+  if (activeConnect.preview) activeConnect.preview.remove();
+  if (activeConnect.sourceRow) activeConnect.sourceRow.classList.remove('connect-source');
+  document.body.classList.remove('connecting-mode');
+  activeConnect = null;
+}
+function startVisualConnect(fromT, fromC, fromPath = '') {
+  cancelVisualConnect();
+  const sourceLabel = fromPath ? `${fromT}.${fromC}${fromPath.startsWith('[') ? fromPath : '.' + fromPath}` : `${fromT}.${fromC}`;
+  const sourceNode = nodeEls.get(fromT);
+  const sourceRow = sourceNode?.querySelector(`.col-row[data-col="${fromC.replace(/"/g, '\\"')}"]`);
+  const preview = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  preview.setAttribute('class', 'edge-preview');
+  svg.appendChild(preview);
+  document.body.classList.add('connecting-mode');
+  if (sourceRow) sourceRow.classList.add('connect-source');
+  document.getElementById('connect-hint').textContent = `Connecting ${sourceLabel} → Click any target column (Esc to cancel)`;
+
+  const onMove = mv => {
+    const rect = stage.getBoundingClientRect();
+    const mx = (mv.clientX - rect.left) / scale;
+    const my = (mv.clientY - rect.top) / scale;
+    const nx = parseFloat(sourceNode?.style.left || 0);
+    const nw = sourceNode?.offsetWidth || 0;
+    const startSide = mx >= nx + nw / 2 ? 'right' : 'left';
+    const pStart = getPort(fromT, fromC, startSide) || { x: mx, y: my };
+    const dx = Math.max(45, Math.abs(mx - pStart.x) * 0.45);
+    const c1x = startSide === 'right' ? pStart.x + dx : pStart.x - dx;
+    const c2x = startSide === 'right' ? mx - dx : mx + dx;
+    preview.setAttribute('d', `M ${pStart.x} ${pStart.y} C ${c1x} ${pStart.y}, ${c2x} ${my}, ${mx} ${my}`);
+  };
+  const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); cancelVisualConnect(); } };
+  const onClick = ev => {
+    const targetRow = ev.target.closest?.('.col-row');
+    if (targetRow) {
+      ev.preventDefault(); ev.stopPropagation();
+      const toT = targetRow.dataset.table, toC = targetRow.dataset.col;
+      cancelVisualConnect();
+      if (!toT || !toC || (!fromPath && toT === fromT && toC === fromC)) return;
+      const reason = requireReason(`Connect ${sourceLabel} -> ${toT}.${toC}`);
+      if (reason === null) return;
+      const before = cloneState();
+      const edgeObj = { fromTable: fromT, fromCol: fromC, toTable: toT, toCol: toC, kind: 'logical', comment: reason };
+      if (fromPath) edgeObj.fromPath = fromPath;
+      STATE.edges.push(edgeObj);
+      commitChange(`Connected ${sourceLabel} -> ${toT}.${toC} (${reason})`, before, `${fromT}.${fromC}`);
+      showToast(`Connected ${sourceLabel} → ${toT}.${toC}`);
+      renderAll();
+      return;
+    }
+    ev.preventDefault(); ev.stopPropagation();
+    cancelVisualConnect();
+  };
+  activeConnect = { fromT, fromC, preview, sourceRow, onMove, onClick, onKey };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('keydown', onKey);
+  setTimeout(() => { if (activeConnect) window.addEventListener('click', onClick, true); }, 0);
+}
+
+// Add / Edit Connection Modal
+function fillCols(tSel, cSel, preferred) {
+  const t = STATE.tables.find(x => x.name === tSel.value);
+  cSel.innerHTML = t ? t.columns.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('') : '';
+  if (preferred && t?.columns.some(c => c.name === preferred)) cSel.value = preferred;
+}
+function openConnModal(edgeIdx = null) {
+  editingEdgeIdx = edgeIdx;
+  const ft = document.getElementById('c-from-t'), tt = document.getElementById('c-to-t');
+  const fc = document.getElementById('c-from-c'), tc = document.getElementById('c-to-c');
+  const opts = STATE.tables.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+  ft.innerHTML = opts; tt.innerHTML = opts;
+  ft.onchange = () => fillCols(ft, fc); tt.onchange = () => fillCols(tt, tc);
+  if (edgeIdx !== null && STATE.edges[edgeIdx]) {
+    const e = STATE.edges[edgeIdx];
+    document.getElementById('conn-modal-title').textContent = 'Edit / Redirect Connection';
+    ft.value = e.fromTable; fillCols(ft, fc, e.fromCol);
+    tt.value = e.toTable; fillCols(tt, tc, e.toCol);
+    document.getElementById('c-kind').value = e.kind;
+    document.getElementById('c-comment').value = e.comment || '';
+    document.getElementById('c-delete').style.display = '';
+  } else {
+    document.getElementById('conn-modal-title').textContent = 'Add Custom Connection';
+    fillCols(ft, fc); fillCols(tt, tc);
+    document.getElementById('c-kind').value = 'logical';
+    document.getElementById('c-comment').value = '';
+    document.getElementById('c-delete').style.display = 'none';
+  }
+  openModal('conn-modal');
+}
+document.getElementById('btn-add-conn').onclick = () => openConnModal(null);
+document.getElementById('c-save').onclick = () => {
+  const obj = {
+    fromTable: document.getElementById('c-from-t').value,
+    fromCol: document.getElementById('c-from-c').value,
+    toTable: document.getElementById('c-to-t').value,
+    toCol: document.getElementById('c-to-c').value,
+    kind: document.getElementById('c-kind').value,
+    comment: document.getElementById('c-comment').value.trim()
+  };
+  const before = cloneState();
+  if (editingEdgeIdx !== null && STATE.edges[editingEdgeIdx]) {
+    STATE.edges[editingEdgeIdx] = obj;
+    commitChange(`Updated connection ${obj.fromTable}.${obj.fromCol} -> ${obj.toTable}.${obj.toCol}`, before, `${obj.fromTable}.${obj.fromCol}`);
+  } else {
+    STATE.edges.push(obj);
+    commitChange(`Connected ${obj.fromTable}.${obj.fromCol} -> ${obj.toTable}.${obj.toCol}`, before, `${obj.fromTable}.${obj.fromCol}`);
+  }
+  closeModal('conn-modal');
+  renderAll();
+};
+document.getElementById('c-delete').onclick = () => {
+  if (editingEdgeIdx === null) return;
+  const e = STATE.edges[editingEdgeIdx];
+  const before = cloneState();
+  STATE.edges.splice(editingEdgeIdx, 1);
+  commitChange(`Disconnected ${e.fromTable}.${e.fromCol} -> ${e.toTable}.${e.toCol}`, before, `${e.fromTable}.${e.fromCol}`);
+  closeModal('conn-modal');
+  renderAll();
+};
+
+// AI Prompt Generator
+function buildSchemaDiff() {
+  const base = REALTIME_STATE || DEFAULT_STATE;
+  const defT = new Map(base.tables.map(t => [t.name, t]));
+  const curT = new Map(STATE.tables.map(t => [t.name, t]));
+  const lines = [];
+  STATE.tables.forEach(t => {
+    if (!defT.has(t.name)) { lines.push(`+ Added table \`${t.name}\` (${t.columns.length} cols)`); return; }
+    const dt = defT.get(t.name);
+    const dCols = new Map(dt.columns.map(c => [c.name, c]));
+    t.columns.forEach(c => {
+      if (!dCols.has(c.name)) { lines.push(`+ Added column \`${t.name}.${c.name}\` (${c.type}${c.pk ? ' PK' : ''})`); return; }
+      const dc = dCols.get(c.name);
+      const changes = [];
+      if (dc.type !== c.type) changes.push(`type ${dc.type}->${c.type}`);
+      if (!!dc.pk !== !!c.pk) changes.push(`pk ${!!dc.pk}->${!!c.pk}`);
+      if (!!dc.rawFormat !== !!c.rawFormat) changes.push(`raw ${!!dc.rawFormat}->${!!c.rawFormat}`);
+      if ((dc.parentCol || '') !== (c.parentCol || '')) changes.push(`parent ${dc.parentCol || 'root'}->${c.parentCol || 'root'}`);
+      if ((dc.comment || '') !== (c.comment || '')) changes.push(`comment updated`);
+      if (changes.length) lines.push(`~ Modified \`${t.name}.${c.name}\`: ${changes.join(', ')}`);
+    });
+    const cNames = new Set(t.columns.map(c => c.name));
+    dt.columns.forEach(dc => { if (!cNames.has(dc.name)) lines.push(`- Removed column \`${t.name}.${dc.name}\``); });
+  });
+  base.tables.forEach(dt => { if (!curT.has(dt.name)) lines.push(`- Removed table \`${dt.name}\``); });
+  const edgeKey = e => `${e.fromTable}.${e.fromCol}${e.fromPath || ''}->${e.toTable}.${e.toCol}${e.toPath || ''}|${e.kind}`;
+  const defE = new Set(base.edges.map(edgeKey));
+  const curE = new Set(STATE.edges.map(edgeKey));
+  STATE.edges.forEach(e => { if (!defE.has(edgeKey(e))) lines.push(`+ Added connection \`${e.fromTable}.${e.fromCol}${e.fromPath || ''}\` -> \`${e.toTable}.${e.toCol}${e.toPath || ''}\` (${e.kind})${e.comment ? ' — ' + e.comment : ''}`); });
+  base.edges.forEach(e => { if (!curE.has(edgeKey(e))) lines.push(`- Removed connection \`${e.fromTable}.${e.fromCol}${e.fromPath || ''}\` -> \`${e.toTable}.${e.toCol}${e.toPath || ''}\` (${e.kind})`); });
+  return lines;
+}
+function buildAIPrompt() {
+  let p = 'Update the SQLite database schema, JSON payloads, and table relationships as defined below:\n\n';
+  const diff = buildSchemaDiff();
+  if (diff.length) {
+    p += '## 0. Exact Changes vs Default Schema\n' + diff.map(l => '- ' + l).join('\n') + '\n\n';
+  }
+  p += '## 1. Tables, Columns & Hierarchy\n';
+  STATE.tables.forEach(t => {
+    p += `### ${t.name}\n`;
+    if (t.note) p += `- **Purpose:** ${t.note}\n`;
+    t.columns.forEach(c => {
+      const flags = [c.pk ? 'PRIMARY KEY' : '', c.rawFormat ? 'RAW' : '', c.parentCol ? 'under ' + c.parentCol : ''].filter(Boolean).join(', ');
+      p += `- \`${c.name}\` (${c.type}${flags ? ' — ' + flags : ''})${c.comment ? ' : ' + c.comment : ''}\n`;
+      if (c.jsonExample !== undefined) {
+        p += `  - **Expected JSON Format:** \`${JSON.stringify(c.jsonExample)}\`${c.jsonComment ? ' (' + c.jsonComment + ')' : ''}\n`;
+      }
+    });
+    p += `\n\`\`\`sql\n${generateTableSQL(t)}\n\`\`\`\n`;
+    if (t.sample && typeof t.sample === 'object' && Object.keys(t.sample).length) {
+      let sJson = JSON.stringify(t.sample, null, 2);
+      if (sJson.length > 900) sJson = sJson.slice(0, 900) + '\n  ... (truncated for brevity)';
+      p += `\n**Example JSON Payload:**\n\`\`\`json\n${sJson}\n\`\`\`\n`;
+    }
+    p += '\n';
+  });
+  p += '## 2. Connections & Data Flow\n';
+  STATE.edges.forEach(e => {
+    p += `- \`${e.fromTable}.${e.fromCol}${e.fromPath ? (e.fromPath.startsWith('[') ? e.fromPath : '.' + e.fromPath) : ''}\` -> \`${e.toTable}.${e.toCol}${e.toPath ? (e.toPath.startsWith('[') ? e.toPath : '.' + e.toPath) : ''}\` (**${e.kind}**)${e.comment ? ' — ' + e.comment : ''}\n`;
+  });
+  if (history.length) {
+    p += '\n## 3. Applied Modifications Log (Newest First)\n';
+    history.slice(0, 40).forEach(h => { p += `- [${h.time}] ${h.msg}\n`; });
+  }
+  return p;
+}
+function openPromptModal() {
+  document.getElementById('prompt-text').value = buildAIPrompt();
+  openModal('prompt-modal');
+}
+document.getElementById('btn-prompt').onclick = openPromptModal;
+document.getElementById('p-copy').onclick = ev => copyTextSafe(document.getElementById('prompt-text').value, ev.target, 'Copied!');
+
+// Toolbar Actions
+document.getElementById('btn-new-table').onclick = () => {
+  const name = prompt('New table name:');
+  if (!name || !name.trim()) return;
+  const tname = name.trim();
+  if (STATE.tables.some(x => x.name === tname)) { alert('Table already exists!'); return; }
+  const note = (prompt('Table description / note (optional):', '') || '').trim();
+  const before = cloneState();
+  STATE.tables.push({ name: tname, rowCount: 0, x: 180 + Math.random()*120, y: 180 + Math.random()*120, columns: [{ name: 'id', type: 'TEXT', pk: true }], note, sample: { id: null } });
+  commitChange(`Created table ${tname}`, before, tname);
+  renderAll();
+};
+document.getElementById('btn-mode').onclick = ev => {
+  linkMode = linkMode === 'column' ? 'table' : 'column';
+  ev.target.textContent = linkMode === 'column' ? 'Mode: Column' : 'Mode: Table';
+  drawEdges();
+};
+function handleSave() {
+  saveAll();
+  showToast('Auto-saved in localStorage.');
+}
+
+document.getElementById('btn-undo').onclick = performUndo;
+document.getElementById('btn-redo').onclick = performRedo;
+document.getElementById('drawer-undo').onclick = performUndo;
+document.getElementById('drawer-redo').onclick = performRedo;
+document.getElementById('drawer-back-all').onclick = () => {
+  if (!history.length) return;
+  if (!confirm('Revert ALL recorded steps back to the earliest snapshot?')) return;
+  revertToIndex(history.length - 1);
+};
+
+// Logs Drawer controls
+const drawer = document.getElementById('logs-drawer');
+document.getElementById('btn-logs-toggle').onclick = () => {
+  closeJsonFormatSheet();
+  drawer.classList.toggle('open');
+};
+document.getElementById('btn-logs-close').onclick = () => drawer.classList.remove('open');
+document.getElementById('drawer-clear-logs').onclick = () => {
+  if (!confirm('Clear logs list only? (Your current schema edits will be kept.)')) return;
+  history = []; redoStack = [];
+  saveAll();
+  renderAll();
+  showToast('Logs cleared (schema kept)');
+};
+function resetAllToDefault() {
+  if (!confirm('Clear ALL logs, saved changes, and reset back to the default schema?')) return;
+  history = []; redoStack = [];
+  STATE.tables = JSON.parse(JSON.stringify(DEFAULT_STATE.tables));
+  STATE.edges = JSON.parse(JSON.stringify(DEFAULT_STATE.edges));
+  activeFilter = 'ALL';
+  try {
+    localStorage.removeItem(LS_STATE);
+    localStorage.removeItem(LS_HIST);
+    localStorage.removeItem(LS_REDO);
+  } catch {}
+  renderAll();
+  showToast('Reset to default schema');
+}
+document.getElementById('drawer-clear-reset').onclick = resetAllToDefault;
+document.getElementById('btn-reset-all').onclick = resetAllToDefault;
+
+document.getElementById('btn-state-changes').onclick = () => switchViewMode('changes');
+document.getElementById('btn-state-realtime').onclick = () => switchViewMode('realtime');
+document.getElementById('btn-sync-db').onclick = () => document.getElementById('file-sync-db').click();
+document.getElementById('file-sync-db').onchange = ev => {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      const st = parsed.state || parsed;
+      if (!Array.isArray(st.tables) || !Array.isArray(st.edges)) throw new Error('Invalid DB schema JSON');
+      REALTIME_STATE = {
+        tables: st.tables,
+        edges: st.edges,
+        _syncedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      try { localStorage.setItem(LS_REALTIME, JSON.stringify(REALTIME_STATE)); } catch {}
+      showToast('New DB snapshot synced! Changes State untouched.');
+      if (viewMode === 'realtime') {
+        const rt = JSON.parse(JSON.stringify(REALTIME_STATE));
+        STATE.tables = rt.tables; STATE.edges = rt.edges;
+        renderAll();
+      } else {
+        switchViewMode('realtime');
+      }
+    } catch (err) { alert('Sync failed: ' + err.message); }
+    ev.target.value = '';
+  };
+  reader.readAsText(file);
+};
+
+// Theme
+const themeBtn = document.getElementById('btn-theme');
+if (localStorage.getItem('db_designer_theme') === 'light') {
+  document.body.classList.add('light');
+  themeBtn.textContent = '🌙';
+  themeBtn.title = 'Switch to Dark Theme';
+}
+themeBtn.onclick = () => {
+  const isLight = document.body.classList.toggle('light');
+  themeBtn.textContent = isLight ? '🌙' : '☀️';
+  themeBtn.title = isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme';
+  try { localStorage.setItem('db_designer_theme', isLight ? 'light' : 'dark'); } catch {}
+};
+
+// Zoom & Pan (smooth touchpad pinch & cursor-anchored zoom)
+function setZoom(next, focalClientX, focalClientY) {
+  const prevScale = scale;
+  const clamped = Math.min(2, Math.max(0.30, next));
+  if (Math.abs(clamped - prevScale) < 0.0001) return;
+  if (focalClientX !== undefined && focalClientY !== undefined) {
+    const rect = viewport.getBoundingClientRect();
+    const vx = focalClientX - rect.left;
+    const vy = focalClientY - rect.top;
+    const contentX = (viewport.scrollLeft + vx) / prevScale;
+    const contentY = (viewport.scrollTop + vy) / prevScale;
+    scale = clamped;
+    stage.style.transform = `scale(${scale})`;
+    viewport.scrollLeft = contentX * scale - vx;
+    viewport.scrollTop = contentY * scale - vy;
+  } else {
+    scale = clamped;
+    stage.style.transform = `scale(${scale})`;
+  }
+  document.getElementById('zoom-val').textContent = Math.round(scale * 100) + '%';
+}
+document.getElementById('btn-zoom-in').onclick = () => setZoom(Math.round((scale + 0.1) * 100) / 100);
+document.getElementById('btn-zoom-out').onclick = () => setZoom(Math.round((scale - 0.1) * 100) / 100);
+document.getElementById('btn-fit').onclick = () => setZoom(0.78);
+viewport.addEventListener('wheel', ev => {
+  if (!ev.ctrlKey && !ev.metaKey) return;
+  ev.preventDefault();
+  const unit = ev.deltaMode === 1 ? 16 : (ev.deltaMode === 2 ? 100 : 1);
+  const dy = Math.max(-65, Math.min(65, ev.deltaY * unit));
+  const factor = Math.exp(-dy * 0.0085);
+  setZoom(scale * factor, ev.clientX, ev.clientY);
+}, { passive: false });
+
+document.getElementById('sb-search').oninput = renderSidebar;
+
+// Export / Import JSON
+document.getElementById('btn-export').onclick = () => {
+  const blob = new Blob([JSON.stringify({ state: STATE, history, redoStack }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'finalrouter-schema-design.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+document.getElementById('btn-import').onclick = () => document.getElementById('file-import').click();
+document.getElementById('file-import').onchange = ev => {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      const st = parsed.state || parsed;
+      if (!Array.isArray(st.tables) || !Array.isArray(st.edges)) throw new Error('Invalid schema JSON');
+      const before = cloneState();
+      STATE.tables = st.tables;
+      STATE.edges = st.edges;
+      if (Array.isArray(parsed.history)) history = parsed.history;
+      if (Array.isArray(parsed.redoStack)) redoStack = parsed.redoStack;
+      else commitChange('Imported schema JSON', before, 'import');
+      saveAll();
+      renderAll();
+      showToast('Schema imported!');
+    } catch (err) { alert('Import failed: ' + err.message); }
+  };
+  reader.readAsText(file);
+};
+
+// Keyboard shortcuts
+document.addEventListener('keydown', ev => {
+  if (ev.target.matches('input,textarea,select')) return;
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey) { ev.preventDefault(); performUndo(); }
+  if ((ev.ctrlKey || ev.metaKey) && (ev.key.toLowerCase() === 'y' || (ev.key.toLowerCase() === 'z' && ev.shiftKey))) { ev.preventDefault(); performRedo(); }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); handleSave(); }
+});
+document.addEventListener('click', () => {
+  document.querySelectorAll('.col-menu.open').forEach(m => m.classList.remove('open'));
+  closeEdgeCtxMenu();
+});
+
+function renderAll() {
+  renderSidebar();
+  renderNodes();
+  applyVisibility();
+  renderLogs();
+  updateUndoButtons();
+  requestAnimationFrame(drawEdges);
+}
+
+stage.style.transform = `scale(${scale})`;
+renderAll();
+</script>
+</body>
+</html>

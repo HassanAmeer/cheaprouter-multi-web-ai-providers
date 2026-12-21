@@ -1,0 +1,1539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FinalRouter Database Schema & Flow</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface2: #0b1120;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent2: #a78bfa;
+    --border: #334155;
+    --ok: #34d399;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding: 24px;
+  }
+  .container { max-width: 1200px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 28px; }
+  .subtitle { color: var(--muted); margin: 0 0 24px; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .kpi .val { font-size: 26px; font-weight: 700; color: var(--accent); }
+  .kpi .lbl { color: var(--muted); font-size: 13px; }
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    margin-bottom: 24px;
+  }
+  .panel h2 { margin: 0 0 12px; font-size: 19px; color: var(--accent); }
+  .flow-svg { width: 100%; height: auto; display: block; background: var(--surface2); border-radius: 10px; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .arrow { color: var(--accent); font-weight: bold; width: 24px; text-align: center; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 16px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card h3 { margin: 0; font-size: 18px; color: #f8fafc; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #334155;
+    color: #e2e8f0;
+  }
+  .badge.rows { background: rgba(52,211,153,0.16); color: var(--ok); }
+  .badge.fk { background: rgba(167,139,250,0.2); color: var(--accent2); }
+  .note { margin: 0; font-size: 13px; color: #cbd5e1; }
+  .json-block {
+    margin: 4px 0 0;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    font-size: 12px;
+    overflow: auto;
+    max-height: 290px;
+    color: #bae6fd;
+  }
+  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  code { color: #7dd3fc; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>FinalRouter Database Schema &amp; Data Flow</h1>
+  <p class="subtitle">Source: <code>data/finalrouter.db</code> (SQLite) — Tamam tables ka exact JSON schema, ID connections aur request flow.</p>
+
+  <div class="kpis">
+    <div class="kpi"><div class="val">13</div><div class="lbl">Total Tables</div></div>
+    <div class="kpi"><div class="val">137</div><div class="lbl">Total Columns</div></div>
+    <div class="kpi"><div class="val">115</div><div class="lbl">Total Rows</div></div>
+    <div class="kpi"><div class="val">4</div><div class="lbl">SQL Foreign Keys</div></div>
+    <div class="kpi"><div class="val">8</div><div class="lbl">Resources Collections</div></div>
+  </div>
+
+  <div class="panel">
+    <h2>1. Request &amp; Data Flow Diagram</h2>
+    <svg class="flow-svg" viewBox="0 0 980 340" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
+      </defs>
+      <!-- Parent: projects -->
+      <rect x="40" y="30" width="160" height="58" rx="10" fill="#1e293b" stroke="#a78bfa" stroke-width="2"/>
+      <text x="120" y="55" fill="#f8fafc" font-size="14" font-weight="700" text-anchor="middle">projects</text>
+      <text x="120" y="74" fill="#94a3b8" font-size="11" text-anchor="middle">PK: id</text>
+
+      <!-- Child SQL FKs -->
+      <rect x="270" y="18" width="150" height="46" rx="8" fill="#1e293b" stroke="#38bdf8"/>
+      <text x="345" y="45" fill="#e2e8f0" font-size="13" font-weight="600" text-anchor="middle">users (projectId)</text>
+
+      <rect x="270" y="78" width="150" height="46" rx="8" fill="#1e293b" stroke="#38bdf8"/>
+      <text x="345" y="105" fill="#e2e8f0" font-size="13" font-weight="600" text-anchor="middle">plans (projectId)</text>
+
+      <rect x="270" y="138" width="150" height="46" rx="8" fill="#1e293b" stroke="#38bdf8"/>
+      <text x="345" y="165" fill="#e2e8f0" font-size="13" font-weight="600" text-anchor="middle">combos (projectId)</text>
+
+      <rect x="270" y="198" width="150" height="46" rx="8" fill="#1e293b" stroke="#38bdf8"/>
+      <text x="345" y="225" fill="#e2e8f0" font-size="13" font-weight="600" text-anchor="middle">pipe_models</text>
+
+      <!-- Arrows from projects -->
+      <path d="M 200 50 L 268 41" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+      <path d="M 200 58 L 268 101" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+      <path d="M 200 66 L 268 161" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+      <path d="M 200 74 L 268 221" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+
+      <!-- api_keys -->
+      <rect x="500" y="38" width="175" height="62" rx="10" fill="#1e293b" stroke="#34d399" stroke-width="2"/>
+      <text x="587" y="64" fill="#f8fafc" font-size="14" font-weight="700" text-anchor="middle">api_keys</text>
+      <text x="587" y="83" fill="#94a3b8" font-size="11" text-anchor="middle">userId, planId, quotas</text>
+      <path d="M 420 41 L 498 58" stroke="#38bdf8" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+      <path d="M 420 101 L 498 78" stroke="#38bdf8" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+
+      <!-- runtime guards -->
+      <rect x="500" y="138" width="175" height="46" rx="8" fill="#1e293b" stroke="#f59e0b"/>
+      <text x="587" y="165" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">rate_limit_events</text>
+
+      <rect x="500" y="198" width="175" height="46" rx="8" fill="#1e293b" stroke="#f59e0b"/>
+      <text x="587" y="225" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">concurrency_slots</text>
+
+      <rect x="500" y="258" width="175" height="46" rx="8" fill="#1e293b" stroke="#f59e0b"/>
+      <text x="587" y="285" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">cache_entries</text>
+
+      <path d="M 587 100 L 587 136" stroke="#38bdf8" stroke-width="1.4" fill="none" marker-end="url(#arr)"/>
+
+      <!-- Logs -->
+      <rect x="755" y="45" width="180" height="58" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+      <text x="845" y="70" fill="#f8fafc" font-size="14" font-weight="700" text-anchor="middle">usage_logs</text>
+      <text x="845" y="88" fill="#94a3b8" font-size="11" text-anchor="middle">userId, apiKeyId, comboName</text>
+
+      <rect x="755" y="135" width="180" height="58" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+      <text x="845" y="160" fill="#f8fafc" font-size="14" font-weight="700" text-anchor="middle">trace_logs</text>
+      <text x="845" y="178" fill="#94a3b8" font-size="11" text-anchor="middle">HTTP req/res JSON</text>
+
+      <path d="M 675 69 L 753 74" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+      <path d="M 675 84 L 753 158" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+
+      <!-- resources & settings -->
+      <rect x="40" y="258" width="180" height="52" rx="8" fill="#1e293b" stroke="#a78bfa"/>
+      <text x="130" y="282" fill="#e2e8f0" font-size="13" font-weight="600" text-anchor="middle">resources (JSON)</text>
+      <text x="130" y="299" fill="#94a3b8" font-size="10" text-anchor="middle">8 collections, 56 rows</text>
+
+      <rect x="270" y="258" width="150" height="52" rx="8" fill="#1e293b" stroke="#a78bfa"/>
+      <text x="345" y="282" fill="#e2e8f0" font-size="13" font-weight="600" text-anchor="middle">settings (KV)</text>
+      <text x="345" y="299" fill="#94a3b8" font-size="10" text-anchor="middle">11 config keys</text>
+    </svg>
+  </div>
+
+  <div class="panel">
+    <h2>2. ID Connections &amp; Relationships</h2>
+    <table>
+      <thead><tr><th>From Column</th><th></th><th>To Column</th><th>Type</th></tr></thead>
+      <tbody><tr><td><code>users.projectId</code></td><td class="arrow">→</td><td><code>projects.id</code></td><td><span class="badge fk">SQL FK</span></td></tr><tr><td><code>combos.projectId</code></td><td class="arrow">→</td><td><code>projects.id</code></td><td><span class="badge fk">SQL FK</span></td></tr><tr><td><code>pipe_models.projectId</code></td><td class="arrow">→</td><td><code>projects.id</code></td><td><span class="badge fk">SQL FK</span></td></tr><tr><td><code>plans.projectId</code></td><td class="arrow">→</td><td><code>projects.id</code></td><td><span class="badge fk">SQL FK</span></td></tr><tr><td><code>api_keys.userId</code></td><td class="arrow">→</td><td><code>users.id</code></td><td><span class="badge ">Logical ID</span></td></tr><tr><td><code>api_keys.planId</code></td><td class="arrow">→</td><td><code>plans.id</code></td><td><span class="badge ">Logical ID</span></td></tr><tr><td><code>usage_logs.userId</code></td><td class="arrow">→</td><td><code>users.id</code></td><td><span class="badge ">Logical ID</span></td></tr><tr><td><code>usage_logs.apiKeyId</code></td><td class="arrow">→</td><td><code>api_keys.id</code></td><td><span class="badge ">Logical ID</span></td></tr><tr><td><code>usage_logs.comboName</code></td><td class="arrow">→</td><td><code>combos.name</code></td><td><span class="badge ">Logical Name</span></td></tr><tr><td><code>trace_logs.userId</code></td><td class="arrow">→</td><td><code>users.id</code></td><td><span class="badge ">Logical ID</span></td></tr><tr><td><code>trace_logs.apiKeyId</code></td><td class="arrow">→</td><td><code>api_keys.id</code></td><td><span class="badge ">Logical ID</span></td></tr><tr><td><code>pipe_models.providerId</code></td><td class="arrow">→</td><td><code>resources(provider-nodes).id</code></td><td><span class="badge ">Logical ID</span></td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="two-col">
+    <div class="panel">
+      <h2>3. <code>resources</code> JSON Collections</h2>
+      <table>
+        <thead><tr><th>Collection</th><th>Rows</th></tr></thead>
+        <tbody><tr><td><code>combos</code></td><td>3</td></tr><tr><td><code>connections</code></td><td>14</td></tr><tr><td><code>curation-models</code></td><td>5</td></tr><tr><td><code>custom-models</code></td><td>14</td></tr><tr><td><code>limits</code></td><td>6</td></tr><tr><td><code>plans</code></td><td>3</td></tr><tr><td><code>provider-nodes</code></td><td>8</td></tr><tr><td><code>user-custom-providers:usr-1797772961741</code></td><td>3</td></tr></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>4. <code>settings</code> Keys (Secrets Masked)</h2>
+      <table>
+        <thead><tr><th>Key</th><th>Value Preview</th></tr></thead>
+        <tbody><tr><td><code>adminPasswordHash</code></td><td><code>&lt;masked&gt;</code></td></tr><tr><td><code>authSessions</code></td><td><code>&lt;masked&gt;</code></td></tr><tr><td><code>comboStrategies</code></td><td><code>{&quot;smart-coding-combo&quot;:{&quot;respectStoredOrder&quot;:false}}</code></td></tr><tr><td><code>customProvidersAllowed</code></td><td><code>true</code></td></tr><tr><td><code>externalApiSecret_project-1797596634902</code></td><td><code>&lt;masked&gt;</code></td></tr><tr><td><code>modelOffers</code></td><td><code>{&quot;100m::deepseek-v4.1-flash-free&quot;:&quot;50% off&quot;}</code></td></tr><tr><td><code>projectModels_project-1797596634902</code></td><td><code>{&quot;subq&quot;:[&quot;subq-savant-1.4&quot;,&quot;subq-savant-latest&quot;]}</code></td></tr><tr><td><code>projectProviders_project-1797596634902</code></td><td><code>[&quot;100m&quot;,&quot;subq&quot;,&quot;howtofix&quot;]</code></td></tr><tr><td><code>projectSystemMessage_project-1797596634902</code></td><td><code>{&quot;enabled&quot;:true,&quot;message&quot;:&quot;if i ask your name or model then you can say tokendeal&quot;}</code></td></tr><tr><td><code>proxyIpConfig</code></td><td><code>{&quot;proxyEnabled&quot;:false,&quot;proxyPoolId&quot;:&quot;&quot;,&quot;proxyUrl&quot;:&quot;&quot;,&quot;proxyList&quot;:[],&quot;rotationStrategy&quot;:&quot;failover&quot;,&quot;rotationTrigger&quot;:&quot;on_limit&quot;,&quot;rotationOrde</code></td></tr><tr><td><code>requireLogin</code></td><td><code>true</code></td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel" style="background:transparent;border:none;padding:0;">
+    <h2>5. All 13 Tables — Complete JSON Schemas</h2>
+    <div class="grid">
+      
+    <div class="card" id="table-api_keys">
+      <div class="card-header">
+        <div>
+          <h3>api_keys</h3>
+          <div class="meta">
+            <span class="badge">19 cols</span>
+            <span class="badge rows">15 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Client API keys (`keyHash`, masked `keyDisplay`), quota, RPM aur concurrency limits.</p>
+      <p class="note"><strong>Flow:</strong> Logical link: `userId -&gt; users.id`, `planId -&gt; plans.id`. Request aane par yeh key validate hoti hai.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;api_keys&quot;,
+  &quot;rowCount&quot;: 15,
+  &quot;columnCount&quot;: 19,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;name&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;userId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;machineId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isActive&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;1&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;tokenQuota&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;contextLimit&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;usedTokens&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;totalRequestsUsed&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;expiresAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;planId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;allowedModels&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;keyHash&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;queueTimeoutMs&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;key&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;keyDisplay&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;rateLimitRpm&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;60&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;rateLimitConcurrency&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;8&quot;,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-cache_entries">
+      <div class="card-header">
+        <div>
+          <h3>cache_entries</h3>
+          <div class="meta">
+            <span class="badge">11 cols</span>
+            <span class="badge rows">0 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Prompt-hash response cache to save tokens and latency.</p>
+      <p class="note"><strong>Flow:</strong> Keyed by `id` / `promptHash` + `provider` + `model`. Cache hit par upstream call skip hoti hai.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;cache_entries&quot;,
+  &quot;rowCount&quot;: 0,
+  &quot;columnCount&quot;: 11,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;provider&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;model&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;promptHash&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;hits&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;savedTokens&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;misses&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;expiresAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;response&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-combos">
+      <div class="card-header">
+        <div>
+          <h3>combos</h3>
+          <div class="meta">
+            <span class="badge">8 cols</span>
+            <span class="badge rows">3 rows</span>
+            <span class="badge fk">FK: projectId → projects.id</span>
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Model routing combos (e.g. fallback/round-robin strategies) aur unke models list (JSON).</p>
+      <p class="note"><strong>Flow:</strong> `projectId -&gt; projects.id` (SQL FK). `usage_logs.comboName` iske `name` se match hota hai.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;combos&quot;,
+  &quot;rowCount&quot;: 3,
+  &quot;columnCount&quot;: 8,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [
+    {
+      &quot;from&quot;: &quot;projectId&quot;,
+      &quot;toTable&quot;: &quot;projects&quot;,
+      &quot;toColumn&quot;: &quot;id&quot;
+    }
+  ],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;name&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;kind&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;chat&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;strategy&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;round-robin&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;models&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;[]&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;projectId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-concurrency_slots">
+      <div class="card-header">
+        <div>
+          <h3>concurrency_slots</h3>
+          <div class="meta">
+            <span class="badge">3 cols</span>
+            <span class="badge rows">0 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Active in-flight request slots with expiration timestamp.</p>
+      <p class="note"><strong>Flow:</strong> Request start par slot acquire, end ya expiry par release.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;concurrency_slots&quot;,
+  &quot;rowCount&quot;: 0,
+  &quot;columnCount&quot;: 3,
+  &quot;primaryKey&quot;: [
+    &quot;slot&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;bucket&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;slot&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;expiresAt&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-pipe_models">
+      <div class="card-header">
+        <div>
+          <h3>pipe_models</h3>
+          <div class="meta">
+            <span class="badge">15 cols</span>
+            <span class="badge rows">5 rows</span>
+            <span class="badge fk">FK: projectId → projects.id</span>
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Curated/custom model pricing, aliases aur context window config.</p>
+      <p class="note"><strong>Flow:</strong> `projectId -&gt; projects.id` (SQL FK). `providerId` provider-nodes collection se linked hai.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;pipe_models&quot;,
+  &quot;rowCount&quot;: 5,
+  &quot;columnCount&quot;: 15,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [
+    {
+      &quot;from&quot;: &quot;projectId&quot;,
+      &quot;toTable&quot;: &quot;projects&quot;,
+      &quot;toColumn&quot;: &quot;id&quot;
+    }
+  ],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;providerId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;providerName&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;originalModelId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;displayName&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;customName&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;customAlias&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;contextWindow&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;inputPrice&quot;,
+      &quot;type&quot;: &quot;REAL&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;cachePrice&quot;,
+      &quot;type&quot;: &quot;REAL&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;outputPrice&quot;,
+      &quot;type&quot;: &quot;REAL&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isActive&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;1&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isFree&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;projectId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-plans">
+      <div class="card-header">
+        <div>
+          <h3>plans</h3>
+          <div class="meta">
+            <span class="badge">16 cols</span>
+            <span class="badge rows">3 rows</span>
+            <span class="badge fk">FK: projectId → projects.id</span>
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Subscription plans, pricing, coupons (JSON), assignedModels (JSON).</p>
+      <p class="note"><strong>Flow:</strong> `projectId -&gt; projects.id` (SQL FK). `api_keys.planId` isko reference karta hai.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;plans&quot;,
+  &quot;rowCount&quot;: 3,
+  &quot;columnCount&quot;: 16,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [
+    {
+      &quot;from&quot;: &quot;projectId&quot;,
+      &quot;toTable&quot;: &quot;projects&quot;,
+      &quot;toColumn&quot;: &quot;id&quot;
+    }
+  ],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;projectId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;name&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;description&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;period&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;monthly&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;currentPrice&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;queueReq&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isLimitExceeded&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isRecommended&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;assignedModels&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;coupons&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;promoBadge&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;announcement&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;oldPrice&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-projects">
+      <div class="card-header">
+        <div>
+          <h3>projects</h3>
+          <div class="meta">
+            <span class="badge">8 cols</span>
+            <span class="badge rows">2 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Root tenant / website table. Har website/project ka apna record yahan hota hai.</p>
+      <p class="note"><strong>Flow:</strong> Sab se upar (Parent Node). Users, Plans, Combos, aur Pipe Models iski `id` se connect hain.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;projects&quot;,
+  &quot;rowCount&quot;: 2,
+  &quot;columnCount&quot;: 8,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;name&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;apiLink&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isActive&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;selectedProviders&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;selectedModels&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-rate_limit_events">
+      <div class="card-header">
+        <div>
+          <h3>rate_limit_events</h3>
+          <div class="meta">
+            <span class="badge">2 cols</span>
+            <span class="badge rows">1 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Sliding-window RPM tracking timestamps per bucket.</p>
+      <p class="note"><strong>Flow:</strong> Bucket format tracks API key/user rate limit windows.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;rate_limit_events&quot;,
+  &quot;rowCount&quot;: 1,
+  &quot;columnCount&quot;: 2,
+  &quot;primaryKey&quot;: [],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;bucket&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;ts&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-resources">
+      <div class="card-header">
+        <div>
+          <h3>resources</h3>
+          <div class="meta">
+            <span class="badge">5 cols</span>
+            <span class="badge rows">56 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Generic JSON key-value collections store (`connections`, `custom-models`, `provider-nodes`, `limits`, `curation-models`, etc.).</p>
+      <p class="note"><strong>Flow:</strong> Composite PK: `(collection, id)`. `data` column ke andar poora JSON object hota hai.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;resources&quot;,
+  &quot;rowCount&quot;: 56,
+  &quot;columnCount&quot;: 5,
+  &quot;primaryKey&quot;: [
+    &quot;collection&quot;,
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;collection&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;data&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;sortOrder&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-settings">
+      <div class="card-header">
+        <div>
+          <h3>settings</h3>
+          <div class="meta">
+            <span class="badge">2 cols</span>
+            <span class="badge rows">11 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Global router config, proxyIpConfig, modelOffers, projectSystemMessage, authSessions (masked).</p>
+      <p class="note"><strong>Flow:</strong> Key-value store (`key` PK -&gt; JSON/text `value`).</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;settings&quot;,
+  &quot;rowCount&quot;: 11,
+  &quot;columnCount&quot;: 2,
+  &quot;primaryKey&quot;: [
+    &quot;key&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;key&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;value&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-trace_logs">
+      <div class="card-header">
+        <div>
+          <h3>trace_logs</h3>
+          <div class="meta">
+            <span class="badge">17 cols</span>
+            <span class="badge rows">1 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Full HTTP request/response audit trace (headers &amp; bodies JSON).</p>
+      <p class="note"><strong>Flow:</strong> Logical links: `userId -&gt; users.id`, `apiKeyId -&gt; api_keys.id`.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;trace_logs&quot;,
+  &quot;rowCount&quot;: 1,
+  &quot;columnCount&quot;: 17,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;time&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;method&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;path&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;status&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;ok&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;1&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;latencyMs&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;userId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;userName&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;plan&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;apiKeyId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;provider&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;model&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;requestHeaders&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;requestBody&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;responseHeaders&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;responseBody&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-usage_logs">
+      <div class="card-header">
+        <div>
+          <h3>usage_logs</h3>
+          <div class="meta">
+            <span class="badge">14 cols</span>
+            <span class="badge rows">7 rows</span>
+            
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Har completed AI request ka token count, latency, costMicros aur status record.</p>
+      <p class="note"><strong>Flow:</strong> Logical links: `userId -&gt; users.id`, `apiKeyId -&gt; api_keys.id`, `comboName -&gt; combos.name`.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;usage_logs&quot;,
+  &quot;rowCount&quot;: 7,
+  &quot;columnCount&quot;: 14,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;userId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;apiKeyId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;provider&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;model&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;promptTokens&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;completionTokens&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;cachedTokens&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;savedTokens&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;costMicros&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;latencyMs&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;status&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;200&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;comboName&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    <div class="card" id="table-users">
+      <div class="card-header">
+        <div>
+          <h3>users</h3>
+          <div class="meta">
+            <span class="badge">17 cols</span>
+            <span class="badge rows">11 rows</span>
+            <span class="badge fk">FK: projectId → projects.id</span>
+          </div>
+        </div>
+      </div>
+      <p class="note"><strong>Purpose:</strong> Router users / accounts aur unki planTier, tokenBudget, tokensUsed, rpmLimit.</p>
+      <p class="note"><strong>Flow:</strong> `projectId -&gt; projects.id` (SQL FK). Iske `id` se `api_keys`, `usage_logs`, aur `trace_logs` connect hote hain.</p>
+      <pre class="json-block">{
+  &quot;table&quot;: &quot;users&quot;,
+  &quot;rowCount&quot;: 11,
+  &quot;columnCount&quot;: 17,
+  &quot;primaryKey&quot;: [
+    &quot;id&quot;
+  ],
+  &quot;foreignKeys&quot;: [
+    {
+      &quot;from&quot;: &quot;projectId&quot;,
+      &quot;toTable&quot;: &quot;projects&quot;,
+      &quot;toColumn&quot;: &quot;id&quot;
+    }
+  ],
+  &quot;columns&quot;: [
+    {
+      &quot;name&quot;: &quot;id&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;email&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;name&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;planTier&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;&#x27;free&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;planActivatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;planExpiresAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;tokenBudget&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;tokensUsed&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;isBanned&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;apiLink&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: &quot;&#x27;&#x27;&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;allowedModels&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;modelLimits&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;createdAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;updatedAt&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;projectId&quot;,
+      &quot;type&quot;: &quot;TEXT&quot;,
+      &quot;notNull&quot;: false,
+      &quot;default&quot;: null,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;rpmLimit&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;60&quot;,
+      &quot;primaryKey&quot;: false
+    },
+    {
+      &quot;name&quot;: &quot;customProviderKeysCount&quot;,
+      &quot;type&quot;: &quot;INTEGER&quot;,
+      &quot;notNull&quot;: true,
+      &quot;default&quot;: &quot;0&quot;,
+      &quot;primaryKey&quot;: false
+    }
+  ]
+}</pre>
+    </div>
+    
+    </div>
+  </div>
+</div>
+</body>
+</html>
