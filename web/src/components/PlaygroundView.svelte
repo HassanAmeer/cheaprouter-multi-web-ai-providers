@@ -265,7 +265,7 @@
         : rawTarget.includes('/')
           ? rawTarget.slice(rawTarget.indexOf('/') + 1)
           : rawTarget
-      const contextWindow = cm ? Number(cm.forShowContextWindow || cm.customContextWindow || cm.originalContextWindow || 0) : 0
+      const contextWindow = cm ? Number(cm.forShowContextWindow || cm.originalContextWindow || 0) : 0
       const rawCaps = (cm as unknown as { capabilities?: string[] } | undefined)?.capabilities
       return {
         id,

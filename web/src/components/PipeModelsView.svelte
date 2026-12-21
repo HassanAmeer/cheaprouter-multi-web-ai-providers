@@ -476,9 +476,9 @@
             Number(m.originalContextWindow) || 0,
             Number(m.originalInputContext ?? m.maxInputTokens) || 0,
             Number(m.originalOutputContext ?? m.maxOutputTokens) || 0,
-            Number(m.origInputPrice ?? m.originalInputPrice) || 0,
-            Number(m.origCachePrice ?? m.originalCachePrice) || 0,
-            Number(m.origOutputPrice ?? m.originalOutputPrice) || 0
+            Number(m.originalInputPrice) || 0,
+            Number(m.originalCachePrice) || 0,
+            Number(m.originalOutputPrice) || 0
           )
           return {
             ...m,
@@ -486,9 +486,9 @@
             originalContextWindow: resolved.contextWindow,
             maxInputTokens: resolved.maxInputTokens,
             maxOutputTokens: resolved.maxOutputTokens,
-            origInputPrice: resolved.inputPrice,
-            origCachePrice: resolved.cachePrice,
-            origOutputPrice: resolved.outputPrice,
+            originalInputPrice: resolved.inputPrice,
+            originalCachePrice: resolved.cachePrice,
+            originalOutputPrice: resolved.outputPrice,
             priceLabel: m.priceLabel || resolved.priceLabel,
             quotaMultiplier: m.quotaMultiplier || resolved.quotaMultiplier,
           }
@@ -524,13 +524,13 @@
               originalContextWindow: resolved.contextWindow,
               maxInputTokens: resolved.maxInputTokens,
               maxOutputTokens: resolved.maxOutputTokens,
-              customContextWindow: resolved.contextWindow,
-              customMaxInputTokens: resolved.maxInputTokens,
-              customCacheContext: resolved.contextWindow,
-              customMaxOutputTokens: resolved.maxOutputTokens,
-              origInputPrice: resolved.inputPrice,
-              origCachePrice: resolved.cachePrice,
-              origOutputPrice: resolved.outputPrice,
+              forShowContextWindow: resolved.contextWindow,
+              forShowInputContext: resolved.maxInputTokens,
+              forShowCacheContext: resolved.contextWindow,
+              forShowOutputContext: resolved.maxOutputTokens,
+              originalInputPrice: resolved.inputPrice,
+              originalCachePrice: resolved.cachePrice,
+              originalOutputPrice: resolved.outputPrice,
               priceLabel: resolved.priceLabel,
               quotaMultiplier: resolved.quotaMultiplier,
             } as CurationModelItem)
@@ -566,13 +566,13 @@
                 originalContextWindow: resolved.contextWindow,
                 maxInputTokens: resolved.maxInputTokens,
                 maxOutputTokens: resolved.maxOutputTokens,
-                customContextWindow: resolved.contextWindow,
-                customMaxInputTokens: resolved.maxInputTokens,
-                customCacheContext: resolved.contextWindow,
-                customMaxOutputTokens: resolved.maxOutputTokens,
-                origInputPrice: resolved.inputPrice,
-                origCachePrice: resolved.cachePrice,
-                origOutputPrice: resolved.outputPrice,
+                forShowContextWindow: resolved.contextWindow,
+                forShowInputContext: resolved.maxInputTokens,
+                forShowCacheContext: resolved.contextWindow,
+                forShowOutputContext: resolved.maxOutputTokens,
+                originalInputPrice: resolved.inputPrice,
+                originalCachePrice: resolved.cachePrice,
+                originalOutputPrice: resolved.outputPrice,
                 priceLabel: resolved.priceLabel,
                 quotaMultiplier: resolved.quotaMultiplier,
               } as CurationModelItem)
@@ -616,12 +616,12 @@
           const existingScore =
             (Number(existing.forShowInputPrice ?? existing.originalInputPrice) > 0 ? 1 : 0) +
             (Number(existing.forShowOutputPrice ?? existing.originalOutputPrice) > 0 ? 1 : 0) +
-            (Number(existing.forShowContextWindow ?? existing.customContextWindow) > 0 ? 1 : 0) +
+            (Number(existing.forShowContextWindow) > 0 ? 1 : 0) +
             (existing.forShowModelName ? 1 : 0)
           const nextScore =
             (Number(m.forShowInputPrice ?? m.originalInputPrice) > 0 ? 1 : 0) +
             (Number(m.forShowOutputPrice ?? m.originalOutputPrice) > 0 ? 1 : 0) +
-            (Number(m.forShowContextWindow ?? m.customContextWindow) > 0 ? 1 : 0) +
+            (Number(m.forShowContextWindow) > 0 ? 1 : 0) +
             (m.forShowModelName ? 1 : 0)
           if (nextScore >= existingScore) {
             dedupedMap.set(dk, m)
@@ -654,17 +654,17 @@
       models = dedupedModels.map((m) => {
         const k = `${m.providerId}::${m.originalModelId}`
         const origCtx =
-          Number(m.origContextWindow ?? m.originalContextWindow) > 0
-            ? Number(m.origContextWindow ?? m.originalContextWindow)
+          Number(m.originalContextWindow) > 0
+            ? Number(m.originalContextWindow)
             : 0
         nextOrigCtx[k] = origCtx
         const resolvedCustomName = (m.forShowModelId || '').trim() || (m.originalModelName || '').trim() || m.originalModelId
         const resolvedCustomAlias = (m.forShowModelName || '').trim() || m.originalModelId
-        const resolvedCustomCtx = Number(m.forShowContextWindow ?? m.customContextWindow) > 0 ? Number(m.forShowContextWindow ?? m.customContextWindow) : origCtx
-        const resolvedCustomMaxIn = Number(m.forShowInputContext ?? m.customMaxInputTokens) > 0 ? Number(m.forShowInputContext ?? m.customMaxInputTokens) : (Number(m.originalInputContext ?? m.maxInputTokens) || 0)
+        const resolvedCustomCtx = Number(m.forShowContextWindow) > 0 ? Number(m.forShowContextWindow) : origCtx
+        const resolvedCustomMaxIn = Number(m.forShowInputContext) > 0 ? Number(m.forShowInputContext) : (Number(m.originalInputContext ?? m.maxInputTokens) || 0)
         const origCache = Number(m.originalCacheContext ?? m.maxCacheTokens) > 0 ? Number(m.originalCacheContext ?? m.maxCacheTokens) : origCtx
-        const resolvedCustomCacheCtx = Number(m.forShowCacheContext ?? m.customCacheContext) > 0 ? Number(m.forShowCacheContext ?? m.customCacheContext) : origCache
-        const resolvedCustomMaxOut = Number(m.forShowOutputContext ?? m.customMaxOutputTokens) > 0 ? Number(m.forShowOutputContext ?? m.customMaxOutputTokens) : (Number(m.originalOutputContext ?? m.maxOutputTokens) || 0)
+        const resolvedCustomCacheCtx = Number(m.forShowCacheContext) > 0 ? Number(m.forShowCacheContext) : origCache
+        const resolvedCustomMaxOut = Number(m.forShowOutputContext) > 0 ? Number(m.forShowOutputContext) : (Number(m.originalOutputContext ?? m.maxOutputTokens) || 0)
 
         nextCustomCtx[k] = resolvedCustomCtx > 0 ? String(resolvedCustomCtx) : ''
         nextCustomMaxIn[k] = resolvedCustomMaxIn > 0 ? String(resolvedCustomMaxIn) : ''
@@ -693,13 +693,13 @@
           ...m,
           forShowModelId: resolvedCustomName,
           forShowModelName: resolvedCustomAlias,
-          customContextWindow: resolvedCustomCtx,
-          customMaxInputTokens: resolvedCustomMaxIn,
-          customCacheContext: resolvedCustomCacheCtx,
-          customMaxOutputTokens: resolvedCustomMaxOut,
-          origInputPrice: Number(m.origInputPrice ?? m.originalInputPrice ?? 0) || 0,
-          origCachePrice: Number(m.origCachePrice ?? m.originalCachePrice ?? 0) || 0,
-          origOutputPrice: Number(m.origOutputPrice ?? m.originalOutputPrice ?? 0) || 0,
+          forShowContextWindow: resolvedCustomCtx,
+          forShowInputContext: resolvedCustomMaxIn,
+          forShowCacheContext: resolvedCustomCacheCtx,
+          forShowOutputContext: resolvedCustomMaxOut,
+          originalInputPrice: Number(m.originalInputPrice ?? 0) || 0,
+          originalCachePrice: Number(m.originalCachePrice ?? 0) || 0,
+          originalOutputPrice: Number(m.originalOutputPrice ?? 0) || 0,
           forShowInputPrice: (Number(m.forShowInputPrice ?? m.originalInputPrice) || 0) > 0 ? Number(m.forShowInputPrice ?? m.originalInputPrice) : '',
           forShowCachePrice: (Number(m.forShowCachePrice ?? m.originalCachePrice) || 0) > 0 ? Number(m.forShowCachePrice ?? m.originalCachePrice) : '',
           forShowOutputPrice: (Number(m.forShowOutputPrice ?? m.originalOutputPrice) || 0) > 0 ? Number(m.forShowOutputPrice ?? m.originalOutputPrice) : '',
@@ -828,9 +828,9 @@
     const currentlyFree = isItemFree(item)
     if (currentlyFree) {
       item.isFree = false
-      item.forShowInputPrice = (item.origInputPrice ?? 0) > 0 ? item.origInputPrice : 1.6
-      item.forShowCachePrice = (item.origCachePrice ?? 0) > 0 ? item.origCachePrice : 0.25
-      item.forShowOutputPrice = (item.origOutputPrice ?? 0) > 0 ? item.origOutputPrice : 3.0
+      item.forShowInputPrice = (Number(item.originalInputPrice) || 0) > 0 ? Number(item.originalInputPrice) : 1.6
+      item.forShowCachePrice = (Number(item.originalCachePrice) || 0) > 0 ? Number(item.originalCachePrice) : 0.25
+      item.forShowOutputPrice = (Number(item.originalOutputPrice) || 0) > 0 ? Number(item.originalOutputPrice) : 3.0
     } else {
       item.isFree = true
       item.forShowInputPrice = ''
@@ -914,10 +914,6 @@
           maxInputTokens: effectiveMaxIn,
           maxCacheTokens: effectiveCacheCtx,
           maxOutputTokens: effectiveMaxOut,
-          customContextWindow: customCtxVal,
-          customMaxInputTokens: customMaxInVal,
-          customCacheContext: customCacheCtxVal,
-          customMaxOutputTokens: customMaxOutVal,
           forShowInputContext: customMaxInVal,
           forShowCacheContext: customCacheCtxVal,
           forShowOutputContext: customMaxOutVal,
@@ -937,10 +933,9 @@
       item.maxInputTokens = effectiveMaxIn
       item.maxCacheTokens = effectiveCacheCtx
       item.maxOutputTokens = effectiveMaxOut
-      item.customContextWindow = customCtxVal
-      item.customMaxInputTokens = customMaxInVal
-      item.customCacheContext = customCacheCtxVal
-      item.customMaxOutputTokens = customMaxOutVal
+      item.forShowInputContext = customMaxInVal
+      item.forShowCacheContext = customCacheCtxVal
+      item.forShowOutputContext = customMaxOutVal
       item.offerMsg = trimmedOffer
       item.isFree = isItemFree(item)
       if (savedLimitRes?.limit?.id && limitDrafts[key]) {
@@ -1611,7 +1606,7 @@
                       <!-- Input $/1M -->
                       <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
                         <div class="text-[12.5px] text-[#9e94b5]">Input $/1M</div>
-                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.origInputPrice) || 0).toFixed(2)}</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.originalInputPrice) || 0).toFixed(2)}</div>
                         <input
                           type="number"
                           step="0.01"
@@ -1624,7 +1619,7 @@
                       <!-- Cache $/1M -->
                       <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
                         <div class="text-[12.5px] text-[#9e94b5]">Cache $/1M</div>
-                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.origCachePrice) || 0).toFixed(2)}</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.originalCachePrice) || 0).toFixed(2)}</div>
                         <input
                           type="number"
                           step="0.01"
@@ -1637,7 +1632,7 @@
                       <!-- Output $/1M -->
                       <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
                         <div class="text-[12.5px] text-[#9e94b5]">Output $/1M</div>
-                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.origOutputPrice) || 0).toFixed(2)}</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.originalOutputPrice) || 0).toFixed(2)}</div>
                         <input
                           type="number"
                           step="0.01"

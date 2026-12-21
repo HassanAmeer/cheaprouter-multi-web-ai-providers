@@ -34,14 +34,16 @@
   let formShowOldPrice = $state(false)
   let formBudgetUsd = $state('0')
   let formShowCurrentPrice = $state(true)
-  let formQueueLimit = $state('0')
   let formHardCutoff = $state(true)
   let formOfferLabel = $state('')
+  let formShowOfferBadge = $state(false)
   let formIsRecommended = $state(false)
   let formCouponEnabled = $state(false)
   let formCoupons = $state<PlanCoupon[]>([])
   let newCouponCode = $state('')
+  let newCouponDiscount = $state('')
   let newCouponMaxUses = $state('')
+  let newCouponExpiresAt = $state('')
   interface PipeModelOption {
     key: string
     modelTarget: string
@@ -337,13 +339,13 @@
           const existingScore =
             (Number(existing.forShowInputPrice ?? existing.originalInputPrice) > 0 ? 1 : 0) +
             (Number(existing.forShowOutputPrice ?? existing.originalOutputPrice) > 0 ? 1 : 0) +
-            (Number(existing.forShowContextWindow ?? existing.customContextWindow) > 0 ? 1 : 0) +
+            (Number(existing.forShowContextWindow) > 0 ? 1 : 0) +
             (existing.forShowModelId ? 1 : 0) +
             (existing.forShowModelName ? 1 : 0)
           const nextScore =
             (Number(m.forShowInputPrice ?? m.originalInputPrice) > 0 ? 1 : 0) +
             (Number(m.forShowOutputPrice ?? m.originalOutputPrice) > 0 ? 1 : 0) +
-            (Number(m.forShowContextWindow ?? m.customContextWindow) > 0 ? 1 : 0) +
+            (Number(m.forShowContextWindow) > 0 ? 1 : 0) +
             (m.forShowModelId ? 1 : 0) +
             (m.forShowModelName ? 1 : 0)
           if (nextScore >= existingScore) {
@@ -373,30 +375,22 @@
         const ctx =
           Number(m.forShowContextWindow) > 0
             ? Number(m.forShowContextWindow)
-            : Number(m.customContextWindow) > 0
-              ? Number(m.customContextWindow)
-              : Number(m.originalContextWindow || m.origContextWindow || fallbackMeta?.contextWindow || 0)
+            : Number(m.originalContextWindow || fallbackMeta?.contextWindow || 0)
         const maxIn =
           Number(m.forShowInputContext) > 0
             ? Number(m.forShowInputContext)
-            : Number(m.customMaxInputTokens) > 0
-              ? Number(m.customMaxInputTokens)
-              : Number(m.originalInputContext || m.maxInputTokens || fallbackMeta?.maxInputTokens || 0)
+            : Number(m.originalInputContext || m.maxInputTokens || fallbackMeta?.maxInputTokens || 0)
         const maxCache =
           Number(m.forShowCacheContext) > 0
             ? Number(m.forShowCacheContext)
-            : Number(m.customCacheContext) > 0
-              ? Number(m.customCacheContext)
-              : Number(m.originalCacheContext || m.maxCacheTokens || 0)
+            : Number(m.originalCacheContext || m.maxCacheTokens || 0)
         const maxOut =
           Number(m.forShowOutputContext) > 0
             ? Number(m.forShowOutputContext)
-            : Number(m.customMaxOutputTokens) > 0
-              ? Number(m.customMaxOutputTokens)
-              : Number(m.originalOutputContext || m.maxOutputTokens || fallbackMeta?.maxOutputTokens || 0)
-        const inPrice = Number(m.forShowInputPrice ?? m.originalInputPrice ?? m.origInputPrice ?? fallbackMeta?.inputPrice ?? 0) || 0
-        const cPrice = Number(m.forShowCachePrice ?? m.originalCachePrice ?? m.origCachePrice ?? fallbackMeta?.cachePrice ?? 0) || 0
-        const outPrice = Number(m.forShowOutputPrice ?? m.originalOutputPrice ?? m.origOutputPrice ?? fallbackMeta?.outputPrice ?? 0) || 0
+            : Number(m.originalOutputContext || m.maxOutputTokens || fallbackMeta?.maxOutputTokens || 0)
+        const inPrice = Number(m.forShowInputPrice ?? m.originalInputPrice ?? fallbackMeta?.inputPrice ?? 0) || 0
+        const cPrice = Number(m.forShowCachePrice ?? m.originalCachePrice ?? fallbackMeta?.cachePrice ?? 0) || 0
+        const outPrice = Number(m.forShowOutputPrice ?? m.originalOutputPrice ?? fallbackMeta?.outputPrice ?? 0) || 0
         const isFree = (Number(inPrice) || 0) === 0 && (Number(outPrice) || 0) === 0
         const offerMsg = (m.offerMsg || offerMap[key] || '').trim()
 
@@ -548,7 +542,7 @@
         [modelTarget]: {
           selected: true,
           rpmLimit: existing?.rpmLimit ?? '',
-          queueReq: existing?.queueReq ?? formQueueLimit,
+          queueReq: existing?.queueReq ?? '',
           tokensM: existing?.tokensM ?? '',
           period: existing?.period ?? formPeriod,
         },
@@ -560,7 +554,7 @@
     const existing = selectedModelsMap[modelTarget] ?? {
       selected: true,
       rpmLimit: '',
-      queueReq: formQueueLimit,
+      queueReq: '',
       tokensM: '',
       period: formPeriod,
     }
@@ -577,7 +571,7 @@
       next[m.modelTarget] = {
         selected: true,
         rpmLimit: existing?.rpmLimit ?? '',
-        queueReq: existing?.queueReq ?? formQueueLimit,
+        queueReq: existing?.queueReq ?? '',
         tokensM: existing?.tokensM ?? '',
         period: existing?.period ?? formPeriod,
       }
@@ -623,14 +617,16 @@
     formShowOldPrice = false
     formBudgetUsd = '0'
     formShowCurrentPrice = true
-    formQueueLimit = '0'
     formHardCutoff = true
     formOfferLabel = ''
+    formShowOfferBadge = false
     formIsRecommended = false
     formCouponEnabled = false
     formCoupons = []
     newCouponCode = ''
+    newCouponDiscount = ''
     newCouponMaxUses = ''
+    newCouponExpiresAt = ''
     formAnnouncement = ''
     formShowAnnouncement = false
     showDescPreview = false
@@ -641,30 +637,50 @@
     void loadPipeModels()
   }
 
+  function readToggleMsg(val: unknown): { isOn: boolean; msg: string } {
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      const obj = val as Record<string, unknown>
+      const msg = String(obj.msg ?? obj.text ?? obj.message ?? '').trim()
+      return { isOn: Boolean(obj.isOn ?? obj.enabled ?? msg.length > 0), msg }
+    }
+    const msg = typeof val === 'string' ? val.trim() : ''
+    return { isOn: msg.length > 0, msg }
+  }
+
   function openEdit(plan: Plan) {
     editingId = plan.id
     formName = plan.name
     formDescription = plan.description ?? ''
     formPeriod = plan.period ?? 'monthly'
-    formOldPriceUsd = plan.oldLimitMicros && plan.oldLimitMicros > 0 ? String(plan.oldLimitMicros / 1_000_000) : ''
-    formShowOldPrice = Boolean(plan.oldLimitMicros && plan.oldLimitMicros > 0)
-    formBudgetUsd = String((plan.limitMicros ?? 0) / 1_000_000)
-    formShowCurrentPrice = Boolean(plan.limitMicros && plan.limitMicros > 0)
-    formQueueLimit = String(plan.assignedModels?.[0]?.queueReq ?? 0)
+    const oldP = plan.oldPrice ?? plan.oldLimitMicros ?? 0
+    const curP = plan.currentPrice ?? plan.limitMicros ?? 0
+    formOldPriceUsd = oldP > 0 ? String(oldP / 1_000_000) : ''
+    formShowOldPrice = Boolean(oldP > 0)
+    formBudgetUsd = String(curP / 1_000_000)
+    formShowCurrentPrice = Boolean(curP > 0)
     formHardCutoff = plan.isLimitExceeded ?? true
-    formOfferLabel = plan.discountBadge ?? plan.offerLabel ?? ''
+    const badge = readToggleMsg(plan.discountBadge ?? plan.offerLabel)
+    formOfferLabel = badge.msg
+    formShowOfferBadge = badge.isOn
     formIsRecommended = Boolean(plan.isRecommended)
     formCouponEnabled = Boolean(plan.couponEnabled)
-    formCoupons = (plan.coupons ?? []).map((c) => ({
-      code: String(c.code || '').trim().toUpperCase(),
-      maxUses: Math.max(0, Math.floor(Number(c.maxUses) || 0)),
-      usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
-      enabled: c.enabled !== false,
-    }))
+    formCoupons = (plan.coupons ?? []).map((c) => {
+      const active = c.active !== undefined ? Boolean(c.active) : c.enabled !== false
+      return {
+        code: String(c.code || '').trim().toUpperCase(),
+        discountPercent: Math.max(0, Math.min(100, Number(c.discountPercent ?? 0) || 0)),
+        maxUses: Math.max(0, Math.floor(Number(c.maxUses) || 0)),
+        usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
+        active,
+        enabled: active,
+        expiresAt: c.expiresAt ?? null,
+      }
+    })
     newCouponCode = ''
     newCouponMaxUses = ''
-    formAnnouncement = plan.announcementMsg ?? ''
-    formShowAnnouncement = Boolean(plan.showAnnouncement)
+    const ann = readToggleMsg(plan.announcementMsg)
+    formAnnouncement = ann.msg
+    formShowAnnouncement = Boolean(plan.showAnnouncement ?? ann.isOn)
     showDescPreview = false
     modelSearch = ''
     const nextMap: Record<string, SelectedModelLimit> = {}
@@ -709,14 +725,13 @@
     const oldUsdVal = Number(formOldPriceUsd) || 0
     const usdVal = Number(formBudgetUsd) || 0
     const selectedEntries = Object.entries(selectedModelsMap).filter(([, v]) => v.selected)
-    const defaultQueueReq = Math.max(0, Math.floor(Number(formQueueLimit) || 0))
     const rules: PlanModelRule[] = selectedEntries
       .map(([modelTarget, v]): PlanModelRule | null => {
         const model = modelTarget.trim()
         if (!model) return null
         const matched = findPipeModel(model)
         const mTokens = Number(v.tokensM) || 0
-        const ruleQueueReq = v.queueReq !== '' ? Math.max(0, Math.floor(Number(v.queueReq) || 0)) : defaultQueueReq
+        const ruleQueueReq = v.queueReq !== '' ? Math.max(0, Math.floor(Number(v.queueReq) || 0)) : 0
         return {
           selectedPipeModelId: matched?.key || model,
           model,
@@ -729,10 +744,13 @@
       .filter((r): r is PlanModelRule => r !== null)
 
     const payload: PlanInput = {
+      projectId,
       websiteId: projectId,
       name,
       description: formDescription.trim(),
       period: formPeriod,
+      oldPrice: formShowOldPrice && oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
+      currentPrice: formShowCurrentPrice && usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
       oldLimitMicros: formShowOldPrice && oldUsdVal > 0 ? Math.round(oldUsdVal * 1_000_000) : 0,
       limitMicros: formShowCurrentPrice && usdVal > 0 ? Math.round(usdVal * 1_000_000) : 0,
       rpmLimit: 0,
@@ -741,17 +759,22 @@
       isLimitExceeded: formHardCutoff,
       allowedModels: rules.map((r) => r.model || r.selectedPipeModelId || '').filter(Boolean),
       assignedModels: rules,
-      offerLabel: formOfferLabel.trim(),
-      discountBadge: formOfferLabel.trim(),
+      offerLabel: formShowOfferBadge ? formOfferLabel.trim() : '',
+      discountBadge: { isOn: formShowOfferBadge, msg: formOfferLabel.trim() },
       isRecommended: formIsRecommended,
       couponEnabled: formCouponEnabled,
-      coupons: formCoupons.map((c) => ({
-        code: c.code.trim().toUpperCase(),
-        maxUses: Math.max(0, Math.floor(Number(c.maxUses) || 0)),
-        usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
-        enabled: c.enabled !== false,
-      })),
-      announcementMsg: formAnnouncement.trim(),
+      coupons: formCoupons.map((c) => {
+        const active = c.active !== undefined ? Boolean(c.active) : c.enabled !== false
+        return {
+          code: c.code.trim().toUpperCase(),
+          discountPercent: Math.max(0, Math.min(100, Number(c.discountPercent ?? 0) || 0)),
+          maxUses: Math.max(0, Math.floor(Number(c.maxUses) || 0)),
+          usedCount: Math.max(0, Math.floor(Number(c.usedCount) || 0)),
+          active,
+          expiresAt: c.expiresAt ?? null,
+        }
+      }),
+      announcementMsg: { isOn: formShowAnnouncement, msg: formAnnouncement.trim() },
       showAnnouncement: formShowAnnouncement,
     }
     saving = true
@@ -796,11 +819,18 @@
       newCouponCode = ''
       return
     }
+    const discountPercent = Math.max(0, Math.min(100, Number(newCouponDiscount) || 0))
     const maxUses = Math.max(0, Math.floor(Number(newCouponMaxUses) || 0))
-    formCoupons = [...formCoupons, { code, maxUses, usedCount: 0, enabled: true }]
+    const expiresAt = newCouponExpiresAt.trim() || null
+    formCoupons = [
+      ...formCoupons,
+      { code, discountPercent, maxUses, usedCount: 0, active: true, enabled: true, expiresAt },
+    ]
     if (!formCouponEnabled) formCouponEnabled = true
     newCouponCode = ''
+    newCouponDiscount = ''
     newCouponMaxUses = ''
+    newCouponExpiresAt = ''
   }
 
   function removeCoupon(code: string) {
@@ -928,6 +958,8 @@
   {:else}
     <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
       {#each projectPlans as plan (plan.id)}
+        {@const badgeInfo = readToggleMsg(plan.discountBadge ?? plan.offerLabel)}
+        {@const annInfo = readToggleMsg(plan.announcementMsg)}
         <div class="rounded-xl border border-[var(--proj-border)] bg-black/25 p-3.5 space-y-2.5 flex flex-col justify-between">
           <div class="space-y-1.5">
             <div class="flex items-start justify-between gap-2">
@@ -942,9 +974,9 @@
                       Recommended
                     </span>
                   {/if}
-                  {#if plan.discountBadge || plan.offerLabel}
+                  {#if badgeInfo.isOn && badgeInfo.msg}
                     <span class="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                      {plan.discountBadge || plan.offerLabel}
+                      {badgeInfo.msg}
                     </span>
                   {/if}
                 </div>
@@ -953,9 +985,9 @@
                     {@html sanitizePlanHtml(plan.description)}
                   </div>
                 {/if}
-                {#if plan.showAnnouncement && plan.announcementMsg}
+                {#if (plan.showAnnouncement ?? annInfo.isOn) && annInfo.msg}
                   <p class="text-[11px] text-emerald-300/90 mt-1 rounded bg-emerald-500/10 border border-emerald-500/20 px-2 py-1">
-                    {plan.announcementMsg}
+                    {annInfo.msg}
                   </p>
                 {/if}
               </div>
@@ -980,13 +1012,15 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono text-text-muted pt-1">
-              {#if plan.oldLimitMicros && plan.oldLimitMicros > 0}
+              {#if (plan.oldPrice ?? plan.oldLimitMicros ?? 0) > 0}
                 <span class="rounded bg-surface-2/60 px-2 py-0.5 line-through text-text-subtle">
-                  ${(plan.oldLimitMicros / 1_000_000).toFixed(2)}
+                  ${((plan.oldPrice ?? plan.oldLimitMicros ?? 0) / 1_000_000).toFixed(2)}
                 </span>
               {/if}
               <span class="rounded bg-surface-2 px-2 py-0.5 font-semibold text-text-main">
-                {plan.limitMicros > 0 ? `$${(plan.limitMicros / 1_000_000).toFixed(2)}` : 'Free / $0'}
+                {(plan.currentPrice ?? plan.limitMicros ?? 0) > 0
+                  ? `$${((plan.currentPrice ?? plan.limitMicros ?? 0) / 1_000_000).toFixed(2)}`
+                  : 'Free / $0'}
               </span>
             </div>
 
@@ -1036,6 +1070,9 @@
                       <span class="text-[9px] opacity-80">
                         ({c.usedCount ?? 0}/{c.maxUses > 0 ? c.maxUses : '∞'})
                       </span>
+                      {#if c.expiresAt}
+                        <span class="text-[9px] opacity-75">· Exp {String(c.expiresAt).slice(0, 10)}</span>
+                      {/if}
                     </span>
                   {/each}
                 </div>
@@ -1104,18 +1141,6 @@
             size="md"
             class="w-full"
           />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-xs text-text-muted">Queue Limit (0 = Unlimited)</span>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            bind:value={formQueueLimit}
-            placeholder="0 (Unlimited)"
-            class="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-main"
-          />
-          <span class="text-[10px] text-text-subtle">0 = Unlimited (no requests queued). Set a number to queue extra requests.</span>
         </label>
       </div>
 
@@ -1251,26 +1276,45 @@
       <div class="space-y-3 rounded-xl border border-border bg-surface-2/50 p-3.5">
         <div class="text-xs font-semibold text-text-main">Promotion &amp; Badges (for External Website)</div>
         <div class="space-y-1.5">
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={formIsRecommended}
-              aria-label="Toggle Recommended badge"
-              title="Toggle Recommended badge"
-              onclick={() => (formIsRecommended = !formIsRecommended)}
-              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formIsRecommended ? 'bg-emerald-500' : 'bg-zinc-700'}"
-            >
-              <span
-                class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {formIsRecommended ? 'translate-x-3' : 'translate-x-0'}"
-              ></span>
-            </button>
-            <span class="text-[11px] text-text-muted">Offer Badge (e.g. 50% OFF)</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={formShowOfferBadge}
+                aria-label="Toggle Discount / Offer Badge"
+                title="Toggle Discount / Offer Badge"
+                onclick={() => (formShowOfferBadge = !formShowOfferBadge)}
+                class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formShowOfferBadge ? 'bg-emerald-500' : 'bg-zinc-700'}"
+              >
+                <span
+                  class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {formShowOfferBadge ? 'translate-x-3' : 'translate-x-0'}"
+                ></span>
+              </button>
+              <span class="text-[11px] text-text-muted">Offer Badge (e.g. 50% OFF)</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={formIsRecommended}
+                aria-label="Toggle Recommended badge"
+                title="Toggle Recommended badge"
+                onclick={() => (formIsRecommended = !formIsRecommended)}
+                class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {formIsRecommended ? 'bg-emerald-500' : 'bg-zinc-700'}"
+              >
+                <span
+                  class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 {formIsRecommended ? 'translate-x-3' : 'translate-x-0'}"
+                ></span>
+              </button>
+              <span class="text-[11px] text-text-muted">Recommended</span>
+            </div>
           </div>
           <input
             bind:value={formOfferLabel}
+            disabled={!formShowOfferBadge}
             placeholder="e.g. 50% OFF"
-            class="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-main"
+            class="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text-main disabled:opacity-45 disabled:cursor-not-allowed"
           />
         </div>
         <div class="space-y-1.5">
@@ -1339,11 +1383,28 @@
             <input
               type="number"
               min="0"
+              max="100"
+              step="1"
+              bind:value={newCouponDiscount}
+              placeholder="% off"
+              title="Discount percentage (0–100%)"
+              class="w-20 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-mono text-text-main"
+            />
+            <input
+              type="number"
+              min="0"
               step="1"
               bind:value={newCouponMaxUses}
               placeholder="Max uses (0=∞)"
               title="Max redemptions (0 = Unlimited)"
               class="w-28 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main"
+            />
+            <input
+              type="date"
+              bind:value={newCouponExpiresAt}
+              title="Expiry date (optional)"
+              aria-label="Coupon expiry date"
+              class="w-34 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-mono text-text-main"
             />
             <button
               type="button"
@@ -1367,7 +1428,10 @@
                     aria-checked={coupon.enabled !== false}
                     aria-label="Toggle coupon {coupon.code}"
                     onclick={() => {
-                      formCoupons = formCoupons.map((c, i) => (i === idx ? { ...c, enabled: !(c.enabled !== false) } : c))
+                      const nextActive = !(coupon.active !== undefined ? coupon.active : coupon.enabled !== false)
+                      formCoupons = formCoupons.map((c, i) =>
+                        i === idx ? { ...c, active: nextActive, enabled: nextActive } : c,
+                      )
                     }}
                     class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {coupon.enabled !== false ? 'bg-emerald-500' : 'bg-zinc-700'}"
                   >
@@ -1377,10 +1441,37 @@
                   </button>
                   <span class="font-mono text-xs font-semibold text-text-main truncate">{coupon.code}</span>
                   <span class="text-[10px] font-mono text-text-subtle shrink-0">
-                    Used: {coupon.usedCount ?? 0}
+                    Used: {coupon.usedCount ?? 0}/{coupon.maxUses > 0 ? coupon.maxUses : '∞'}
                   </span>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
+                <div class="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  <label class="flex items-center gap-1 text-[10px] text-text-muted">
+                    <span>Off %:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={coupon.discountPercent ?? 0}
+                      oninput={(e) => {
+                        const val = Math.max(0, Math.min(100, Number((e.currentTarget as HTMLInputElement).value) || 0))
+                        formCoupons = formCoupons.map((c, i) => (i === idx ? { ...c, discountPercent: val } : c))
+                      }}
+                      class="w-14 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] font-mono text-text-main"
+                    />
+                  </label>
+                  <label class="flex items-center gap-1 text-[10px] text-text-muted">
+                    <span>Expiry:</span>
+                    <input
+                      type="date"
+                      value={coupon.expiresAt ? String(coupon.expiresAt).slice(0, 10) : ''}
+                      oninput={(e) => {
+                        const val = (e.currentTarget as HTMLInputElement).value
+                        formCoupons = formCoupons.map((c, i) => (i === idx ? { ...c, expiresAt: val || null } : c))
+                      }}
+                      class="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] font-mono text-text-main"
+                    />
+                  </label>
                   <label class="flex items-center gap-1 text-[10px] text-text-muted">
                     <span>Limit:</span>
                     <input
@@ -1596,7 +1687,7 @@
                 </label>
 
                 {#if isSelected}
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-border/60 pl-6">
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-border/60 pl-6">
                     <label class="flex flex-col gap-0.5">
                       <span class="text-[10px] text-text-subtle">Tokens M (0 = Unlim)</span>
                       <input
@@ -1614,6 +1705,17 @@
                         value={sel?.rpmLimit ?? ''}
                         oninput={(e) =>
                           updateModelLimit(m.modelTarget, { rpmLimit: (e.currentTarget as HTMLInputElement).value })}
+                        inputmode="numeric"
+                        placeholder="0 (Unlim)"
+                        class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
+                      />
+                    </label>
+                    <label class="flex flex-col gap-0.5">
+                      <span class="text-[10px] text-text-subtle">Queue Req (0 = Unlim)</span>
+                      <input
+                        value={sel?.queueReq ?? ''}
+                        oninput={(e) =>
+                          updateModelLimit(m.modelTarget, { queueReq: (e.currentTarget as HTMLInputElement).value })}
                         inputmode="numeric"
                         placeholder="0 (Unlim)"
                         class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
