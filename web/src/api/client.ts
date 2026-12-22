@@ -367,7 +367,10 @@ export interface ApiKeyBudget {
 }
 /** A reusable policy template (F-3). Keys inherit its limits as defaults. */
 export interface PlanModelRule {
+  refidfrompipemodel?: string
   selectedPipeModelId?: string
+  modelId?: string
+  modelName?: string
   modelId?: string
   modelName?: string
   model?: string

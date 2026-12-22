@@ -215,7 +215,7 @@
       "isRecommended": 1,
       "assignedModels": [
         {
-          "selectedPipeModelId": "100m::deepseek-v4.1-flash-free",
+          "refidfrompipemodel": "100m::deepseek-v4.1-flash-free",
           "modelId": "100m::deepseek-v4.1-flash-free",
           "modelName": "deepseek-free1",
           "rpmLimit": 60,
@@ -509,7 +509,7 @@
       "isRecommended": true,
       "assignedModels": [
         {
-          "selectedPipeModelId": "100m::deepseek-v4.1-flash-free",
+          "refidfrompipemodel": "100m::deepseek-v4.1-flash-free",
           "modelId": "100m::deepseek-v4.1-flash-free",
           "modelName": "deepseek-free1",
           "rpmLimit": 60,
@@ -1095,7 +1095,7 @@
     "isRecommended": true,
     "assignedModels": [
       {
-        "selectedPipeModelId": "100m::deepseek-v4.1-flash-free",
+        "refidfrompipemodel": "100m::deepseek-v4.1-flash-free",
         "modelId": "100m::deepseek-v4.1-flash-free",
         "modelName": "deepseek-free1",
         "rpmLimit": 30,

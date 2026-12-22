@@ -321,7 +321,7 @@
     if (setupModels.length > 0) {
       const map = new Map<string, PlaygroundModelOption>()
       for (const r of setupModels) {
-        const ref = String(r?.selectedPipeModelId || r?.modelId || r?.model || r?.modelName || '').trim()
+        const ref = String(r?.refidfrompipemodel || r?.selectedPipeModelId || r?.modelId || r?.model || r?.modelName || '').trim()
         if (!ref) continue
         const opt = toOption(ref, r)
         map.set(opt.id.toLowerCase(), opt)
@@ -333,7 +333,7 @@
     if (selectedPlan) {
       const map = new Map<string, PlaygroundModelOption>()
       for (const r of selectedPlan.assignedModels ?? []) {
-        const ref = String(r?.selectedPipeModelId || r?.modelId || r?.model || r?.modelName || '').trim()
+        const ref = String(r?.refidfrompipemodel || r?.selectedPipeModelId || r?.modelId || r?.model || r?.modelName || '').trim()
         if (!ref) continue
         const opt = toOption(ref, r)
         map.set(opt.id.toLowerCase(), opt)

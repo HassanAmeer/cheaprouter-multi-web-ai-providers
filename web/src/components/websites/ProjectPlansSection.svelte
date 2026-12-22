@@ -689,7 +689,7 @@
     modelSearch = ''
     const nextMap: Record<string, SelectedModelLimit> = {}
     for (const r of plan.assignedModels ?? []) {
-      const rawModel = r.model || r.modelId || r.selectedPipeModelId
+      const rawModel = r.model || r.modelId || r.refidfrompipemodel || r.selectedPipeModelId
       if (!rawModel) continue
       const target = resolvePlanModelTarget(rawModel)
       nextMap[target] = {
@@ -737,8 +737,9 @@
         const mTokens = Number(v.tokensM) || 0
         const ruleMaxQueueReq = v.maxQueueReq !== '' ? Math.max(0, Math.floor(Number(v.maxQueueReq) || 0)) : 0
         return {
-          selectedPipeModelId: matched?.key || model,
-          model,
+          refidfrompipemodel: matched?.key || model,
+          modelId: matched?.modelId || model,
+          modelName: matched?.label || model,
           rpmLimit: Math.max(0, Math.floor(Number(v.rpmLimit) || 0)),
           maxQueueReq: ruleMaxQueueReq,
           tokenLimit: mTokens > 0 ? Math.floor(mTokens * 1_000_000) : 0,
@@ -761,7 +762,7 @@
       limitTokens: 0,
       alertPercentage: 80,
       isLimitExceeded: formHardCutoff,
-      allowedModels: rules.map((r) => r.model || r.selectedPipeModelId || '').filter(Boolean),
+      allowedModels: rules.map((r) => r.refidfrompipemodel || r.modelId || r.model || '').filter(Boolean),
       assignedModels: rules,
       offerLabel: formShowOfferBadge ? formOfferLabel.trim() : '',
       discountBadge: { isOn: formShowOfferBadge, msg: formOfferLabel.trim() },
@@ -1032,7 +1033,7 @@
               <div class="pt-1.5 border-t border-[var(--proj-border)] space-y-1">
                 <div class="text-[10px] uppercase tracking-wider text-text-subtle">Per-Model Limits</div>
                 {#each plan.assignedModels as r}
-                  {@const ruleRef = r.selectedPipeModelId || r.modelId || r.model || r.modelName || ''}
+                  {@const ruleRef = r.refidfrompipemodel || r.selectedPipeModelId || r.modelId || r.model || r.modelName || ''}
                   {@const displayModel = formatPlanRuleModel(ruleRef, r.modelName || '')}
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span class="text-text-main truncate" title={ruleRef}>{displayModel}</span>

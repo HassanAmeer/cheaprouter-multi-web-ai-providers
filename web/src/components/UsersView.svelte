@@ -544,7 +544,7 @@
         const nextAllowedModels = planChanged && chosenPlan
           ? (chosenPlan.allowedModels ?? []).join(',') ||
             (chosenPlan.assignedModels ?? [])
-              .map((r) => String((r as Record<string, unknown>).selectedPipeModelId || (r as Record<string, unknown>).modelId || r.model || r.modelName || '').trim())
+              .map((r) => String((r as Record<string, unknown>).refidfrompipemodel || (r as Record<string, unknown>).selectedPipeModelId || (r as Record<string, unknown>).modelId || r.model || r.modelName || '').trim())
               .filter(Boolean)
               .join(',')
           : formAllowedModels.trim()

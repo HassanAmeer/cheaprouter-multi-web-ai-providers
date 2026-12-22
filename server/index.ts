@@ -168,7 +168,7 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS pipe_models (
-    id TEXT PRIMARY KEY,
+    refidfromprojmodel TEXT PRIMARY KEY,
     projectId TEXT REFERENCES projects(id),
     providerId TEXT,
     providerName TEXT,
@@ -527,7 +527,7 @@ db.exec(`
             const m = entry as Record<string, unknown>
             return {
               ...m,
-              selectedPipeModelId: String(m.selectedPipeModelId ?? m.modelId ?? ''),
+              refidfrompipemodel: String(m.refidfrompipemodel ?? m.selectedPipeModelId ?? m.modelId ?? ''),
               maxQueueReq: Number(m.maxQueueReq ?? m.queueReq ?? p.maxQueueReq ?? p.queueReq ?? 0),
             }
           })
@@ -1733,11 +1733,31 @@ function normalizeAssignedModels(raw: unknown): Array<Record<string, unknown>> {
   const parsed = safeJsonParse<unknown>(raw, [])
   if (!Array.isArray(parsed)) return []
   return parsed.map((entry) => {
-    if (!entry || typeof entry !== 'object') return { selectedPipeModelId: '', maxQueueReq: 0 }
+    if (!entry || typeof entry !== 'object') return { refidfrompipemodel: '', modelId: '', modelName: '', maxQueueReq: 0 }
     const m = entry as Record<string, unknown>
+    const refId = String(m.refidfrompipemodel ?? m.selectedPipeModelId ?? m.modelId ?? '').trim()
+    let modelId = String(m.modelId ?? m.model ?? '').trim()
+    let modelName = String(m.modelName ?? '').trim()
+    if (refId) {
+      try {
+        const pipeRow = db
+          .query('SELECT originalModelId, forShowModelId, forShowModelName, originalModelName FROM pipe_models WHERE lower(refidfromprojmodel) = lower(?) LIMIT 1')
+          .get(refId) as { originalModelId?: string; forShowModelId?: string; forShowModelName?: string; originalModelName?: string } | null
+        if (pipeRow) {
+          modelId = String(pipeRow.forShowModelId || pipeRow.originalModelId || modelId).trim()
+          modelName = String(pipeRow.forShowModelName || pipeRow.originalModelName || modelId || modelName).trim()
+        }
+      } catch {
+        // ignore lookup errors
+      }
+    }
+    if (!modelName) modelName = modelId
+    const { selectedPipeModelId: _oldRef, model: _oldModel, ...rest } = m
     return {
-      ...m,
-      selectedPipeModelId: String(m.selectedPipeModelId ?? m.modelId ?? ''),
+      ...rest,
+      refidfrompipemodel: refId,
+      modelId,
+      modelName,
       maxQueueReq: Number(m.maxQueueReq ?? m.queueReq ?? 0),
     }
   })
@@ -1794,7 +1814,7 @@ function serializePlanRow(raw: Record<string, unknown>): Record<string, unknown>
     isRecommended: Boolean(rest.isRecommended),
     assignedModels,
     allowedModels: assignedModels
-      .map((m) => String(m.model ?? m.selectedPipeModelId ?? m.modelId ?? ''))
+      .map((m) => String(m.refidfrompipemodel ?? m.selectedPipeModelId ?? m.modelId ?? m.model ?? ''))
       .filter(Boolean),
     coupons,
     couponEnabled: rest.couponEnabled !== undefined ? Boolean(rest.couponEnabled) : coupons.length > 0,
@@ -1816,8 +1836,11 @@ function serializePipeModelRow(raw: Record<string, unknown>): Record<string, unk
   } else if (raw.capabilities && typeof raw.capabilities === 'object') {
     capabilities = raw.capabilities
   }
+  const refId = raw.refidfromprojmodel ?? raw.id ?? ''
   return {
     ...raw,
+    id: refId,
+    refidfromprojmodel: refId,
     capabilities,
     originalModelName: raw.originalModelName ?? raw.displayName ?? '',
     forShowModelId: raw.forShowModelId ?? raw.customName ?? '',
@@ -1843,7 +1866,7 @@ function serializePipeModelRow(raw: Record<string, unknown>): Record<string, unk
 function readPipeModels(): Array<Record<string, unknown>> {
   try {
     const rows = db
-      .query('SELECT * FROM pipe_models ORDER BY updatedAt DESC, id ASC')
+      .query('SELECT * FROM pipe_models ORDER BY updatedAt DESC, refidfromprojmodel ASC')
       .all() as Array<Record<string, unknown>>
     return rows.map(serializePipeModelRow)
   } catch {
@@ -3385,6 +3408,7 @@ function planModelPolicy(plan: Record<string, unknown> | null | undefined): {
     add(rule?.model)
     add(rule?.modelId)
     add(rule?.modelName)
+    add(rule?.refidfrompipemodel)
     add(rule?.selectedPipeModelId)
   }
   return { allowAll, allowed }
@@ -3557,7 +3581,7 @@ function modelPrices(
   try {
     const row = db
       .query(
-        'SELECT * FROM pipe_models WHERE lower(id) = ? OR lower(originalModelId) = ? OR lower(forShowModelId) = ? OR lower(forShowModelName) = ? LIMIT 1',
+        'SELECT * FROM pipe_models WHERE lower(refidfromprojmodel) = ? OR lower(originalModelId) = ? OR lower(forShowModelId) = ? OR lower(forShowModelName) = ? LIMIT 1',
       )
       .get(`${p}::${m}`, m, m, m) as Record<string, unknown> | null
     if (row) {
@@ -4526,7 +4550,7 @@ async function handleCollection(
         const cmCaps = val.caps && typeof val.caps === 'object' ? JSON.stringify(val.caps) : null
         if (cmId && cmCaps) {
           db.prepare(
-            'UPDATE pipe_models SET capabilities = ?, updatedAt = ? WHERE LOWER(originalModelId) = LOWER(?) OR LOWER(id) LIKE LOWER(?)'
+            'UPDATE pipe_models SET capabilities = ?, updatedAt = ? WHERE LOWER(originalModelId) = LOWER(?) OR LOWER(refidfromprojmodel) LIKE LOWER(?)'
           ).run(cmCaps, now, cmId, `%::${cmId}`)
         }
       }
@@ -5209,7 +5233,7 @@ Bun.serve({
         : []
       const matchedSetupRule = setupRules.find((r) => {
         if (!r || typeof r !== 'object') return false
-        const refs = [r.selectedPipeModelId, r.modelId, r.modelName, r.model]
+        const refs = [r.refidfrompipemodel, r.selectedPipeModelId, r.modelId, r.modelName, r.model]
           .map((v) => String(v || '').trim().toLowerCase())
           .filter(Boolean)
         return refs.some(
@@ -5222,7 +5246,7 @@ Bun.serve({
       })
       if (uid && matchedSetupRule) {
         const ruleKey = normalizeModelKey(
-          String(matchedSetupRule.selectedPipeModelId || matchedSetupRule.modelId || matchedSetupRule.modelName || requestedModel),
+          String(matchedSetupRule.refidfrompipemodel || matchedSetupRule.selectedPipeModelId || matchedSetupRule.modelId || matchedSetupRule.modelName || requestedModel),
         )
         const ruleRpm = Number(matchedSetupRule.rpmLimit || 0)
         const ruleQueue = Number(matchedSetupRule.maxQueueReq ?? matchedSetupRule.queueReq ?? 0)
@@ -8354,19 +8378,19 @@ Bun.serve({
               const modelsMap = v as Record<string, unknown>
               const selectedProviders: string[] = []
               const selectedModels: Array<{
-                generatedModelId: string
+                refrenceidfromprovider: string
                 providerName: string
                 modelId: string
                 modelName: string
               }> = []
               const upsertPipe = db.prepare(`
                 INSERT INTO pipe_models (
-                  id, projectId, providerId, providerName, originalModelId,
+                  refidfromprojmodel, projectId, providerId, providerName, originalModelId,
                   originalModelName, forShowModelId, forShowModelName,
                   originalContextWindow, originalInputPrice, originalCachePrice, originalOutputPrice,
                   isActive, isFree, updatedAt
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 1, 0, ?)
-                ON CONFLICT(id) DO UPDATE SET
+                ON CONFLICT(refidfromprojmodel) DO UPDATE SET
                   isActive = 1,
                   projectId = excluded.projectId,
                   updatedAt = excluded.updatedAt
@@ -8382,7 +8406,7 @@ Bun.serve({
                 for (const mid of uniqueIds) {
                   const genId = `${pid}::${mid.toLowerCase()}`
                   selectedModels.push({
-                    generatedModelId: genId,
+                    refrenceidfromprovider: genId,
                     providerName: pid,
                     modelId: mid,
                     modelName: mid,
@@ -8680,7 +8704,7 @@ Bun.serve({
       const curationKey = (pid: string, mid: string) => `${pid.trim().toLowerCase()}::${mid.trim().toLowerCase()}`
       const loadCuration = async () => {
         const rows = db
-          .query('SELECT * FROM pipe_models ORDER BY updatedAt DESC, id ASC')
+          .query('SELECT * FROM pipe_models ORDER BY updatedAt DESC, refidfromprojmodel ASC')
           .all() as Array<Record<string, unknown>>
         return rows.map(serializePipeModelRow)
       }
@@ -8699,7 +8723,7 @@ Bun.serve({
       }
       const upsertPipeModel = db.prepare(`
         INSERT OR REPLACE INTO pipe_models (
-          id, providerId, providerName, originalModelId,
+          refidfromprojmodel, providerId, providerName, originalModelId,
           originalModelName, forShowModelId, forShowModelName,
           originalContextWindow, originalInputPrice, originalCachePrice, originalOutputPrice,
           isActive, isFree, updatedAt, projectId,
@@ -8865,7 +8889,7 @@ Bun.serve({
               const items = normalizeAssignedModels(row.assignedModels)
               let changed = false
               const nextItems = items.map((r) => {
-                const selId = String(r.selectedPipeModelId ?? r.modelId ?? '').trim().toLowerCase()
+                const selId = String(r.refidfrompipemodel ?? r.selectedPipeModelId ?? r.modelId ?? '').trim().toLowerCase()
                 const mName = String(r.modelName ?? r.model ?? '').trim().toLowerCase()
                 if ((selId === String(target.id).toLowerCase() || matchKeys.has(mName)) && newAlias && mName !== newAlias.toLowerCase()) {
                   changed = true
@@ -9984,7 +10008,8 @@ Bun.serve({
 
     // Dedicated SQLite `combos` table CRUD (single source of truth)
     const serializeComboRow = (row: Record<string, unknown>) => ({
-      id: String(row.id || ''),
+      id: String(row.refidfromprojmodel ?? row.id ?? ''),
+      refidfromprojmodel: String(row.refidfromprojmodel ?? row.id ?? ''),
       name: String(row.name || ''),
       kind: String(row.kind || 'chat'),
       strategy: String(row.strategy || 'round-robin'),
@@ -10011,10 +10036,10 @@ Bun.serve({
       const projectIdRaw = body.projectId ?? body.websiteId ?? null
       const projectId = projectIdRaw ? String(projectIdRaw).trim() : null
       db.prepare(`
-        INSERT OR REPLACE INTO combos (id, name, kind, strategy, models, createdAt, updatedAt, projectId)
+        INSERT OR REPLACE INTO combos (refidfromprojmodel, name, kind, strategy, models, createdAt, updatedAt, projectId)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, name, kind, strategy, JSON.stringify(models), now, now, projectId)
-      const created = db.query('SELECT * FROM combos WHERE id = ?').get(id) as Record<string, unknown> | null
+      const created = db.query('SELECT * FROM combos WHERE refidfromprojmodel = ?').get(id) as Record<string, unknown> | null
       const combo = created ? serializeComboRow(created) : { id, name, kind, strategy, models, projectId, createdAt: now, updatedAt: now }
       return json({ ...combo, combo }, 201)
     }
@@ -10026,13 +10051,13 @@ Bun.serve({
     ) {
       const comboId = decodeURIComponent(pathname.slice('/api/combos/'.length))
       if (method === 'GET') {
-        const row = db.query('SELECT * FROM combos WHERE id = ?').get(comboId) as Record<string, unknown> | null
+        const row = db.query('SELECT * FROM combos WHERE refidfromprojmodel = ?').get(comboId) as Record<string, unknown> | null
         if (!row) return json({ error: 'Combo not found' }, 404)
         const combo = serializeComboRow(row)
         return json({ ...combo, combo })
       }
       if (method === 'PUT' || method === 'PATCH') {
-        const existing = db.query('SELECT * FROM combos WHERE id = ?').get(comboId) as Record<string, unknown> | null
+        const existing = db.query('SELECT * FROM combos WHERE refidfromprojmodel = ?').get(comboId) as Record<string, unknown> | null
         if (!existing) return json({ error: 'Combo not found' }, 404)
         const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
         const now = new Date().toISOString()
@@ -10052,14 +10077,14 @@ Bun.serve({
             : (existing.projectId ? String(existing.projectId) : null)
         db.prepare(`
           UPDATE combos SET name = ?, kind = ?, strategy = ?, models = ?, updatedAt = ?, projectId = ?
-          WHERE id = ?
+          WHERE refidfromprojmodel = ?
         `).run(name, kind, strategy, JSON.stringify(models), now, projectId, comboId)
-        const updated = db.query('SELECT * FROM combos WHERE id = ?').get(comboId) as Record<string, unknown> | null
-        const combo = updated ? serializeComboRow(updated) : { id: comboId, name, kind, strategy, models, projectId, updatedAt: now }
+        const updated = db.query('SELECT * FROM combos WHERE refidfromprojmodel = ?').get(comboId) as Record<string, unknown> | null
+        const combo = updated ? serializeComboRow(updated) : { id: comboId, refidfromprojmodel: comboId, name, kind, strategy, models, projectId, updatedAt: now }
         return json({ ...combo, combo })
       }
       if (method === 'DELETE') {
-        db.prepare('DELETE FROM combos WHERE id = ?').run(comboId)
+        db.prepare('DELETE FROM combos WHERE refidfromprojmodel = ?').run(comboId)
         return json({ ok: true, id: comboId })
       }
     }

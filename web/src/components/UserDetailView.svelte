@@ -608,7 +608,7 @@
     const allowed = plan.allowedModels ?? []
     const nextMap: Record<string, UserModelLimit> = {}
     for (const r of rules) {
-      const raw = String((r as Record<string, unknown>).selectedPipeModelId || (r as Record<string, unknown>).modelId || r.model || r.modelName || '').trim()
+      const raw = String((r as Record<string, unknown>).refidfrompipemodel || (r as Record<string, unknown>).selectedPipeModelId || (r as Record<string, unknown>).modelId || r.model || r.modelName || '').trim()
       if (!raw) continue
       const match = findBankOptionForModel(raw)
       nextMap[raw] = {
