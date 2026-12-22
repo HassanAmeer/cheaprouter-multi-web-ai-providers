@@ -518,18 +518,25 @@
     const seen = new Set<string>()
     const items: BankModelOption[] = []
     for (const r of selectedPlan.assignedModels ?? []) {
-      const raw = (r.model || '').trim()
+      const ruleObj = r as Record<string, unknown>
+      const refId = String(ruleObj.refidfrompipemodel || ruleObj.selectedPipeModelId || '').trim()
+      const ruleModelId = String(ruleObj.modelId || r.model || '').trim()
+      const ruleModelName = String(ruleObj.modelName || '').trim()
+      const raw = ruleModelId || refId || ruleModelName
       if (!raw) continue
       const key = raw.toLowerCase()
       if (seen.has(key)) continue
+      if (refId) seen.add(refId.toLowerCase())
       seen.add(key)
-      const meta = findBankOptionForModel(raw)
+      const meta = findBankOptionForModel(ruleModelId || refId || raw)
+      const displayId = ruleModelId || meta?.targetId || raw
+      const displayName = ruleModelName || meta?.targetName || displayId
       items.push({
-        id: `plan-${selectedPlan.id}-${raw}`,
+        id: `plan-${selectedPlan.id}-${refId || raw}`,
         targetType: meta?.targetType ?? 'model',
-        targetId: raw,
-        targetName: meta?.targetName || raw,
-        providerId: meta?.providerId || (raw.includes('/') ? raw.split('/')[0] : undefined),
+        targetId: displayId,
+        targetName: displayName,
+        providerId: meta?.providerId || (refId.includes('::') ? refId.split('::')[0] : raw.includes('/') ? raw.split('/')[0] : undefined),
         customAlias: meta?.customAlias,
         totalTokenPool: meta?.totalTokenPool,
       })
