@@ -62,6 +62,8 @@
   let urlSuffix = $state('')
   let submitting = $state(false)
   let loadingModels = $state(false)
+  let rawModelsJson = $state('')
+  let showRawModelsJson = $state(false)
   let loadModelsStatus = $state('')
   let loadModelsError = $state('')
 
@@ -158,6 +160,7 @@
         customHeaders: parsedCustomHeaders,
         opencode,
       })
+      rawModelsJson = JSON.stringify(res?.rawResponse ?? res, null, 2)
       const discovered = (res.models || []).map((m) => m.trim()).filter(Boolean)
       if (discovered.length === 0) {
         loadModelsStatus = 'No models returned from /models.'
@@ -340,7 +343,7 @@
         <p class="text-xs text-text-muted mb-2 leading-relaxed">
           Click "Load Models" to auto-discover models or type model slugs manually.
         </p>
-        <div class="mb-2">
+        <div class="mb-2 flex flex-wrap items-center gap-2">
           <Button
             type="button"
             onclick={handleLoadModels}
@@ -351,8 +354,23 @@
             <span class="material-symbols-outlined text-[15px]">{loadingModels ? 'progress_activity' : 'download'}</span>
             {loadingModels ? 'Loading...' : 'Load Models'}
           </Button>
-          {#if loadModelsStatus}<span class="ml-2 text-xs text-emerald-500">{loadModelsStatus}</span>{/if}
-          {#if loadModelsError}<span class="ml-2 text-xs text-red-500">{loadModelsError}</span>{/if}
+          <Button
+            type="button"
+            onclick={async () => {
+              if (!rawModelsJson && !loadingModels && formBaseUrl.trim() && !customHeadersError) {
+                await handleLoadModels()
+              }
+              showRawModelsJson = !showRawModelsJson
+            }}
+            disabled={loadingModels || !formBaseUrl.trim()}
+            variant="ghost"
+            class="w-full sm:w-auto"
+          >
+            <span class="material-symbols-outlined text-[15px]">data_object</span>
+            Raw JSON
+          </Button>
+          {#if loadModelsStatus}<span class="text-xs text-emerald-500">{loadModelsStatus}</span>{/if}
+          {#if loadModelsError}<span class="text-xs text-red-500">{loadModelsError}</span>{/if}
         </div>
         <textarea
           id="provider-model-ids"
@@ -361,6 +379,35 @@
           placeholder="Enter model IDs separated by commas or newlines (e.g. qwen2.5-coder:7b, llama3.3, claude-3-5-sonnet)"
           class="w-full rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-xs text-text-main placeholder:text-text-muted focus:border-brand-500/40 focus:outline-none font-mono"
         ></textarea>
+        {#if showRawModelsJson}
+          <div class="mt-2.5 rounded-[10px] border border-border bg-surface-2 overflow-hidden">
+            <div class="flex items-center justify-between px-3 py-1.5 border-b border-border/60">
+              <span class="text-[11px] font-semibold uppercase tracking-wide text-text-muted">Raw Models JSON</span>
+              <div class="flex items-center gap-3">
+                <button
+                  type="button"
+                  onclick={() => navigator.clipboard?.writeText(rawModelsJson || '')}
+                  class="text-[11px] font-medium text-brand-500 hover:underline cursor-pointer"
+                >
+                  Copy JSON
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (showRawModelsJson = false)}
+                  class="text-[11px] font-medium text-text-muted hover:text-text-main cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <textarea
+              readonly
+              rows="10"
+              value={rawModelsJson || 'No response yet. Click "Load Models" first.'}
+              class="w-full bg-transparent px-3 py-2 text-[11px] leading-relaxed text-text-main font-mono focus:outline-none resize-y"
+            ></textarea>
+          </div>
+        {/if}
       </div>
     </div>
   </div>

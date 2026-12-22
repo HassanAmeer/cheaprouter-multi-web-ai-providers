@@ -4435,8 +4435,22 @@ async function handleCollection(
       await ensureSeeded(collection, basePath, wrapKey)
       const body = await readBody(req)
       const now = new Date().toISOString()
-      const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `${collection}-${Date.now()}`
-      const item = { ...body, id, createdAt: body.createdAt || now, updatedAt: now }
+      let id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `${collection}-${Date.now()}`
+      let existingCreatedAt: string | undefined
+      if (collection === 'custom-models' && typeof body.key === 'string' && body.key.trim()) {
+        const targetKey = body.key.trim()
+        const existingRows = db.query('SELECT id, data FROM providers WHERE collection = ?').all(collection) as Array<{ id: string; data: string }>
+        const match = existingRows.find((r) => {
+          const parsed = parseResourceData(r.data)
+          return parsed?.key === targetKey
+        })
+        if (match) {
+          id = match.id
+          const parsed = parseResourceData(match.data)
+          if (typeof parsed?.createdAt === 'string') existingCreatedAt = parsed.createdAt
+        }
+      }
+      const item = { ...body, id, createdAt: existingCreatedAt || body.createdAt || now, updatedAt: now }
       const itemAuthType = String(item.authType || '').toLowerCase()
       if (
         (collection === 'connections' || collection === 'provider-nodes') &&
@@ -16086,6 +16100,7 @@ async function probeUpstreamModelsLive(
   latencyMs: number
   statusCode: number
   error?: string
+  rawResponse?: unknown
 }> {
   const cleanBase = baseUrl.replace(/\/+$/, '')
   const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`
@@ -16181,6 +16196,7 @@ async function probeUpstreamModelsLive(
       modelDetails,
       latencyMs,
       statusCode: res.status,
+      rawResponse: payload,
     }
   } catch (err) {
     return {

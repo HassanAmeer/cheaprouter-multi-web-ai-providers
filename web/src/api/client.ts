@@ -1856,6 +1856,7 @@ export const api = {
         priceLabel?: string
         quotaMultiplier?: number
       }>
+      rawResponse?: unknown
     }>('/api/provider-nodes/discover-models', {
       method: 'POST',
       body: JSON.stringify(payload),

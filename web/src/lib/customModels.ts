@@ -24,9 +24,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function toEntry(m: unknown, fallbackId?: string): CustomModelEntry | null {
   if (!isObject(m)) return null
-  const id = typeof m.id === 'string' ? m.id : fallbackId
+  const unwrapped = isObject(m.value) ? (m.value as Record<string, unknown>) : (m as Record<string, unknown>)
+  const id = typeof unwrapped.id === 'string' ? unwrapped.id : typeof m.id === 'string' ? m.id : fallbackId
   if (!id) return null
-  return { ...(m as Record<string, unknown>), id } as CustomModelEntry
+  return { ...unwrapped, id } as CustomModelEntry
 }
 
 /** Upstream: `(d.models || [])`. Tolerates bare-array / record-map shapes too. */
