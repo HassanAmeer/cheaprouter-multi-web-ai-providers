@@ -1395,6 +1395,35 @@
     testHeadersText = JSON.stringify(h, null, 2)
   }
 
+  function extractPayload(sample: string): string {
+    if (!sample) return ''
+    const singleMatch = sample.match(/(?:-d|--data|--data-raw)\s+'([\s\S]*?)'(?:\s|$|\\)/)
+    if (singleMatch?.[1]) return singleMatch[1].trim()
+    const doubleMatch = sample.match(/(?:-d|--data|--data-raw)\s+"((?:\\.|[^"\\])*)"/)
+    if (doubleMatch?.[1]) return doubleMatch[1].replace(/\\"/g, '"').trim()
+    const formMatches = [...sample.matchAll(/-F\s+"([^=]+)=([^"]*)"/g)]
+    if (formMatches.length > 0) {
+      const obj: Record<string, string> = {}
+      for (const m of formMatches) {
+        obj[m[1].trim()] = m[2].trim()
+      }
+      return JSON.stringify(obj)
+    }
+    return ''
+  }
+
+  function extractHeaders(sample: string): Record<string, string> {
+    const headers: Record<string, string> = {}
+    if (!sample) return headers
+    const matches = [...sample.matchAll(/-H\s+"([^:]+):\s*([^"]*)"/g)]
+    for (const m of matches) {
+      const k = m[1].trim()
+      const v = m[2].trim()
+      if (k) headers[k] = v
+    }
+    return headers
+  }
+
   function selectTestEndpoint(item: { key: string; group: string; ep: Endpoint }) {
     testEndpointKey = item.key
     let nextPath = item.ep.path
@@ -1413,9 +1442,9 @@
       : item.ep.method !== 'GET' && item.ep.method !== 'DELETE'
         ? '{}'
         : ''
-    const h: Record<string, string> = {}
+    const h: Record<string, string> = extractHeaders(item.ep.sample)
     if (testApiKey.trim()) h['Authorization'] = `Bearer ${testApiKey.trim()}`
-    if (item.ep.method !== 'GET' && item.ep.method !== 'DELETE') {
+    if (item.ep.method !== 'GET' && item.ep.method !== 'DELETE' && !h['Content-Type']) {
       h['Content-Type'] = 'application/json'
     }
     testHeadersText = JSON.stringify(h, null, 2)
