@@ -78,7 +78,7 @@
   interface SelectedModelLimit {
     selected: boolean
     rpmLimit: string
-    queueReq: string
+    maxQueueReq: string
     tokensM: string
     period: PlanPeriod
   }
@@ -542,7 +542,7 @@
         [modelTarget]: {
           selected: true,
           rpmLimit: existing?.rpmLimit ?? '',
-          queueReq: existing?.queueReq ?? '',
+          maxQueueReq: existing?.maxQueueReq ?? '',
           tokensM: existing?.tokensM ?? '',
           period: existing?.period ?? formPeriod,
         },
@@ -554,7 +554,7 @@
     const existing = selectedModelsMap[modelTarget] ?? {
       selected: true,
       rpmLimit: '',
-      queueReq: '',
+      maxQueueReq: '',
       tokensM: '',
       period: formPeriod,
     }
@@ -571,7 +571,7 @@
       next[m.modelTarget] = {
         selected: true,
         rpmLimit: existing?.rpmLimit ?? '',
-        queueReq: existing?.queueReq ?? '',
+        maxQueueReq: existing?.maxQueueReq ?? '',
         tokensM: existing?.tokensM ?? '',
         period: existing?.period ?? formPeriod,
       }
@@ -695,7 +695,7 @@
       nextMap[target] = {
         selected: true,
         rpmLimit: r.rpmLimit && r.rpmLimit > 0 ? String(r.rpmLimit) : '',
-        queueReq: r.queueReq && r.queueReq > 0 ? String(r.queueReq) : '',
+        maxQueueReq: r.maxQueueReq && r.maxQueueReq > 0 ? String(r.maxQueueReq) : '',
         tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '',
         period: r.period ?? plan.period ?? 'monthly',
       }
@@ -707,7 +707,7 @@
         nextMap[target] = {
           selected: true,
           rpmLimit: '',
-          queueReq: '',
+          maxQueueReq: '',
           tokensM: '',
           period: plan.period ?? 'monthly',
         }
@@ -735,12 +735,12 @@
         if (!model) return null
         const matched = findPipeModel(model)
         const mTokens = Number(v.tokensM) || 0
-        const ruleQueueReq = v.queueReq !== '' ? Math.max(0, Math.floor(Number(v.queueReq) || 0)) : 0
+        const ruleMaxQueueReq = v.maxQueueReq !== '' ? Math.max(0, Math.floor(Number(v.maxQueueReq) || 0)) : 0
         return {
           selectedPipeModelId: matched?.key || model,
           model,
           rpmLimit: Math.max(0, Math.floor(Number(v.rpmLimit) || 0)),
-          queueReq: ruleQueueReq,
+          maxQueueReq: ruleMaxQueueReq,
           tokenLimit: mTokens > 0 ? Math.floor(mTokens * 1_000_000) : 0,
           period: formPeriod,
         }
@@ -1037,7 +1037,7 @@
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span class="text-text-main truncate" title={ruleRef}>{displayModel}</span>
                     <span class="text-text-muted shrink-0">
-                      {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {r.queueReq && r.queueReq > 0 ? `Q:${r.queueReq}` : 'Unlim Q'} · {formatTokens(r.tokenLimit)}
+                      {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {r.maxQueueReq && r.maxQueueReq > 0 ? `Q:${r.maxQueueReq}` : 'Unlim Q'} · {formatTokens(r.tokenLimit)}
                     </span>
                   </div>
                 {/each}
@@ -1717,11 +1717,11 @@
                       />
                     </label>
                     <label class="flex flex-col gap-0.5">
-                      <span class="text-[10px] text-text-subtle">Queue Req (0 = Unlim)</span>
+                      <span class="text-[10px] text-text-subtle">Max Queue Req (0 = Unlim)</span>
                       <input
-                        value={sel?.queueReq ?? ''}
+                        value={sel?.maxQueueReq ?? ''}
                         oninput={(e) =>
-                          updateModelLimit(m.modelTarget, { queueReq: (e.currentTarget as HTMLInputElement).value })}
+                          updateModelLimit(m.modelTarget, { maxQueueReq: (e.currentTarget as HTMLInputElement).value })}
                         inputmode="numeric"
                         placeholder="0 (Unlim)"
                         class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"

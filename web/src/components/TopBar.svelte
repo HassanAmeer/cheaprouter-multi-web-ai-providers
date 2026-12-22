@@ -185,7 +185,7 @@
       icon: 'travel_explore',
     },
     'proxy-ip': {
-      title: 'Proxy IP',
+      title: 'Providers Pass',
       description: 'Route providers through Proxy or Cloudflare WARP',
       icon: 'vpn_lock',
     },

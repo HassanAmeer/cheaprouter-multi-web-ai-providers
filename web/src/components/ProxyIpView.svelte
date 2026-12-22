@@ -11,13 +11,19 @@
 
   let { connections = [] }: Props = $props()
 
-  type SubTab = 'proxy' | 'warp'
+  type SubTab = 'proxy' | 'warp' | 'concurrency'
 
   let activeSubTab = $state<SubTab>('proxy')
   let loading = $state(true)
   let saving = $state(false)
   let statusMsg = $state<{ kind: 'ok' | 'err'; text: string } | null>(null)
   let providerSearch = $state('')
+
+  // Concurrency Limits tab state (persisted in settings.concurrencyConfig)
+  let concurrencyEnabled = $state(false)
+  let concurrencyProviders = $state<Record<string, { limit: number; queueTimeoutMs: number }>>({})
+  let savingConcurrency = $state(false)
+  let concurrencySelectedCount = $derived(Object.keys(concurrencyProviders).length)
 
   let proxyEnabled = $state(false)
   let proxyPoolId = $state('')
@@ -144,10 +150,34 @@
     } catch {}
     loading = true
     try {
-      const [cfg, warpRes] = await Promise.all([
+      const [cfg, warpRes, settingsRes] = await Promise.all([
         api.getProxyIpConfig().catch(() => null),
         api.getWarpCliStatus(true).catch(() => null),
+        api.getSettings().catch(() => null),
       ])
+      if (settingsRes && (settingsRes as Record<string, unknown>).concurrencyConfig) {
+        try {
+          const raw = (settingsRes as Record<string, unknown>).concurrencyConfig
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+          if (parsed && typeof parsed === 'object') {
+            const obj = parsed as {
+              enabled?: boolean
+              providers?: Record<string, { limit?: number; queueTimeoutMs?: number }>
+            }
+            concurrencyEnabled = Boolean(obj.enabled)
+            if (obj.providers && typeof obj.providers === 'object') {
+              const next: Record<string, { limit: number; queueTimeoutMs: number }> = {}
+              for (const [k, v] of Object.entries(obj.providers)) {
+                next[k] = {
+                  limit: Math.max(1, Number(v?.limit || 5)),
+                  queueTimeoutMs: Math.max(0, Number(v?.queueTimeoutMs || 0)),
+                }
+              }
+              concurrencyProviders = next
+            }
+          }
+        } catch {}
+      }
       if (warpRes) {
         warpStatus = warpRes
         warpExitIp = warpRes.exitIp ?? null
@@ -178,6 +208,49 @@
       loading = false
     }
   })
+
+  async function saveConcurrencyConfig(showToast = true) {
+    savingConcurrency = true
+    statusMsg = null
+    try {
+      await api.updateSettings({
+        concurrencyConfig: JSON.stringify({
+          enabled: concurrencyEnabled,
+          providers: concurrencyProviders,
+        }),
+      })
+      if (showToast) {
+        statusMsg = { kind: 'ok', text: 'Concurrency limits saved.' }
+      }
+    } catch (err) {
+      statusMsg = { kind: 'err', text: err instanceof Error ? err.message : String(err) }
+    } finally {
+      savingConcurrency = false
+    }
+  }
+
+  function toggleConcurrencyProvider(providerId: string) {
+    const next = { ...concurrencyProviders }
+    if (next[providerId]) {
+      delete next[providerId]
+    } else {
+      next[providerId] = { limit: 5, queueTimeoutMs: 15000 }
+    }
+    concurrencyProviders = next
+  }
+
+  function updateConcurrencyEntry(providerId: string, field: 'limit' | 'queueTimeoutMs', value: number) {
+    const current = concurrencyProviders[providerId]
+    if (!current) return
+    const nextVal = field === 'limit' ? Math.max(1, Math.floor(value || 1)) : Math.max(0, Math.floor(value || 0))
+    concurrencyProviders = {
+      ...concurrencyProviders,
+      [providerId]: {
+        ...current,
+        [field]: nextVal,
+      },
+    }
+  }
 
   async function saveConfig(showToast = true) {
     saving = true
@@ -510,10 +583,155 @@
         {warpProviders.length}
       </span>
     </button>
+
+    <button
+      type="button"
+      onclick={() => (activeSubTab = 'concurrency')}
+      class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all cursor-pointer {activeSubTab === 'concurrency'
+        ? 'bg-surface text-brand-400 shadow-sm border border-border-subtle'
+        : 'text-text-muted hover:text-text-main'}"
+    >
+      <RefreshCw class="w-3.5 h-3.5" />
+      <span>Concurrency Limits</span>
+      <span class="rounded-full bg-surface-3 px-1.5 py-0.5 text-[10px] font-mono text-text-muted">
+        {concurrencySelectedCount}
+      </span>
+    </button>
   </div>
 
   <!-- Tab Config Card -->
-  {#if activeSubTab === 'proxy'}
+  {#if activeSubTab === 'concurrency'}
+    <div class="rounded-2xl border border-border bg-surface-1 p-4 space-y-4">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold text-text-main">Upstream Provider Concurrency Limits</h2>
+          <p class="text-xs text-text-muted">
+            Sirf selected providers par concurrency limit lagegi. Unselected providers par koi limit nahi. Agar switch OFF ho to kisi par bhi limit nahi lagegi.
+          </p>
+        </div>
+        <div class="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onclick={() => saveConcurrencyConfig(true)}
+            disabled={savingConcurrency}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-brand-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-50 cursor-pointer"
+          >
+            {#if savingConcurrency}
+              <Loader2 class="w-3.5 h-3.5 animate-spin" />
+            {:else}
+              <Save class="w-3.5 h-3.5" />
+            {/if}
+            <span>Save</span>
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={concurrencyEnabled}
+            aria-label="Enable Concurrency Limits"
+            onclick={() => {
+              concurrencyEnabled = !concurrencyEnabled
+              void saveConcurrencyConfig(false)
+            }}
+            class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 {concurrencyEnabled ? 'bg-emerald-500' : 'bg-zinc-700'}"
+          >
+            <span
+              class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 {concurrencyEnabled ? 'translate-x-4' : 'translate-x-0'}"
+            ></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <div class="relative flex-1 max-w-sm">
+          <Search class="w-3.5 h-3.5 text-text-subtle absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            bind:value={providerSearch}
+            placeholder="Search providers..."
+            class="w-full rounded-lg border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500"
+          />
+        </div>
+        {#if concurrencySelectedCount > 0}
+          <button
+            type="button"
+            onclick={() => {
+              concurrencyProviders = {}
+            }}
+            class="rounded-lg border border-border px-2.5 py-1.5 text-xs text-text-muted hover:text-red-400 hover:bg-surface-2 cursor-pointer"
+          >
+            Clear Selected ({concurrencySelectedCount})
+          </button>
+        {/if}
+      </div>
+
+      {#if loading}
+        <div class="py-8 text-center text-xs text-text-muted">Loading providers...</div>
+      {:else if filteredProviders.length === 0}
+        <div class="py-8 text-center text-xs text-text-muted">No providers found.</div>
+      {:else}
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {#each filteredProviders as prov (prov.id)}
+            {@const entry = concurrencyProviders[prov.id]}
+            {@const checked = Boolean(entry)}
+            <div
+              class="rounded-xl border p-3 transition-all {checked
+                ? 'border-emerald-500/45 bg-emerald-500/10'
+                : 'border-border bg-surface'}"
+            >
+              <button
+                type="button"
+                onclick={() => toggleConcurrencyProvider(prov.id)}
+                class="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <ProviderIcon id={prov.id} name={prov.name} size="md" class="shrink-0" />
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-text-main truncate">{prov.name}</div>
+                    <div class="text-[11px] text-text-subtle truncate font-mono">
+                      {checked ? `Limit: ${entry.limit} · Queue: ${Number((entry.queueTimeoutMs / 1000).toFixed(2))}s` : 'No limit'}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors {checked
+                    ? 'border-emerald-500 bg-emerald-500 text-white'
+                    : 'border-border bg-surface-2 text-transparent'}"
+                >
+                  <Check class="w-3.5 h-3.5" />
+                </span>
+              </button>
+
+              {#if checked && entry}
+                <div class="mt-3 pt-2.5 border-t border-border/60 grid grid-cols-2 gap-2">
+                  <label class="space-y-1">
+                    <span class="block text-[10px] font-medium text-text-muted">Max Concurrent</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={entry.limit}
+                      oninput={(e) => updateConcurrencyEntry(prov.id, 'limit', Number((e.currentTarget as HTMLInputElement).value))}
+                      class="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label class="space-y-1">
+                    <span class="block text-[10px] font-medium text-text-muted">Queue Timeout (ms)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1000"
+                      value={entry.queueTimeoutMs}
+                      oninput={(e) => updateConcurrencyEntry(prov.id, 'queueTimeoutMs', Number((e.currentTarget as HTMLInputElement).value))}
+                      class="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
+                    />
+                  </label>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {:else if activeSubTab === 'proxy'}
     <div class="rounded-2xl border border-border bg-surface-1 p-4 space-y-4">
       <div class="flex items-center justify-between gap-3">
         <div>

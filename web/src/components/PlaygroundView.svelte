@@ -256,7 +256,7 @@
     providerId: string
     contextWindow: number
     rpmLimit?: number
-    queueReq?: number
+    maxQueueReq?: number
     tokenLimit?: number
     usedTokens?: number
     remainingTokens?: number | null
@@ -281,7 +281,7 @@
       rule?: {
         modelName?: string
         rpmLimit?: number
-        queueReq?: number
+        maxQueueReq?: number
         tokenLimit?: number
         usedTokens?: number
         remainingTokens?: number | null
@@ -302,7 +302,7 @@
         providerId: cm?.providerId || (rawTarget.includes('/') ? rawTarget.split('/')[0] : rawTarget.includes('::') ? rawTarget.split('::')[0] : ''),
         contextWindow,
         rpmLimit: rule?.rpmLimit,
-        queueReq: rule?.queueReq,
+        maxQueueReq: rule?.maxQueueReq,
         tokenLimit: rule?.tokenLimit,
         usedTokens: rule?.usedTokens,
         remainingTokens: rule?.remainingTokens,

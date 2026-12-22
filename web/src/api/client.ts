@@ -372,7 +372,7 @@ export interface PlanModelRule {
   modelName?: string
   model?: string
   rpmLimit?: number
-  queueReq?: number
+  maxQueueReq?: number
   tokenLimit?: number
   period?: PlanPeriod
 }

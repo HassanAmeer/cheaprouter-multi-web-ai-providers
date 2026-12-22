@@ -302,7 +302,7 @@ db.exec(`
     updatedAt TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS trace_logs (
+  CREATE TABLE IF NOT EXISTS dev_debug_trace_logs (
     id TEXT PRIMARY KEY,
     time TEXT NOT NULL,
     method TEXT NOT NULL,
@@ -327,13 +327,13 @@ db.exec(`
     ts INTEGER NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS concurrency_slots (
+  CREATE TABLE IF NOT EXISTS max_upstream_providers_req (
     bucket TEXT NOT NULL,
     slot TEXT PRIMARY KEY,
     expiresAt INTEGER NOT NULL
   );
 
-  CREATE INDEX IF NOT EXISTS idx_concurrency_slots_bucket ON concurrency_slots(bucket, expiresAt);
+  CREATE INDEX IF NOT EXISTS idx_max_upstream_providers_req_bucket ON max_upstream_providers_req(bucket, expiresAt);
 `)
 
 // Project API links used to live in `users.subdomain` / `users.apiLink`. Rename in
@@ -527,7 +527,7 @@ db.exec(`
             return {
               ...m,
               selectedPipeModelId: String(m.selectedPipeModelId ?? m.modelId ?? ''),
-              queueReq: Number(m.queueReq ?? p.queueReq ?? 0),
+              maxQueueReq: Number(m.maxQueueReq ?? m.queueReq ?? p.maxQueueReq ?? p.queueReq ?? 0),
             }
           })
         : null
@@ -590,7 +590,7 @@ reconcileLegacySchema()
 db.exec('CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(keyHash)')
 db.exec('CREATE INDEX IF NOT EXISTS idx_rate_limit_events_bucket_ts ON rate_limit_events(bucket, ts)')
 db.exec('CREATE INDEX IF NOT EXISTS idx_rate_limit_events_ts ON rate_limit_events(ts)')
-db.exec('CREATE INDEX IF NOT EXISTS idx_trace_logs_time ON trace_logs(time)')
+db.exec('CREATE INDEX IF NOT EXISTS idx_dev_debug_trace_logs_time ON dev_debug_trace_logs(time)')
 
 for (const [column, definition] of [['comboName', 'TEXT']] as const) {
   const columns = db.query('PRAGMA table_info(usage_logs)').all() as Array<{ name?: string }>
@@ -891,20 +891,20 @@ function tryAcquireConcurrencySlot(key: string, limit: number): (() => void) | n
   let release: (() => void) | null = null
   db.transaction(() => {
     const now = Date.now()
-    db.prepare('DELETE FROM concurrency_slots WHERE expiresAt <= ?').run(now)
+    db.prepare('DELETE FROM max_upstream_providers_req WHERE expiresAt <= ?').run(now)
     const row = db
-      .query('SELECT COUNT(*) AS cnt FROM concurrency_slots WHERE bucket = ?')
+      .query('SELECT COUNT(*) AS cnt FROM max_upstream_providers_req WHERE bucket = ?')
       .get(key) as { cnt?: number } | null
     if (Number(row?.cnt || 0) >= limit) return
     const slot = randomUUID()
-    db.prepare('INSERT INTO concurrency_slots (bucket, slot, expiresAt) VALUES (?, ?, ?)').run(
+    db.prepare('INSERT INTO max_upstream_providers_req (bucket, slot, expiresAt) VALUES (?, ?, ?)').run(
       key,
       slot,
       now + CONCURRENCY_LEASE_MS,
     )
     const heartbeat = setInterval(() => {
       try {
-        db.prepare('UPDATE concurrency_slots SET expiresAt = ? WHERE slot = ?').run(
+        db.prepare('UPDATE max_upstream_providers_req SET expiresAt = ? WHERE slot = ?').run(
           Date.now() + CONCURRENCY_LEASE_MS,
           slot,
         )
@@ -919,7 +919,7 @@ function tryAcquireConcurrencySlot(key: string, limit: number): (() => void) | n
       released = true
       clearInterval(heartbeat)
       try {
-        db.prepare('DELETE FROM concurrency_slots WHERE slot = ?').run(slot)
+        db.prepare('DELETE FROM max_upstream_providers_req WHERE slot = ?').run(slot)
       } catch {
         // Expiry will clean it up.
       }
@@ -1546,7 +1546,7 @@ function formatConsoleLine(trace: (typeof traceLogsBuffer)[number]) {
 
 function hydrateTraceLogs() {
   try {
-    const saved = db.query('SELECT * FROM trace_logs ORDER BY time DESC LIMIT 200').all() as Array<Record<string, unknown>>
+    const saved = db.query('SELECT * FROM dev_debug_trace_logs ORDER BY time DESC LIMIT 200').all() as Array<Record<string, unknown>>
     const parseJson = (v: unknown, fallback: unknown) => {
       if (typeof v !== 'string') return fallback
       try {
@@ -1621,7 +1621,7 @@ function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
 
   try {
     db.prepare(
-      `INSERT OR REPLACE INTO trace_logs (
+      `INSERT OR REPLACE INTO dev_debug_trace_logs (
         id, time, method, path, status, ok, latencyMs, userId, userName, plan, apiKeyId, provider, model,
         requestHeaders, requestBody, responseHeaders, responseBody
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -1644,7 +1644,7 @@ function pushTraceLog(trace: (typeof traceLogsBuffer)[number]) {
       JSON.stringify(trace.responseHeaders || {}),
       JSON.stringify(trace.responseBody ?? null),
     )
-    db.exec('DELETE FROM trace_logs WHERE id NOT IN (SELECT id FROM trace_logs ORDER BY time DESC LIMIT 200)')
+    db.exec('DELETE FROM dev_debug_trace_logs WHERE id NOT IN (SELECT id FROM dev_debug_trace_logs ORDER BY time DESC LIMIT 200)')
   } catch {
     // non-fatal trace persistence error
   }
@@ -1732,12 +1732,12 @@ function normalizeAssignedModels(raw: unknown): Array<Record<string, unknown>> {
   const parsed = safeJsonParse<unknown>(raw, [])
   if (!Array.isArray(parsed)) return []
   return parsed.map((entry) => {
-    if (!entry || typeof entry !== 'object') return { selectedPipeModelId: '', queueReq: 0 }
+    if (!entry || typeof entry !== 'object') return { selectedPipeModelId: '', maxQueueReq: 0 }
     const m = entry as Record<string, unknown>
     return {
       ...m,
       selectedPipeModelId: String(m.selectedPipeModelId ?? m.modelId ?? ''),
-      queueReq: Number(m.queueReq ?? 0),
+      maxQueueReq: Number(m.maxQueueReq ?? m.queueReq ?? 0),
     }
   })
 }
@@ -2286,7 +2286,7 @@ function migrateApiKeyStorage(): void {
   if (rows.length === 0) return
   const updateKey = db.prepare('UPDATE api_keys SET id = ?, key = ?, keyHash = ?, keyDisplay = ? WHERE id = ?')
   const updateUsage = db.prepare('UPDATE usage_logs SET apiKeyId = ? WHERE apiKeyId = ?')
-  const updateTrace = db.prepare('UPDATE trace_logs SET apiKeyId = ? WHERE apiKeyId = ?')
+  const updateTrace = db.prepare('UPDATE dev_debug_trace_logs SET apiKeyId = ? WHERE apiKeyId = ?')
   const updateResource = db.prepare('UPDATE providers SET id = ? WHERE collection = ? AND id = ?')
   const idMap = new Map<string, string>()
   const run = db.transaction(() => {
@@ -2427,7 +2427,7 @@ function migrateProjectIds(): void {
       db.prepare('UPDATE users SET projectApiLink = ? WHERE projectApiLink = ?').run(newId, oldId)
       db.prepare('UPDATE api_keys SET userId = ? WHERE userId = ?').run(newId, oldId)
       db.prepare('UPDATE usage_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
-      db.prepare('UPDATE trace_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
+      db.prepare('UPDATE dev_debug_trace_logs SET userId = ? WHERE userId = ?').run(newId, oldId)
     }
 
     for (const row of resourceRows) {
@@ -2630,7 +2630,7 @@ function reconcileLegacySchema(): void {
     }
   }
 
-  // usage_logs and trace_logs were renamed field by field. Rename in place so
+  // usage_logs and dev_debug_trace_logs were renamed field by field. Rename in place so
   // rows, indexes and the WAL stay intact.
   const renameColumn = (table: string, legacy: string, current: string) => {
     const columns = columnsOf(table)
@@ -2640,10 +2640,10 @@ function reconcileLegacySchema(): void {
   renameColumn('usage_logs', 'costInMicros', 'costMicros')
   renameColumn('usage_logs', 'responseTimeMs', 'latencyMs')
   renameColumn('usage_logs', 'httpStatusCode', 'status')
-  renameColumn('trace_logs', 'createdAt', 'time')
-  renameColumn('trace_logs', 'isSuccess', 'ok')
-  renameColumn('trace_logs', 'responseTimeMs', 'latencyMs')
-  renameColumn('trace_logs', 'keyId', 'apiKeyId')
+  renameColumn('dev_debug_trace_logs', 'createdAt', 'time')
+  renameColumn('dev_debug_trace_logs', 'isSuccess', 'ok')
+  renameColumn('dev_debug_trace_logs', 'responseTimeMs', 'latencyMs')
+  renameColumn('dev_debug_trace_logs', 'keyId', 'apiKeyId')
 }
 
 migrateApiKeyStorage()
@@ -5098,9 +5098,27 @@ Bun.serve({
           String(matchedSetupRule.selectedPipeModelId || matchedSetupRule.modelId || matchedSetupRule.modelName || requestedModel),
         )
         const ruleRpm = Number(matchedSetupRule.rpmLimit || 0)
-        const ruleQueue = Number(matchedSetupRule.queueReq || 0)
+        const ruleQueue = Number(matchedSetupRule.maxQueueReq ?? matchedSetupRule.queueReq ?? 0)
         if (ruleQueue > 0) {
           verifyHeaders['X-Plan-Queue-Limit'] = String(ruleQueue)
+          const planQueueSlot = await acquireConcurrencySlot(
+            `user-plan-model-queue:${uid}:${ruleKey}`,
+            ruleQueue,
+            45_000,
+          )
+          if (!planQueueSlot) {
+            return json(
+              {
+                error: {
+                  message: exhaustionMsgFor(`Max queue requests exceeded for "${requestedModel}" (${ruleQueue})`),
+                  type: 'rate_limit_error',
+                },
+              },
+              429,
+              { 'X-Status': 'model_queue_limited', 'X-User-Id': uid, 'X-Plan-Queue-Limit': String(ruleQueue) },
+            )
+          }
+          setTimeout(() => planQueueSlot(), 45_000).unref?.()
         }
         if (ruleRpm > 0 && !consumeRpmLimit(`user-plan-model:${uid}:${ruleKey}`, ruleRpm)) {
           return json(
@@ -6064,35 +6082,41 @@ Bun.serve({
         0,
         Number(nodeLimits.queueTimeoutMs || 0),
       )
-      const keyConcurrency = 0
-      if (keyConcurrency > 0) {
-        const slot = await acquireConcurrencySlot(
-          `key-concurrency:${String(keyRow?.id || '')}`,
-          keyConcurrency,
-          queueTimeoutMs,
-        )
-        if (!slot) {
-          return json(
-            { error: { message: `Concurrency limit exceeded (${keyConcurrency})`, type: 'rate_limit_error' } },
-            429,
-            { 'X-Status': 'concurrency_limited', 'X-Key-Id': String(keyRow?.id || '') },
-          )
+      let upstreamProviderConcurrency = 0
+      let effectiveQueueTimeoutMs = queueTimeoutMs
+      try {
+        const concRow = db.query("SELECT value FROM settings WHERE key = 'concurrencyConfig'").get() as { value?: string } | null
+        if (concRow?.value) {
+          const parsed = JSON.parse(concRow.value) as {
+            enabled?: boolean
+            providers?: Record<string, { limit?: number; queueTimeoutMs?: number }>
+          }
+          if (parsed?.enabled && parsed.providers && typeof parsed.providers === 'object') {
+            const provKey = String(node?.provider || resolvedProviderId || node?.id || '').trim()
+            const entry = parsed.providers[provKey]
+            if (entry) {
+              upstreamProviderConcurrency = Math.max(0, Number(entry.limit || 0))
+              if (entry.queueTimeoutMs !== undefined) {
+                effectiveQueueTimeoutMs = Math.max(0, Number(entry.queueTimeoutMs || 0))
+              }
+            }
+          }
         }
-        concurrencyReleases.push(slot)
+      } catch {
+        upstreamProviderConcurrency = 0
       }
-      const nodeConcurrency = Math.max(0, Number(nodeLimits.concurrency || 0))
-      if (nodeConcurrency > 0 && node) {
+      if (upstreamProviderConcurrency > 0 && node) {
         const slot = await acquireConcurrencySlot(
-          `node-concurrency:${String(node.id || node.prefix || '')}`,
-          nodeConcurrency,
-          queueTimeoutMs,
+          `upstream-provider-concurrency:${String(node.id || node.prefix || '')}`,
+          upstreamProviderConcurrency,
+          effectiveQueueTimeoutMs,
         )
         if (!slot) {
           concurrencyReleases.reverse().forEach((release) => release())
           return json(
-            { error: { message: `Provider concurrency limit exceeded (${nodeConcurrency})`, type: 'rate_limit_error' } },
+            { error: { message: `Upstream provider concurrency limit exceeded (${upstreamProviderConcurrency})`, type: 'rate_limit_error' } },
             429,
-            { 'X-Status': 'provider_concurrency_limited', 'X-Provider': resolvedProviderId || 'direct' },
+            { 'X-Status': 'upstream_provider_concurrency_limited', 'X-Provider': resolvedProviderId || 'direct' },
           )
         }
         concurrencyReleases.push(slot)
@@ -6518,7 +6542,7 @@ Bun.serve({
       consoleLogBuffer.length = 0
       traceLogsBuffer.length = 0
       try {
-        db.exec('DELETE FROM trace_logs;')
+        db.exec('DELETE FROM dev_debug_trace_logs;')
       } catch {
         // non-fatal
       }
@@ -6582,7 +6606,7 @@ Bun.serve({
       const users = db.query('SELECT * FROM users').all()
       const apiKeys = db.query('SELECT * FROM api_keys').all()
       const usageLogs = db.query('SELECT * FROM usage_logs').all()
-      const traceLogs = db.query('SELECT * FROM trace_logs ORDER BY time DESC LIMIT 200').all()
+      const traceLogs = db.query('SELECT * FROM dev_debug_trace_logs ORDER BY time DESC LIMIT 200').all()
       const cacheEntries = db.query('SELECT * FROM cache_entries').all()
       const settings = getAllSettings()
       // Sessions are short-lived credentials, not data worth restoring. A
@@ -6609,7 +6633,7 @@ Bun.serve({
         users,
         api_keys: apiKeys,
         usage_logs: usageLogs,
-        trace_logs: traceLogs,
+        dev_debug_trace_logs: traceLogs,
         cache_entries: cacheEntries,
         settings,
         resources,
@@ -6623,7 +6647,7 @@ Bun.serve({
 
       db.transaction(() => {
         if (mode === 'replace') {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM providers; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM providers; DELETE FROM usage_logs; DELETE FROM dev_debug_trace_logs; DELETE FROM cache_entries;')
         }
         if (Array.isArray(body.users)) {
           const insUser = db.prepare(`
@@ -6728,14 +6752,14 @@ Bun.serve({
             )
           }
         }
-        if (Array.isArray(body.trace_logs)) {
+        if (Array.isArray(body.dev_debug_trace_logs)) {
           const insTrace = db.prepare(`
-            INSERT OR REPLACE INTO trace_logs (
+            INSERT OR REPLACE INTO dev_debug_trace_logs (
               id, time, method, path, status, ok, latencyMs, userId, userName, plan, apiKeyId, provider, model,
               requestHeaders, requestBody, responseHeaders, responseBody
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
-          for (const raw of body.trace_logs) {
+          for (const raw of body.dev_debug_trace_logs) {
             if (!raw || typeof raw !== 'object') continue
             const t = raw as Record<string, unknown>
             insTrace.run(
@@ -6799,7 +6823,7 @@ Bun.serve({
 
       db.transaction(() => {
         if (formatAll) {
-          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM providers; DELETE FROM usage_logs; DELETE FROM trace_logs; DELETE FROM cache_entries;')
+          db.exec('DELETE FROM api_keys; DELETE FROM users; DELETE FROM settings; DELETE FROM providers; DELETE FROM usage_logs; DELETE FROM dev_debug_trace_logs; DELETE FROM cache_entries;')
           try {
             db.exec('DELETE FROM pipe_models;')
           } catch {
@@ -6842,7 +6866,7 @@ Bun.serve({
             db.exec('DELETE FROM api_keys;')
           }
           if (cat === 'usageLogs') {
-            db.exec('DELETE FROM usage_logs; DELETE FROM trace_logs;')
+            db.exec('DELETE FROM usage_logs; DELETE FROM dev_debug_trace_logs;')
             consoleLogBuffer.length = 0
             traceLogsBuffer.length = 0
           }
@@ -15599,35 +15623,41 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
     0,
     Number(nodeLimits.queueTimeoutMs || 0),
   )
-  const keyConcurrency = 0
-  if (keyConcurrency > 0) {
-    const slot = await acquireConcurrencySlot(
-      `key-concurrency:${String(keyRow?.id || '')}`,
-      keyConcurrency,
-      queueTimeoutMs,
-    )
-    if (!slot) {
-      return json(
-        { error: { message: `Concurrency limit exceeded (${keyConcurrency})`, type: 'rate_limit_error' } },
-        429,
-        { 'X-Status': 'concurrency_limited', 'X-Key-Id': String(keyRow?.id || '') },
-      )
+  let upstreamProviderConcurrency = 0
+  let effectiveQueueTimeoutMs = queueTimeoutMs
+  try {
+    const concRow = db.query("SELECT value FROM settings WHERE key = 'concurrencyConfig'").get() as { value?: string } | null
+    if (concRow?.value) {
+      const parsed = JSON.parse(concRow.value) as {
+        enabled?: boolean
+        providers?: Record<string, { limit?: number; queueTimeoutMs?: number }>
+      }
+      if (parsed?.enabled && parsed.providers && typeof parsed.providers === 'object') {
+        const provKey = String(node?.provider || providerId || node?.id || '').trim()
+        const entry = parsed.providers[provKey]
+        if (entry) {
+          upstreamProviderConcurrency = Math.max(0, Number(entry.limit || 0))
+          if (entry.queueTimeoutMs !== undefined) {
+            effectiveQueueTimeoutMs = Math.max(0, Number(entry.queueTimeoutMs || 0))
+          }
+        }
+      }
     }
-    concurrencyReleases.push(slot)
+  } catch {
+    upstreamProviderConcurrency = 0
   }
-  const nodeConcurrency = Math.max(0, Number(nodeLimits.concurrency || 0))
-  if (nodeConcurrency > 0 && node) {
+  if (upstreamProviderConcurrency > 0 && node) {
     const slot = await acquireConcurrencySlot(
-      `node-concurrency:${String(node.id || node.prefix || '')}`,
-      nodeConcurrency,
-      queueTimeoutMs,
+      `upstream-provider-concurrency:${String(node.id || node.prefix || '')}`,
+      upstreamProviderConcurrency,
+      effectiveQueueTimeoutMs,
     )
     if (!slot) {
       concurrencyReleases.reverse().forEach((release) => release())
       return json(
-        { error: { message: `Provider concurrency limit exceeded (${nodeConcurrency})`, type: 'rate_limit_error' } },
+        { error: { message: `Upstream provider concurrency limit exceeded (${upstreamProviderConcurrency})`, type: 'rate_limit_error' } },
         429,
-        { 'X-Status': 'provider_concurrency_limited', 'X-Provider': providerId || 'direct' },
+        { 'X-Status': 'upstream_provider_concurrency_limited', 'X-Provider': providerId || 'direct' },
       )
     }
     concurrencyReleases.push(slot)

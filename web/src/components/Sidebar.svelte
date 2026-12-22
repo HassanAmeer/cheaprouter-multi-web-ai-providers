@@ -471,11 +471,11 @@
 
         {#if settingsGroupOpen || iconRail}
 
-        <!-- Proxy IP tab -->
+        <!-- Providers Pass tab -->
         <a
           href={TAB_ROUTES['proxy-ip']}
           onclick={(e) => handleNav('proxy-ip', e)}
-          title={iconRail ? 'Proxy IP' : undefined}
+          title={iconRail ? 'Providers Pass' : undefined}
           class="w-full flex items-center {iconRail
             ? 'justify-center'
             : 'gap-3'} px-3 py-2.5 sm:py-1.5 rounded-lg transition-all group cursor-pointer {activeTab === 'proxy-ip'
@@ -490,7 +490,7 @@
             vpn_lock
           </span>
           {#if !iconRail}
-            <span class="text-[13px] flex-1">Proxy IP</span>
+            <span class="text-[13px] flex-1">Providers Pass</span>
           {/if}
         </a>
 

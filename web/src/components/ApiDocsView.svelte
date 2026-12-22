@@ -218,7 +218,7 @@
           "modelId": "100m::deepseek-v4.1-flash-free",
           "modelName": "deepseek-free1",
           "rpmLimit": 60,
-          "queueReq": 5,
+          "maxQueueReq": 5,
           "tokenLimit": 5000000,
           "period": "monthly"
         }
@@ -512,7 +512,7 @@
           "modelId": "100m::deepseek-v4.1-flash-free",
           "modelName": "deepseek-free1",
           "rpmLimit": 60,
-          "queueReq": 5,
+          "maxQueueReq": 5,
           "tokenLimit": 5000000,
           "period": "monthly"
         }
@@ -1098,7 +1098,7 @@
         "modelId": "100m::deepseek-v4.1-flash-free",
         "modelName": "deepseek-free1",
         "rpmLimit": 30,
-        "queueReq": 5,
+        "maxQueueReq": 5,
         "tokenLimit": 2000000,
         "period": "monthly"
       }

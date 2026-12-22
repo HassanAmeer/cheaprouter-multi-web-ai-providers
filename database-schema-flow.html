@@ -153,7 +153,7 @@
       <text x="587" y="165" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">rate_limit_events</text>
 
       <rect x="500" y="198" width="175" height="46" rx="8" fill="#1e293b" stroke="#f59e0b"/>
-      <text x="587" y="225" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">concurrency_slots</text>
+      <text x="587" y="225" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">max_upstream_providers_req</text>
 
       <rect x="500" y="258" width="175" height="46" rx="8" fill="#1e293b" stroke="#f59e0b"/>
       <text x="587" y="285" fill="#e2e8f0" font-size="12" font-weight="600" text-anchor="middle">cache_entries</text>
@@ -562,10 +562,10 @@
 }</pre>
     </div>
     
-    <div class="card" id="table-concurrency_slots">
+    <div class="card" id="table-max_upstream_providers_req">
       <div class="card-header">
         <div>
-          <h3>concurrency_slots</h3>
+          <h3>max_upstream_providers_req</h3>
           <div class="meta">
             <span class="badge">3 cols</span>
             <span class="badge rows">0 rows</span>
@@ -576,7 +576,7 @@
       <p class="note"><strong>Purpose:</strong> Active in-flight request slots with expiration timestamp.</p>
       <p class="note"><strong>Flow:</strong> Request start par slot acquire, end ya expiry par release.</p>
       <pre class="json-block">{
-  &quot;table&quot;: &quot;concurrency_slots&quot;,
+  &quot;table&quot;: &quot;max_upstream_providers_req&quot;,
   &quot;rowCount&quot;: 0,
   &quot;columnCount&quot;: 3,
   &quot;primaryKey&quot;: [
