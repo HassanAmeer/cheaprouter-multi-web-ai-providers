@@ -4,8 +4,8 @@
   import { api, type APIKey, type CurationModelItem, type Plan, type ResellerUser } from '../api/client'
   import { fmtTokens } from '../lib/compactNumber'
 
-  type DebugPerspective = 'from_user' | 'to_upstream'
-  type ResponsePerspective = 'from_upstream' | 'to_user'
+  type DebugPerspective = 'from_user' | 'bridge' | 'to_upstream'
+  type ResponsePerspective = 'from_upstream' | 'bridge' | 'to_user'
   type UserViewTabId = 'request' | 'headers'
   type UpstreamViewTabId = 'provider' | 'headers' | 'payload'
   type ResponseViewTabId = 'full_response' | 'response_headers' | 'upstream_response' | 'upstream_headers'
@@ -25,8 +25,6 @@
     toUpstream: {
       provider: {
         currentProvider: string | null
-        nextProvider: string | null
-        fallbackProviders: string[]
         modelId: string
         modelName: string
         upstreamModel: string | null
@@ -39,6 +37,7 @@
         nodeId?: unknown
         timeoutMs?: number | null
         proxy?: Record<string, unknown> | null
+        checks?: Record<string, unknown> | null
         status?: number | null
         latencyMs?: number | null
       }
@@ -521,8 +520,36 @@
         ? JSON.stringify(info.fromUser.request, null, 2)
         : JSON.stringify(info.fromUser.headers, null, 2)
     }
+    if (view === 'bridge') {
+      const p = info.toUpstream.provider
+      return JSON.stringify(
+        {
+          requestedModel: p.modelId,
+          displayName: p.modelName,
+          routedProvider: p.currentProvider,
+          upstreamModel: p.upstreamModel,
+          connection: p.connection ?? null,
+          nodeId: p.nodeId ?? null,
+          timeoutMs: p.timeoutMs ?? null,
+          proxy: p.proxy ?? { enabled: false },
+          checks: p.checks ?? null,
+        },
+        null,
+        2,
+      )
+    }
     if (upstreamTab === 'provider') {
-      return JSON.stringify(info.toUpstream.provider, null, 2)
+      const {
+        modelId: _mId,
+        modelName: _mName,
+        connection: _conn,
+        nodeId: _nId,
+        timeoutMs: _tMs,
+        proxy: _proxy,
+        checks: _checks,
+        ...upstreamOnly
+      } = info.toUpstream.provider
+      return JSON.stringify(upstreamOnly, null, 2)
     }
     if (upstreamTab === 'headers') {
       return info.toUpstream.headers
@@ -532,6 +559,49 @@
     return info.toUpstream.payload
       ? JSON.stringify(info.toUpstream.payload, null, 2)
       : '"Waiting for router upstream payload..."'
+  }
+
+  function formatBridgeResponseJson(info: MessageDebugInfo): string {
+    const p = info.toUpstream.provider
+    return JSON.stringify(
+      {
+        provider: p.currentProvider,
+        upstreamModel: p.upstreamModel,
+        publicModel: p.modelId,
+        displayName: p.modelName,
+        status: p.status ?? null,
+        latencyMs: p.latencyMs ?? null,
+        connection: p.connection ?? null,
+        nodeId: p.nodeId ?? null,
+        proxy: p.proxy ?? { enabled: false },
+        checks: p.checks ?? null,
+        debugHeaders: info.responseHeaders ?? null,
+      },
+      null,
+      2,
+    )
+  }
+
+  const INTERNAL_DEBUG_RESPONSE_HEADERS = new Set([
+    'x-jailbreak',
+    'x-jailbreak-preset',
+    'x-project-id',
+    'x-project-system-message',
+    'x-key-id',
+    'x-provider',
+    'x-upstream-config',
+    'x-plan-rpm-limit',
+    'x-plan-queue-limit',
+    'x-cache',
+  ])
+
+  function stripInternalDebugHeaders(headers: Record<string, string> | null | undefined): Record<string, string> | null {
+    if (!headers) return null
+    const clean: Record<string, string> = {}
+    for (const [k, v] of Object.entries(headers)) {
+      if (!INTERNAL_DEBUG_RESPONSE_HEADERS.has(k.toLowerCase())) clean[k] = v
+    }
+    return clean
   }
 
   function formatResponseViewJson(info: MessageDebugInfo, tab: ResponseViewTabId): string {
@@ -561,14 +631,18 @@
     }
     if (tab === 'response_headers') {
       return info.responseHeaders
-        ? JSON.stringify(info.responseHeaders, null, 2)
+        ? JSON.stringify(stripInternalDebugHeaders(info.responseHeaders), null, 2)
         : '"Waiting for response headers..."'
     }
-    return info.fullResponse !== null && info.fullResponse !== undefined
-      ? typeof info.fullResponse === 'string'
-        ? info.fullResponse
-        : JSON.stringify(info.fullResponse, null, 2)
-      : '"Waiting for response..."'
+    if (info.fullResponse !== null && info.fullResponse !== undefined) {
+      if (typeof info.fullResponse === 'string') return info.fullResponse
+      const cloned = { ...(info.fullResponse as Record<string, unknown>) }
+      if (cloned.headers && typeof cloned.headers === 'object' && !Array.isArray(cloned.headers)) {
+        cloned.headers = stripInternalDebugHeaders(cloned.headers as Record<string, string>)
+      }
+      return JSON.stringify(cloned, null, 2)
+    }
+    return '"Waiting for response..."'
   }
   let sending = $state(false)
   let elapsedMs = $state(0)
@@ -600,7 +674,6 @@
 
   const INTERNAL_UPSTREAM_HEADERS = new Set([
     'x-provider',
-    'x-next-provider',
     'x-upstream-url',
     'x-upstream-model',
     'x-upstream-headers',
@@ -675,18 +748,6 @@
     }
     const currentProvider =
       selectedModelMeta?.providerId || (model.includes('/') ? model.split('/')[0] : '') || 'direct'
-    const fallbackSet = new Set<string>()
-    for (const opt of visibleModelOptions) {
-      const p = (opt.providerId || '').trim()
-      if (p && p.toLowerCase() !== currentProvider.toLowerCase()) fallbackSet.add(p)
-    }
-    for (const c of connections) {
-      if (c.isActive === false) continue
-      const p = (c.provider || '').trim()
-      if (p && p.toLowerCase() !== currentProvider.toLowerCase()) fallbackSet.add(p)
-    }
-    const fallbackProviders = Array.from(fallbackSet)
-    const nextProvider = fallbackProviders[0] ?? null
 
     const fromUserRequest = {
       timestamp: new Date().toISOString(),
@@ -704,8 +765,6 @@
       toUpstream: {
         provider: {
           currentProvider,
-          nextProvider,
-          fallbackProviders,
           modelId: model,
           modelName,
           upstreamModel: null,
@@ -805,7 +864,6 @@
         publicResponseHeadersObj['x-model'] = model
       }
       const resolvedProvider = responseHeadersObj['x-provider'] || currentProvider
-      const resolvedNextProvider = responseHeadersObj['x-next-provider'] || nextProvider
       const resolvedUpstreamUrl = responseHeadersObj['x-upstream-url'] || null
       const resolvedUpstreamModel = responseHeadersObj['x-upstream-model'] || null
       const resolvedUpstreamHeaders = parseJsonHeader<Record<string, string>>(
@@ -837,8 +895,6 @@
         toUpstream: {
           provider: {
             currentProvider: resolvedProvider,
-            nextProvider: resolvedNextProvider,
-            fallbackProviders,
             modelId: String(body?.model || model),
             modelName,
             upstreamModel: resolvedUpstreamModel,
@@ -897,7 +953,6 @@
         publicResponseHeadersObj['x-model'] = model
       }
       const resolvedProvider = responseHeadersObj['x-provider'] || currentProvider
-      const resolvedNextProvider = responseHeadersObj['x-next-provider'] || nextProvider
       const resolvedUpstreamUrl = responseHeadersObj['x-upstream-url'] || null
       const resolvedUpstreamModel = responseHeadersObj['x-upstream-model'] || null
       const resolvedUpstreamHeaders = parseJsonHeader<Record<string, string>>(
@@ -934,8 +989,6 @@
         toUpstream: {
           provider: {
             currentProvider: resolvedProvider,
-            nextProvider: resolvedNextProvider,
-            fallbackProviders,
             modelId: model,
             modelName,
             upstreamModel: resolvedUpstreamModel,
@@ -1083,6 +1136,24 @@
                           </div>
                           <button
                             type="button"
+                            onclick={() => (activeDebugViewByIndex = { ...activeDebugViewByIndex, [i]: 'bridge' })}
+                            class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {activeView === 'bridge'
+                              ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                              : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
+                          >
+                            Bridge
+                          </button>
+                          <div class="flex items-center" aria-hidden="true">
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 text-zinc-400">
+                              <svg class="h-2.5 w-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 8h10M9 4l4 4-4 4" />
+                              </svg>
+                            </span>
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                          </div>
+                          <button
+                            type="button"
                             onclick={() => (activeDebugViewByIndex = { ...activeDebugViewByIndex, [i]: 'to_upstream' })}
                             class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {activeView === 'to_upstream'
                               ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
@@ -1092,6 +1163,7 @@
                           </button>
                         </div>
                       </div>
+                      {#if activeView !== 'bridge'}
                       <div class="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface/60 px-2 py-1">
                         {#if activeView === 'from_user'}
                           {#each USER_VIEW_TABS as tab (tab.id)}
@@ -1119,6 +1191,7 @@
                           {/each}
                         {/if}
                       </div>
+                      {/if}
                       <pre class="max-h-72 min-w-0 max-w-full overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-3 font-code text-[11px] leading-relaxed text-text-main custom-scrollbar">{formatSentViewJson(message.debugInfo, activeView, activeUserTab, activeUpstreamTab)}</pre>
                     </div>
                   {:else}
@@ -1186,12 +1259,34 @@
                           >
                             From Upstream
                           </button>
-                          <div class="flex flex-1 items-center px-1 min-w-[32px] max-w-[64px]" aria-hidden="true">
-                            <span class="h-[2px] flex-1 rounded-full bg-zinc-500/50"></span>
-                            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 bg-transparent text-zinc-400">
-                              <span class="material-symbols-outlined text-[7px]">arrow_forward</span>
+                          <div class="flex items-center" aria-hidden="true">
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 text-zinc-400">
+                              <svg class="h-2.5 w-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 8h10M9 4l4 4-4 4" />
+                              </svg>
                             </span>
-                            <span class="h-[2px] flex-1 rounded-full bg-zinc-500/50"></span>
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                          </div>
+                          <button
+                            type="button"
+                            onclick={() => {
+                              activeResponsePerspectiveByIndex = { ...activeResponsePerspectiveByIndex, [i]: 'bridge' }
+                            }}
+                            class="shrink-0 rounded-md border px-2.5 py-1 font-semibold transition-colors cursor-pointer {respPerspective === 'bridge'
+                              ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                              : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
+                          >
+                            Bridge
+                          </button>
+                          <div class="flex items-center" aria-hidden="true">
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
+                            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-500/60 text-zinc-400">
+                              <svg class="h-2.5 w-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 8h10M9 4l4 4-4 4" />
+                              </svg>
+                            </span>
+                            <span class="h-px w-2.5 bg-zinc-500/60"></span>
                           </div>
                           <button
                             type="button"
@@ -1207,6 +1302,7 @@
                           </button>
                         </div>
                       </div>
+                      {#if respPerspective !== 'bridge'}
                       <div class="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface/60 px-2 py-1">
                         {#each (respPerspective === 'from_upstream' ? UPSTREAM_RESPONSE_TABS : RESPONSE_DEBUG_TABS) as tab (tab.id)}
                           <button
@@ -1220,7 +1316,8 @@
                           </button>
                         {/each}
                       </div>
-                      <pre class="max-h-72 min-w-0 max-w-full overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-3 font-code text-[11px] leading-relaxed {message.error && (activeTab === 'full_response' || activeTab === 'upstream_response') ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{formatResponseViewJson(message.debugInfo, activeTab)}</pre>
+                      {/if}
+                      <pre class="max-h-72 min-w-0 max-w-full overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-3 font-code text-[11px] leading-relaxed {message.error && respPerspective !== 'bridge' && (activeTab === 'full_response' || activeTab === 'upstream_response') ? 'text-red-200' : 'text-text-main'} custom-scrollbar">{respPerspective === 'bridge' ? formatBridgeResponseJson(message.debugInfo) : formatResponseViewJson(message.debugInfo, activeTab)}</pre>
                     </div>
                   {:else if message.error && message.errorJson}
                     <pre class="mt-1.5 max-h-72 max-w-[85%] min-w-0 overflow-x-auto overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[10px] border border-red-500/30 bg-surface-2 p-3 font-code text-[11px] leading-relaxed text-red-200 custom-scrollbar">{message.errorJson}</pre>

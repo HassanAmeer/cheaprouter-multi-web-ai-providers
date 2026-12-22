@@ -5580,13 +5580,15 @@ Bun.serve({
       const upstreamKey = String(conn?.apiKey || conn?.cookie || node?.apiKey || '').trim()
       const publicHeaders: Record<string, string> = {
         'X-User-Id': String(userRow?.id || 'guest'),
-        'X-User-Name': String(userRow?.name || 'Guest'),
+        'X-User-Name': String((userRow as any)?.userName || userRow?.name || 'Guest'),
         'X-Plan': String(matchedPlan?.name || 'None'),
-        'X-Key-Id': String(keyRow?.id || 'manual'),
         'X-Model': requestedModel,
       }
       const verifyHeaders: Record<string, string> = {
-        ...publicHeaders,
+        'X-User-Id': String(userRow?.id || 'guest'),
+        'X-User-Name': String((userRow as any)?.userName || userRow?.name || 'Guest'),
+        'X-Plan': String(matchedPlan?.name || 'None'),
+        'X-Key-Id': String(keyRow?.id || 'manual'),
         'X-Provider': resolvedProviderId || 'direct',
         'X-Model': resolvedModelId || requestedModel,
       }
@@ -6045,6 +6047,42 @@ Bun.serve({
               fallbackCount: proxyInfo.fallbackProxyUrls.length,
             }
           : { enabled: false },
+        checks: {
+          proxy: {
+            enabled: Boolean(proxyInfo.primaryProxyUrl),
+            rotationTrigger: proxyInfo.primaryProxyUrl ? proxyInfo.rotationTrigger : null,
+            fallbackCount: proxyInfo.fallbackProxyUrls.length,
+          },
+          cloudflareWarp: {
+            enabled: Boolean(
+              (allSettings as Record<string, unknown>).warpEnabled ||
+                (allSettings as Record<string, unknown>).cloudflareWarpEnabled,
+            ),
+          },
+          providerConcurrency: (() => {
+            const cfg = (allSettings as Record<string, any>).concurrencyConfig
+            const provCfg = cfg?.enabled ? cfg?.providers?.[resolvedProviderId] : null
+            return {
+              masterEnabled: Boolean(cfg?.enabled),
+              selectedForProvider: Boolean(provCfg),
+              limit: provCfg ? Number(provCfg.limit || 0) : 0,
+              queueTimeoutMs: provCfg ? Number(provCfg.queueTimeoutMs || 0) : 0,
+            }
+          })(),
+          semanticCache: {
+            enabled: allSettings.semanticCacheEnabled !== false,
+          },
+          jailbreak: {
+            applied: Boolean(verifyHeaders['X-Jailbreak-Preset']),
+            status: verifyHeaders['X-Jailbreak-Preset'] || verifyHeaders['X-Jailbreak'] || 'off',
+          },
+          projectSystemMessage: {
+            applied: verifyHeaders['X-Project-System-Message'] === 'applied',
+            projectId: verifyHeaders['X-Project-Id'] || null,
+          },
+          userPlanRpmLimit: verifyHeaders['X-Plan-RPM-Limit'] ?? null,
+          userPlanQueueLimit: verifyHeaders['X-Plan-Queue-Limit'] ?? null,
+        },
       })
 
       // Exact-match response cache for non-streaming chat calls. Only the
@@ -6063,13 +6101,35 @@ Bun.serve({
             )
           : ''
       const estimatedPromptTokens = Math.ceil(JSON.stringify(upstreamPayload).length / 4)
+      const maskResponseModelFields = (payload: unknown, publicModel: string): unknown => {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload
+        const MODEL_KEYS = new Set([
+          'model',
+          'modelid',
+          'model_id',
+          'model id',
+          'modelname',
+          'model_name',
+          'model name',
+        ])
+        let changed = false
+        const out: Record<string, unknown> = { ...(payload as Record<string, unknown>) }
+        for (const k of Object.keys(out)) {
+          if (MODEL_KEYS.has(k.toLowerCase())) {
+            out[k] = publicModel
+            changed = true
+          }
+        }
+        return changed ? out : payload
+      }
       if (semanticKey) {
         const hit = lookupSemanticCache(semanticKey, semanticCacheMaxEntries)
         if (hit) {
           recordSemanticCacheHit(semanticKey, estimatedPromptTokens)
           publicHeaders['X-Cache'] = 'HIT'
           verifyHeaders['X-Cache'] = 'HIT'
-          return json(hit.payload, 200, isPlaygroundDebug ? verifyHeaders : publicHeaders)
+          const cachedPayload = maskResponseModelFields(hit.payload, requestedModel)
+          return json(cachedPayload, 200, isPlaygroundDebug ? verifyHeaders : publicHeaders)
         }
       }
 
@@ -6355,20 +6415,22 @@ Bun.serve({
         })
         let clientPayload: unknown = resPayload
         if (translateToOpenAI) {
-          clientPayload = openAIToAnthropicResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+          clientPayload = openAIToAnthropicResponse(resPayload as Record<string, unknown>, requestedModel)
         } else if (translateToAnthropic) {
-          clientPayload = anthropicToOpenAIResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+          clientPayload = anthropicToOpenAIResponse(resPayload as Record<string, unknown>, requestedModel)
         } else if (translateResponsesToChat) {
-          clientPayload = chatToResponsesResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+          clientPayload = chatToResponsesResponse(resPayload as Record<string, unknown>, requestedModel)
         } else if (translateResponsesToAnthropic) {
           clientPayload = chatToResponsesResponse(
-            anthropicToOpenAIResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel),
-            resolvedModelId || requestedModel,
+            anthropicToOpenAIResponse(resPayload as Record<string, unknown>, requestedModel),
+            requestedModel,
           )
         } else if (nativeLane === 'gemini') {
-          clientPayload = openAIToGeminiResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+          clientPayload = openAIToGeminiResponse(resPayload as Record<string, unknown>, requestedModel)
         } else if (nativeLane === 'ollama') {
-          clientPayload = openAIToOllamaResponse(resPayload as Record<string, unknown>, resolvedModelId || requestedModel)
+          clientPayload = openAIToOllamaResponse(resPayload as Record<string, unknown>, requestedModel)
+        } else {
+          clientPayload = maskResponseModelFields(clientPayload, requestedModel)
         }
         if (!upstreamRes.ok) {
           const customErrMsg = await resolveCustomStatusError(upstreamRes.status)
