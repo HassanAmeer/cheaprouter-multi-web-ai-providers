@@ -608,13 +608,19 @@
     const allowed = plan.allowedModels ?? []
     const nextMap: Record<string, UserModelLimit> = {}
     for (const r of rules) {
-      const raw = String((r as Record<string, unknown>).refidfrompipemodel || (r as Record<string, unknown>).selectedPipeModelId || (r as Record<string, unknown>).modelId || r.model || r.modelName || '').trim()
+      const ruleObj = r as Record<string, unknown>
+      const refId = String(ruleObj.refidfrompipemodel || ruleObj.selectedPipeModelId || '').trim()
+      const ruleModelId = String(ruleObj.modelId || r.model || '').trim()
+      const ruleModelName = String(ruleObj.modelName || '').trim()
+      const raw = refId || ruleModelId || ruleModelName
       if (!raw) continue
-      const match = findBankOptionForModel(raw)
+      const match = findBankOptionForModel(ruleModelId || raw)
+      const displayId = ruleModelId || match?.targetId || raw
+      const displayName = ruleModelName || match?.targetName || displayId
       nextMap[raw] = {
-        targetId: raw,
-        targetName: match?.targetName || raw,
-        providerId: match?.providerId || (raw.includes('/') ? raw.split('/')[0] : undefined),
+        targetId: displayId,
+        targetName: displayName,
+        providerId: match?.providerId || (raw.includes('::') ? raw.split('::')[0] : raw.includes('/') ? raw.split('/')[0] : undefined),
         limitMode: r.tokenLimit && r.tokenLimit > 0 ? 'limited' : 'unlimited',
         tokenLimit: r.tokenLimit && r.tokenLimit > 0 ? r.tokenLimit : 0,
         rpmLimit: r.rpmLimit ?? 0,
