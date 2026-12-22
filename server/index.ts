@@ -4763,12 +4763,16 @@ Bun.serve({
       const catalog = await resolveClientModelCatalog(req)
       if (!catalog.ok) return catalog.response
       return json({
-        models: catalog.models.map((m) => ({
-          name: `models/${String(m.id || '')}`,
-          displayName: String(m.id || ''),
-          description: '',
-          supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
-        })),
+        models: catalog.models.map((m) => {
+          const publicId = String(m.forShowModelId || m.id || '')
+          const publicName = String(m.forShowModelName || publicId)
+          return {
+            name: `models/${publicId}`,
+            displayName: publicName,
+            description: '',
+            supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
+          }
+        }),
       })
     }
     // Gemini SDKs also fetch a single model's metadata before generating.
@@ -4787,9 +4791,11 @@ Bun.serve({
           404,
         )
       }
+      const publicId = String(found.forShowModelId || found.id || wanted)
+      const publicName = String(found.forShowModelName || publicId)
       return json({
-        name: `models/${String(found.id || wanted)}`,
-        displayName: String(found.forShowModelName || found.forShowModelId || found.originalModelName || found.id || wanted),
+        name: `models/${publicId}`,
+        displayName: publicName,
         description: '',
         contextWindow: Number(found.contextWindow || 0),
         supportedGenerationMethods: ['generateContent', 'streamGenerateContent', 'countTokens'],
@@ -6252,6 +6258,53 @@ Bun.serve({
             )
           : ''
       const estimatedPromptTokens = Math.ceil(JSON.stringify(upstreamPayload).length / 4)
+      if (pathname === '/v1/messages/count_tokens' && upstreamFormat !== 'anthropic') {
+        const latencyMs = Date.now() - started
+        publicHeaders['X-Latency-Ms'] = String(latencyMs)
+        publicHeaders['X-Status'] = 'local_estimate'
+        verifyHeaders['X-Latency-Ms'] = String(latencyMs)
+        verifyHeaders['X-Status'] = 'local_estimate'
+        return json(
+          { input_tokens: Math.max(1, estimatedPromptTokens) },
+          200,
+          isPlaygroundDebug ? verifyHeaders : publicHeaders,
+        )
+      }
+      if (pathname === '/v1/responses/compact') {
+        const latencyMs = Date.now() - started
+        const inputVal = (body as Record<string, unknown>).input
+        const outputItems = Array.isArray(inputVal)
+          ? inputVal
+          : typeof inputVal === 'string' && inputVal.trim()
+            ? [
+                {
+                  type: 'message',
+                  role: 'user',
+                  content: [{ type: 'input_text', text: inputVal }],
+                },
+              ]
+            : []
+        publicHeaders['X-Latency-Ms'] = String(latencyMs)
+        publicHeaders['X-Status'] = 'local_compact'
+        verifyHeaders['X-Latency-Ms'] = String(latencyMs)
+        verifyHeaders['X-Status'] = 'local_compact'
+        return json(
+          {
+            id: `resp_compact_${Date.now()}`,
+            object: 'response.compaction',
+            created_at: Math.floor(Date.now() / 1000),
+            model: requestedModel,
+            output: outputItems,
+            usage: {
+              input_tokens: Math.max(1, estimatedPromptTokens),
+              output_tokens: 0,
+              total_tokens: Math.max(1, estimatedPromptTokens),
+            },
+          },
+          200,
+          isPlaygroundDebug ? verifyHeaders : publicHeaders,
+        )
+      }
       const maskResponseModelFields = (payload: unknown, publicModel: string): unknown => {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload
         const MODEL_KEYS = new Set([
@@ -6269,6 +6322,17 @@ Bun.serve({
           if (MODEL_KEYS.has(k.toLowerCase())) {
             out[k] = publicModel
             changed = true
+          } else if (
+            (k === 'message' || k === 'response') &&
+            out[k] &&
+            typeof out[k] === 'object' &&
+            !Array.isArray(out[k])
+          ) {
+            const nested = maskResponseModelFields(out[k], publicModel)
+            if (nested !== out[k]) {
+              out[k] = nested
+              changed = true
+            }
           }
         }
         return changed ? out : payload
@@ -6580,9 +6644,8 @@ Bun.serve({
           clientPayload = openAIToGeminiResponse(resPayload as Record<string, unknown>, requestedModel)
         } else if (nativeLane === 'ollama') {
           clientPayload = openAIToOllamaResponse(resPayload as Record<string, unknown>, requestedModel)
-        } else {
-          clientPayload = maskResponseModelFields(clientPayload, requestedModel)
         }
+        clientPayload = maskResponseModelFields(clientPayload, requestedModel)
         if (!upstreamRes.ok) {
           const customErrMsg = await resolveCustomStatusError(upstreamRes.status)
           if (customErrMsg) {
@@ -6607,7 +6670,7 @@ Bun.serve({
           const streamText = wrapJsonAsStream(
             envelope,
             clientPayload as Record<string, unknown>,
-            resolvedModelId || requestedModel,
+            requestedModel,
           )
           return new Response(streamText, {
             status: upstreamRes.status,
