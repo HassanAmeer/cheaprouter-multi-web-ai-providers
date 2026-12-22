@@ -799,6 +799,17 @@
     }
   }
 
+  async function togglePlanHidden(plan: Plan) {
+    const nextHidden = !Boolean(plan.isHidden)
+    try {
+      await updatePlan(plan.id, { isHidden: nextHidden })
+      plan.isHidden = nextHidden
+      projectPlans = projectPlans.map((p) => (p.id === plan.id ? { ...p, isHidden: nextHidden } : p))
+    } catch {
+      // ignore error
+    }
+  }
+
   async function removePlan(plan: Plan) {
     try {
       await api.deletePlan(plan.id)
@@ -996,7 +1007,20 @@
                   </p>
                 {/if}
               </div>
-              <div class="flex items-center gap-1 shrink-0">
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(plan.isHidden)}
+                  onclick={() => togglePlanHidden(plan)}
+                  title={plan.isHidden ? 'Hidden on dashboard panel (click to show)' : 'Visible on dashboard panel (click to hide)'}
+                  class="flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium border transition-colors cursor-pointer {plan.isHidden ? 'border-amber-500/40 bg-amber-500/15 text-amber-300' : 'border-border-subtle bg-surface-2/60 text-text-muted'}"
+                >
+                  <span>{plan.isHidden ? 'Hidden' : 'Hide'}</span>
+                  <span class="relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors {plan.isHidden ? 'bg-amber-500' : 'bg-white/20'}">
+                    <span class="inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform {plan.isHidden ? 'translate-x-3' : 'translate-x-0.5'}"></span>
+                  </span>
+                </button>
                 <button
                   type="button"
                   onclick={() => openEdit(plan)}

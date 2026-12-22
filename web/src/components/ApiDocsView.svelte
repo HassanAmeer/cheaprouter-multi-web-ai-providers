@@ -87,7 +87,7 @@
       return RESPONSE_EXAMPLES[`${method} /v1/models`] || ''
     }
     if (path.startsWith('/panel/planusage')) {
-      return RESPONSE_EXAMPLES[`${method} /api/usage/stats`] || ''
+      return RESPONSE_EXAMPLES['GET /panel/planusage'] || RESPONSE_EXAMPLES[`${method} /api/usage/stats`] || ''
     }
     if (path.startsWith('/panel/')) {
       return RESPONSE_EXAMPLES[`${method} /api/${path.slice(7)}`] || ''
@@ -95,6 +95,73 @@
     return ''
   }
   const RESPONSE_EXAMPLES: Record<string, string> = {
+    'GET /panel/planusage': `{
+  "ok": true,
+  "userId": "usr_mxypiwdt",
+  "planId": "plans-1797608347729",
+  "planName": "Starter",
+  "planActivatedAt": "2026-12-22T00:00:00.000Z",
+  "planExpiresAt": "2027-01-21T23:59:59.000Z",
+  "mode": "unlimited",
+  "tokenBudget": 0,
+  "tokensUsed": 0,
+  "tokensRemaining": null,
+  "rpmLimit": 60,
+  "models": [
+    {
+      "refidfrompipemodel": "subq::subq-savant-1.4",
+      "modelId": "subQ-01.4",
+      "modelName": "subq01.4",
+      "limitMode": "unlimited",
+      "tokenLimit": 0,
+      "tokensUsed": 0,
+      "tokensRemaining": null,
+      "requestsCount": 0,
+      "rpmLimit": 0,
+      "maxQueueReq": 0,
+      "period": "monthly"
+    },
+    {
+      "refidfrompipemodel": "subq::subq-savant-latest",
+      "modelId": "subq-savant-latest",
+      "modelName": "subq-savant-latest",
+      "limitMode": "unlimited",
+      "tokenLimit": 0,
+      "tokensUsed": 0,
+      "tokensRemaining": null,
+      "requestsCount": 0,
+      "rpmLimit": 0,
+      "maxQueueReq": 0,
+      "period": "monthly"
+    },
+    {
+      "refidfrompipemodel": "100m::jev-1.13-free",
+      "modelId": "jev-1.13-free",
+      "modelName": "jev-1.13-free",
+      "limitMode": "unlimited",
+      "tokenLimit": 0,
+      "tokensUsed": 0,
+      "tokensRemaining": null,
+      "requestsCount": 0,
+      "rpmLimit": 0,
+      "maxQueueReq": 0,
+      "period": "monthly"
+    },
+    {
+      "refidfrompipemodel": "groq::qwen/qwen3-32b",
+      "modelId": "qwen/qwen3-32b",
+      "modelName": "qwen/qwen3-32b",
+      "limitMode": "unlimited",
+      "tokenLimit": 0,
+      "tokensUsed": 0,
+      "tokensRemaining": null,
+      "requestsCount": 0,
+      "rpmLimit": 0,
+      "maxQueueReq": 0,
+      "period": "monthly"
+    }
+  ]
+}`,
     'GET /v1/models': `{
   "object": "list",
   "data": [
@@ -1162,28 +1229,6 @@
           sample: `curl -X PUT ${base}/panel/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
         },
         {
-          method: 'DELETE',
-          path: '/panel/plans/{plan_id}',
-          label: 'Delete plan',
-          description: 'Deletes a plan. Keys that referenced it must be reassigned.',
-          sample: `curl -X DELETE ${base}/panel/plans/PLAN_ID`,
-        },
-        {
-          method: 'GET',
-          path: '/panel/plans/{plan_id}/keys',
-          label: 'Keys on this plan',
-          description: 'Returns the API keys currently assigned to the plan, with masked secrets.',
-          sample: `curl ${base}/panel/plans/PLAN_ID/keys`,
-        },
-        {
-          method: 'GET',
-          path: '/panel/external/plans',
-          label: 'Website plan list',
-          description:
-            'The website-facing plan list. Returns only the plans for the project behind X-Website-Id, including prices, limits, models, announcements and coupon metadata. Another website\'s plans are never returned.',
-          sample: `curl ${base}/panel/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
-        },
-        {
           method: 'POST',
           path: '/panel/external/plans/redeem-coupon',
           label: 'Redeem coupon',
@@ -1399,7 +1444,7 @@
 
   const testSourceOptions = [
     { value: 'endpoints', label: 'API Endpoints', hint: 'AI models, audio, vision, embeddings' },
-    { value: 'web', label: 'Reseller Website', hint: 'Users, plans, keys, coupons' },
+    { value: 'web', label: 'Dashboard Panel API', hint: 'Users, plans, keys, coupons' },
   ]
 
   const testEndpointOptions = $derived(
@@ -1488,6 +1533,29 @@
   }
 
   async function useProjectKeyForTest() {
+    if (testSource === 'web' && selectedWebsite?.id) {
+      try {
+        const res = await fetch('/api/projects')
+        if (res.ok) {
+          const list = (await res.json()) as Array<{ id?: string; projectAuthKey?: string }>
+          const match = list.find((p) => p.id === selectedWebsite.id)
+          if (match?.projectAuthKey) {
+            saveTestApiKey(match.projectAuthKey)
+            testHeadersText = JSON.stringify(
+              {
+                Authorization: `Bearer ${match.projectAuthKey}`,
+                ...(currentTestItem?.ep.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+              },
+              null,
+              2,
+            )
+            return
+          }
+        }
+      } catch {
+        // fallback below
+      }
+    }
     if (!primaryKey) return
     try {
       const k = await revealProjectKey(primaryKey.id)
@@ -1540,7 +1608,8 @@
         body,
       }
     } catch (err) {
-      testError = err instanceof Error ? err.message : String(err)
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+      testError = `${msg} — Could not reach ${currentTestItem?.ep.method || 'GET'} ${testBaseUrl}${testPath}. Check that the backend server is running, CORS allows this origin, and the URL is valid.`
     } finally {
       testLoading = false
     }
@@ -1779,16 +1848,16 @@
               options={testSourceOptions}
               onChange={(val) => {
                 testSource = val as 'endpoints' | 'web'
-                const first = (testSource === 'endpoints' ? groups : webApiGroups)[0]?.endpoints[0]
+                const first = testEndpointList[0]
                 if (first) {
-                  selectTestEndpoint({ key: `0::${first.method} ${first.path}`, group: '', ep: first })
+                  selectTestEndpoint(first)
                 }
               }}
             />
           </div>
           <div class="space-y-1">
             <label for="docs-test-endpoint" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-              Endpoint
+              Endpoint {#if currentTestItem?.ep.label}<span class="font-normal normal-case tracking-normal text-text-subtle">({currentTestItem.ep.label})</span>{/if}
             </label>
             <CustomSelect
               id="docs-test-endpoint"

@@ -207,6 +207,7 @@ db.exec(`
     currentPrice INTEGER NOT NULL DEFAULT 0,
     isLimitExceeded INTEGER NOT NULL DEFAULT 0,
     isRecommended INTEGER NOT NULL DEFAULT 0,
+    isHidden INTEGER NOT NULL DEFAULT 0,
     assignedModels TEXT,
     coupons TEXT,
     discountBadge TEXT,
@@ -443,12 +444,13 @@ db.exec(`
     )
     .all() as Array<Record<string, unknown>>
   db.exec(`
-    CREATE TRIGGER IF NOT EXISTS trg_projects_auto_auth_key
+    DROP TRIGGER IF EXISTS trg_projects_auto_auth_key;
+    CREATE TRIGGER trg_projects_auto_auth_key
     AFTER INSERT ON projects
     WHEN NEW."project-auth-key" IS NULL OR NEW."project-auth-key" = ''
     BEGIN
       UPDATE projects
-      SET "project-auth-key" = 'pk_' || lower(hex(randomblob(18)))
+      SET "project-auth-key" = 'proj-auth-' || lower(hex(randomblob(12)))
       WHERE id = NEW.id;
     END;
   `)
@@ -1822,6 +1824,7 @@ function serializePlanRow(raw: Record<string, unknown>): Record<string, unknown>
     limitMicros: currentPrice,
     isLimitExceeded: Boolean(rest.isLimitExceeded ?? rest.hardCutoff ?? true),
     isRecommended: Boolean(rest.isRecommended),
+    isHidden: Boolean(rest.isHidden),
     assignedModels,
     allowedModels: assignedModels
       .map((m) => String(m.refidfrompipemodel ?? m.selectedPipeModelId ?? m.modelId ?? m.model ?? ''))
@@ -7192,6 +7195,31 @@ Bun.serve({
           if (!user) return json({ error: 'user not found' }, 404)
           return json({ ok: true, user })
         }
+        const isPanelReq = url.pathname.startsWith('/panel/')
+        if (isPanelReq) {
+          const authHeader = req.headers.get('authorization') || ''
+          const token =
+            authHeader.replace(/^Bearer\s+/i, '').trim() ||
+            (req.headers.get('x-project-key') || '').trim()
+          let scopedProjectId: string | null = null
+          if (token.startsWith('proj-auth-')) {
+            const byKey = db
+              .query('SELECT id FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+              .get(token) as { id?: string } | null
+            if (byKey?.id) scopedProjectId = String(byKey.id)
+          }
+          const validProjectIds = new Set(
+            (db.query('SELECT id FROM projects').all() as Array<{ id: string }>).map((p) => p.id),
+          )
+          const realUsers = listing.users.filter((u) => {
+            const uid = String(u.id || '')
+            if (uid.startsWith('project-')) return false
+            const pid = u.projectId ? String(u.projectId) : ''
+            if (scopedProjectId) return pid === scopedProjectId
+            return !pid || validProjectIds.has(pid)
+          })
+          return json({ ...listing, users: realUsers })
+        }
         return json(listing)
       }
       if (method === 'POST') {
@@ -9993,10 +10021,10 @@ Bun.serve({
       db.prepare(`
         INSERT INTO plans (
           id, projectId, name, description, period,
-          currentPrice, oldPrice, isLimitExceeded, isRecommended,
+          currentPrice, oldPrice, isLimitExceeded, isRecommended, isHidden,
           assignedModels, coupons, discountBadge, announcementMsg,
           createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         projectId,
@@ -10007,6 +10035,7 @@ Bun.serve({
         oldPrice,
         body.isLimitExceeded === false || body.hardCutoff === false ? 0 : 1,
         body.isRecommended ? 1 : 0,
+        body.isHidden ? 1 : 0,
         JSON.stringify(assignedModels),
         coupons.length > 0 ? JSON.stringify(coupons) : null,
         discountBadge.msg || discountBadge.isOn ? JSON.stringify(discountBadge) : null,
@@ -10050,6 +10079,8 @@ Bun.serve({
             : Number(existing.isLimitExceeded ?? 0)
         const isRecommended =
           body.isRecommended !== undefined ? (body.isRecommended ? 1 : 0) : Number(existing.isRecommended ?? 0)
+        const isHidden =
+          body.isHidden !== undefined ? (body.isHidden ? 1 : 0) : Number(existing.isHidden ?? 0)
         const assignedModels =
           body.assignedModels !== undefined || body.modelRules !== undefined
             ? normalizeAssignedModels(body.assignedModels ?? body.modelRules)
@@ -10080,7 +10111,7 @@ Bun.serve({
         db.prepare(`
           UPDATE plans SET
             projectId = ?, name = ?, description = ?, period = ?,
-            currentPrice = ?, oldPrice = ?, isLimitExceeded = ?, isRecommended = ?,
+            currentPrice = ?, oldPrice = ?, isLimitExceeded = ?, isRecommended = ?, isHidden = ?,
             assignedModels = ?, coupons = ?, discountBadge = ?, announcementMsg = ?,
             updatedAt = ?
           WHERE id = ?
@@ -10093,6 +10124,7 @@ Bun.serve({
           oldPrice,
           isLimitExceeded,
           isRecommended,
+          isHidden,
           JSON.stringify(assignedModels),
           coupons.length > 0 ? JSON.stringify(coupons) : null,
           discountBadge.msg || discountBadge.isOn ? JSON.stringify(discountBadge) : null,
@@ -12854,6 +12886,13 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         activeRequests: snapshotActiveRequests(),
         errorProvider: errorRow ? String(errorRow.provider || '') : '',
       })
+    }
+
+    if (pathname === '/api/projects' && method === 'GET') {
+      const rows = db
+        .query('SELECT id, name, apiLink, isActive, "project-auth-key" as projectAuthKey, createdAt, updatedAt FROM projects ORDER BY createdAt ASC')
+        .all() as Array<Record<string, unknown>>
+      return json(rows)
     }
 
     if (pathname === '/api/planusage' && method === 'GET') {

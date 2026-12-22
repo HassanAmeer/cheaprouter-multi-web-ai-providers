@@ -417,6 +417,7 @@ export interface Plan {
   offerLabel?: string
   discountBadge?: PlanToggleMessage | string | null
   isRecommended?: boolean
+  isHidden?: boolean
   announcementMsg?: PlanToggleMessage | string | null
   showAnnouncement?: boolean
   createdAt: string
