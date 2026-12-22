@@ -89,12 +89,39 @@
     if (path.startsWith('/panel/planusage')) {
       return RESPONSE_EXAMPLES['GET /panel/planusage'] || RESPONSE_EXAMPLES[`${method} /api/usage/stats`] || ''
     }
+    if (path.startsWith('/panel/user-detail')) {
+      return RESPONSE_EXAMPLES['GET /api/users?id={user_id}'] || ''
+    }
+    if (path.startsWith('/panel/delete-user')) {
+      return RESPONSE_EXAMPLES['DELETE /api/users?id={user_id}'] || ''
+    }
+    if (path.startsWith('/panel/api-key-list')) {
+      return RESPONSE_EXAMPLES['GET /panel/api-key-list'] || RESPONSE_EXAMPLES['GET /api/keys'] || ''
+    }
+    if (path.startsWith('/panel/plans')) {
+      return RESPONSE_EXAMPLES['GET /api/plans'] || ''
+    }
     if (path.startsWith('/panel/')) {
-      return RESPONSE_EXAMPLES[`${method} /api/${path.slice(7)}`] || ''
+      const basePath = path.slice(7).split('?')[0]
+      return RESPONSE_EXAMPLES[`${method} /api/${basePath}`] || ''
     }
     return ''
   }
   const RESPONSE_EXAMPLES: Record<string, string> = {
+    'GET /panel/api-key-list': `[
+  {
+    "id": "ak_1471a506-60a2-4f64-aa3c-4a49d58eeca3",
+    "keyName": "Code Work",
+    "userId": "usr_mxypiwdt",
+    "isActive": 1,
+    "expiresAt": null,
+    "createdAt": "2026-12-22T12:56:01.624Z",
+    "key": "cr-••••••••••••••••••••••••••••••••",
+    "keyDisplay": "cr-••••••••••••4qN7",
+    "projectId": null,
+    "hasKey": true
+  }
+]`,
     'GET /panel/planusage': `{
   "ok": true,
   "userId": "usr_mxypiwdt",
@@ -1065,11 +1092,11 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/panel/users?id={user_id}',
+          path: '/panel/user-detail?uid={uid}',
           label: 'User details by id',
           description:
-            'Returns one user as JSON with plan, expiry, quota, usage counters and key counts. Without `id` it returns the full list.',
-          sample: `curl "${base}/panel/users?id=USER_ID"`,
+            'Returns one user as JSON with plan, expiry, quota, usage counters and key counts.',
+          sample: `curl "${base}/panel/user-detail?uid=USER_ID"`,
         },
         {
           method: 'POST',
@@ -1097,18 +1124,18 @@
         },
         {
           method: 'DELETE',
-          path: '/panel/users?id={user_id}',
+          path: '/panel/delete-user?uid={uid}',
           label: 'Delete user',
           description: 'Deletes the user and every API key that belongs to them.',
-          sample: `curl -X DELETE "${base}/panel/users?id=USER_ID"`,
+          sample: `curl -X DELETE "${base}/panel/delete-user?uid=USER_ID"`,
         },
         {
           method: 'GET',
-          path: '/panel/planusage?userId={user_id}',
+          path: '/panel/planusage?uid={uid}',
           label: 'Plan usage by model',
           description:
             'Returns the user\'s assigned plan usage: overall mode (`limited`/`unlimited`), total budget/used/remaining, and per-model breakdown (`modelId`, `modelName`, `limitMode`, `tokenLimit`, `tokensUsed`, `tokensRemaining`, `rpmLimit`, `maxQueueReq`, `period`).',
-          sample: `curl "${base}/panel/planusage?userId=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
+          sample: `curl "${base}/panel/planusage?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
         {
           method: 'GET',
@@ -1116,22 +1143,22 @@
           label: 'User request log',
           description:
             'Paginated JSON request log for one user. Filter dates with `window`, then page with `limit` and `offset`.',
-          sample: `curl "${base}/panel/usage/request-details?userId=USER_ID&window=30d&limit=50&offset=0"`,
+          sample: `curl "${base}/panel/usage/request-details?uid=USER_ID&window=30d&limit=50&offset=0"`,
         },
         {
           method: 'PATCH',
-          path: '/panel/users',
+          path: '/panel/assign-plan',
           label: 'Assign plan to user',
           description:
             'Assign or update a user\'s plan (`planId` / `planName` / `planSetup`). The backend syncs `assignedModels`, `modelId`, and `modelName` from the plan and `pipe_models`.',
-          sample: `curl -X PATCH ${base}/panel/users \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","planSetup":{"planId":"PLAN_ID"}}'`,
+          sample: `curl -X PATCH ${base}/panel/assign-plan \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","planSetup":{"planId":"PLAN_ID"}}'`,
         },
         {
           method: 'GET',
-          path: '/panel/api-key-list?userId={user_id}',
+          path: '/panel/api-key-list?uid={uid}',
           label: 'List user API keys',
           description: 'Returns the full list of API keys created for the specified user.',
-          sample: `curl "${base}/panel/api-key-list?userId=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
+          sample: `curl "${base}/panel/api-key-list?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
         {
           method: 'POST',
@@ -1143,11 +1170,11 @@
         },
         {
           method: 'POST',
-          path: '/panel/users/{user_id}/custom-providers',
+          path: '/panel/add-custom-providers?uid={uid}',
           label: 'Create custom provider key',
           description:
             'Adds a custom provider connection (base URL and external API key) for the user.',
-          sample: `curl -X POST ${base}/panel/users/USER_ID/custom-providers \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"My Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-..."}'`,
+          sample: `curl -X POST "${base}/panel/add-custom-providers?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"My Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-..."}'`,
         },
       ],
     },
@@ -1183,7 +1210,7 @@
         },
         {
           method: 'POST',
-          path: '/panel/plans',
+          path: '/panel/create-plan',
           label: 'Create plan',
           description:
             'Creates a plan for a project/website, including pricing, limits, allowed models and coupon codes.',
@@ -1223,19 +1250,19 @@
         },
         {
           method: 'PUT',
-          path: '/panel/plans/{plan_id}',
+          path: '/panel/edit-plan?planId={plan_id}',
           label: 'Edit plan',
           description:
             'Updates any plan field, including enabling/disabling coupons or changing a coupon code, max uses or active state.',
-          sample: `curl -X PUT ${base}/panel/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
+          sample: `curl -X PUT "${base}/panel/edit-plan?planId=PLAN_ID" \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
         },
         {
           method: 'POST',
-          path: '/panel/external/plans/redeem-coupon',
+          path: '/panel/plans/redeem-coupon?uid={uid}',
           label: 'Redeem coupon',
           description:
-            'Validates a coupon code for the authenticated website, increments its used count and assigns the matching plan to the user. Returns the plan, user, remaining uses and the user\'s API keys. Alias: POST /api/external/coupons/redeem.',
-          sample: `curl -X POST ${base}/panel/external/plans/redeem-coupon \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET" \\\n  -H "Content-Type: application/json" \\\n  -d '{"couponCode":"LAUNCH20","email":"ali@example.com","websiteId":"PROJECT_ID"}'`,
+            'Validates a coupon code for the authenticated website, increments its used count and assigns the matching plan to the user. Returns the plan, user, remaining uses and the user\'s API keys.',
+          sample: `curl -X POST "${base}/panel/plans/redeem-coupon?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"couponCode":"LAUNCH20"}'`,
         },
       ],
     },

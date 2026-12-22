@@ -4623,10 +4623,27 @@ Bun.serve({
     let pathname = url.pathname
     if (pathname.startsWith('/panel/')) {
       const rest = pathname.slice(6)
+      const qUid = (url.searchParams.get('uid') || '').trim()
+      if (qUid) {
+        if (!url.searchParams.has('id')) url.searchParams.set('id', qUid)
+        if (!url.searchParams.has('userId')) url.searchParams.set('userId', qUid)
+      }
       if (rest === '/models' || rest.startsWith('/models/')) {
         pathname = `/v1${rest}`
+      } else if (rest === '/user-detail' || rest === '/delete-user' || rest === '/assign-plan') {
+        pathname = '/api/users'
+      } else if (rest === '/create-plan') {
+        pathname = '/api/plans'
+      } else if (rest === '/edit-plan') {
+        const planId = (url.searchParams.get('planId') || url.searchParams.get('id') || '').trim()
+        pathname = planId ? `/api/plans/${encodeURIComponent(planId)}` : '/api/plans'
       } else if (rest === '/api-key-list' || rest === '/create-api-key') {
         pathname = '/api/keys'
+      } else if (rest === '/plans/redeem-coupon') {
+        pathname = '/api/external/plans/redeem-coupon'
+      } else if (rest === '/add-custom-providers') {
+        const uid = (url.searchParams.get('uid') || url.searchParams.get('userId') || '').trim()
+        pathname = `/api/users/${encodeURIComponent(uid)}/custom-providers`
       } else if (rest.startsWith('/api/')) {
         pathname = rest
       } else {
@@ -4659,7 +4676,17 @@ Bun.serve({
     // Ollama-native clients authenticate with the gateway API key, not a
     // dashboard session, so these two routes do their own key check below.
     const isProxyAuthApi = pathname === '/api/tags' || pathname === '/api/chat'
-    if (isApiPath && !isExternalApi && !isPublicAuthApi && !isProxyAuthApi) {
+    const isPanelAuthReq =
+      url.pathname.startsWith('/panel/') &&
+      (() => {
+        const authHeader = req.headers.get('authorization') || ''
+        const xProjKey = (req.headers.get('x-project-key') || '').trim()
+        const bearer = authHeader.toLowerCase().startsWith('bearer ')
+          ? authHeader.slice(7).trim()
+          : ''
+        return (bearer || xProjKey).startsWith('proj-auth-')
+      })()
+    if (isApiPath && !isExternalApi && !isPublicAuthApi && !isProxyAuthApi && !isPanelAuthReq) {
       const requireLogin = Boolean(getAllSettings().requireLogin)
       if (requireLogin && !requestSession(req).valid) {
         return json({ error: 'Unauthorized', code: 'login_required' }, 401)
