@@ -309,10 +309,15 @@
       }
     }
 
-    // 1. Prefer purchased plan snapshot from `selectedUser.planSetup`
-    const setupModels = Array.isArray(selectedUserPlanSetup?.assignedModels)
-      ? selectedUserPlanSetup.assignedModels
-      : []
+    // 1. Prefer purchased plan snapshot from `selectedUser.planSetup` when it matches the active plan
+    const setupMatchesSelectedPlan =
+      !selectedPlan ||
+      !selectedUserPlanSetup?.planName ||
+      String(selectedUserPlanSetup.planName).trim().toLowerCase() === selectedPlan.name.toLowerCase()
+    const setupModels =
+      setupMatchesSelectedPlan && Array.isArray(selectedUserPlanSetup?.assignedModels)
+        ? selectedUserPlanSetup.assignedModels
+        : []
     if (setupModels.length > 0) {
       const map = new Map<string, PlaygroundModelOption>()
       for (const r of setupModels) {
@@ -378,13 +383,15 @@
     const setup = parsePlanSetup(u.planSetup)
     const setupId = String(setup?.planId || '').trim().toLowerCase()
     const setupName = String(setup?.planName || '').trim().toLowerCase()
-    const candidates = [setupId, setupName].filter(Boolean)
-    for (const c of candidates) {
-      const match =
-        scopedPlans.find((p) => p.id.toLowerCase() === c || p.name.toLowerCase() === c) ||
-        allPlans.find((p) => p.id.toLowerCase() === c || p.name.toLowerCase() === c)
-      if (match) return match.id
+    const findPlan = (c: string) =>
+      scopedPlans.find((p) => p.id.toLowerCase() === c || p.name.toLowerCase() === c) ||
+      allPlans.find((p) => p.id.toLowerCase() === c || p.name.toLowerCase() === c)
+    const idMatch = setupId ? findPlan(setupId) : undefined
+    const nameMatch = setupName ? findPlan(setupName) : undefined
+    if (nameMatch && (!idMatch || idMatch.id !== nameMatch.id)) {
+      return nameMatch.id
     }
+    if (idMatch) return idMatch.id
     return setup?.planId ? String(setup.planId) : ''
   }
 

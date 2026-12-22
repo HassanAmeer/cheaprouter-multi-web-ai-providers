@@ -3381,7 +3381,12 @@ function planModelPolicy(plan: Record<string, unknown> | null | undefined): {
       // Ignore malformed rules; allowedModels still applies.
     }
   }
-  for (const rule of rules) add(rule?.model)
+  for (const rule of rules) {
+    add(rule?.model)
+    add(rule?.modelId)
+    add(rule?.modelName)
+    add(rule?.selectedPipeModelId)
+  }
   return { allowAll, allowed }
 }
 
@@ -4147,9 +4152,21 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
     }
   }
 
-  const plans = await ensureSeeded('plans')
-  const planNameFromSetup = String(userPlanSetup?.planName || userPlanSetup?.planId || '').trim()
+  const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
+  const planIdFromSetup = String(userPlanSetup?.planId || '').trim()
+  const planNameFromSetup = String(userPlanSetup?.planName || '').trim()
   const matchedPlan =
+    (planIdFromSetup
+      ? plans.find((p) => String(p.id || '').toLowerCase() === planIdFromSetup.toLowerCase())
+      : null) ||
     (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
     (planNameFromSetup
       ? plans.find((p) => String(p.name || '').toLowerCase() === planNameFromSetup.toLowerCase() || String(p.id || '').toLowerCase() === planNameFromSetup.toLowerCase())
@@ -4170,9 +4187,15 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
   }
 
   const curation = readPipeModels()
-  // An unplanned key keeps the legacy "all models" behaviour. Once a plan is
-  // attached, its allow-list is authoritative and an empty list means none.
-  const policy = matchedPlan ? planModelPolicy(matchedPlan) : { allowAll: true, allowed: new Set<string>() }
+  // Option B: users.planSetup is the primary source for user-specific model assignments;
+  // fall back to the plans table only if userPlanSetup has no assigned/allowed models.
+  const hasUserModels = Boolean(
+    userPlanSetup &&
+      ((Array.isArray(userPlanSetup.assignedModels) && userPlanSetup.assignedModels.length > 0) ||
+        (Array.isArray(userPlanSetup.allowedModels) && userPlanSetup.allowedModels.length > 0)),
+  )
+  const effectivePlan = hasUserModels ? userPlanSetup : matchedPlan
+  const policy = effectivePlan ? planModelPolicy(effectivePlan) : { allowAll: true, allowed: new Set<string>() }
   // The model list must match what the proxy will accept: plan, user and key
   // allow-lists all narrow the catalog.
   const userAllowed = parseStringSet(userRow?.allowedModels)
@@ -4185,15 +4208,22 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
       const showId = String(m.forShowModelId || '').trim()
       const showName = String(m.forShowModelName || '').trim()
       const full = `${String(m.providerId || '').trim()}/${origId}`.toLowerCase()
+      const pipeKey = `${String(m.providerId || '').trim()}::${origId}`.toLowerCase()
       const alias = showName.toLowerCase()
       const showIdLow = showId.toLowerCase()
+      const origIdLow = origId.toLowerCase()
+      const curationIdLow = String(m.id || '').trim().toLowerCase()
       const keys = modelTargetKeys([String(m.providerId || '')], [origId, showId, showName, m.id])
       if (!policy.allowAll) {
         if (policy.allowed.size === 0) return false
         if (
           !policy.allowed.has(full) &&
+          !policy.allowed.has(pipeKey) &&
+          !(origIdLow !== '' && policy.allowed.has(origIdLow)) &&
+          !(curationIdLow !== '' && policy.allowed.has(curationIdLow)) &&
           !(alias !== '' && policy.allowed.has(alias)) &&
-          !(showIdLow !== '' && policy.allowed.has(showIdLow))
+          !(showIdLow !== '' && policy.allowed.has(showIdLow)) &&
+          !Array.from(keys).some((key) => policy.allowed.has(key))
         ) {
           return false
         }
@@ -4879,14 +4909,22 @@ Bun.serve({
         )
       }
 
-      const plans = await ensureSeeded('plans')
+      const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
       const userPlanSetupForMatch = safeJsonParse<Record<string, unknown> | null>(userRow?.planSetup, null)
       const planNameFromSetup = String(userPlanSetupForMatch?.planName || userPlanSetupForMatch?.planId || '').trim()
       const matchedPlan =
-        (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
         (planNameFromSetup
           ? plans.find((p) => String(p.name || '').toLowerCase() === planNameFromSetup.toLowerCase() || String(p.id || '').toLowerCase() === planNameFromSetup.toLowerCase())
-          : null)
+          : null) ||
+        (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null)
       const projectId = String(matchedPlan?.websiteId || projectIdForUser(userRow) || '').trim()
 
       const curation = readPipeModels()
@@ -7314,7 +7352,15 @@ Bun.serve({
     }
 
     if (pathname === '/api/external/plans' && method === 'GET') {
-      const plans = await ensureSeeded('plans')
+      const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
       const scope = externalScope
       const filtered = plans.filter(
         (p) => !p.websiteId || (scope ? scope.keys.has(normalizeWebsiteKey(p.websiteId)) : false),
@@ -7337,7 +7383,15 @@ Bun.serve({
       if (websiteId && !scope.keys.has(normalizeWebsiteKey(websiteId))) {
         return json({ error: 'websiteId does not match the authenticated website' }, 403)
       }
-      const plans = await ensureSeeded('plans')
+      const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
       const candidates = plans.filter(
         (p) => !p.websiteId || scope.keys.has(normalizeWebsiteKey(p.websiteId)),
       )
@@ -7533,7 +7587,15 @@ Bun.serve({
       if (!targetUser || !userInWebsiteScope(targetUser, scope)) return json({ error: 'User not found' }, 404)
       const body = await readBody(req)
       const planId = String(body.planId || '').trim()
-      const plans = await ensureSeeded('plans')
+      const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
       const plan = plans.find((p) => String(p.id || '') === planId || String(p.name || '').toLowerCase() === planId.toLowerCase())
       if (!plan) return json({ error: 'Plan not found' }, 404)
       if (plan.websiteId && !scope.keys.has(normalizeWebsiteKey(plan.websiteId))) {
@@ -7618,7 +7680,15 @@ Bun.serve({
       const user = db.query('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown> | null
       if (!user || !userInWebsiteScope(user, scope)) return json({ error: 'User not found' }, 404)
       const apiKeys = db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(userId) as Array<Record<string, unknown>>
-      const plans = await ensureSeeded('plans')
+      const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
       const userPlanSetup = safeJsonParse<Record<string, unknown> | null>(user.planSetup, null)
       const userPlanName = String(userPlanSetup?.planName || userPlanSetup?.planId || '').trim().toLowerCase()
       const assignedPlan =
@@ -7648,7 +7718,15 @@ Bun.serve({
       let rateLimitRpm = Number(body.rateLimitRpm || user.rpmLimit || 60)
       let tokenQuota = Number(body.tokenQuota || user.tokenBudget || 0)
       if (planId) {
-        const plans = await ensureSeeded('plans')
+        const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
         const plan = plans.find((p) => String(p.id || '') === planId)
         if (plan) {
           if (plan.websiteId && !scope.keys.has(normalizeWebsiteKey(plan.websiteId))) {
@@ -8263,6 +8341,66 @@ Bun.serve({
                 db.prepare('UPDATE projects SET OnExhaustionMsg = ?, updatedAt = ? WHERE id = ?').run(
                   msgVal,
                   new Date().toISOString(),
+                  projectId,
+                )
+              } catch {
+                // ignore if projects row does not exist
+              }
+            }
+          } else if (k.startsWith('projectModels_')) {
+            const projectId = k.slice('projectModels_'.length).trim()
+            if (projectId && v && typeof v === 'object' && !Array.isArray(v)) {
+              const nowIso = new Date().toISOString()
+              const modelsMap = v as Record<string, unknown>
+              const selectedProviders: string[] = []
+              const selectedModels: Array<{
+                generatedModelId: string
+                providerName: string
+                modelId: string
+                modelName: string
+              }> = []
+              const upsertPipe = db.prepare(`
+                INSERT INTO pipe_models (
+                  id, projectId, providerId, providerName, originalModelId,
+                  originalModelName, forShowModelId, forShowModelName,
+                  originalContextWindow, originalInputPrice, originalCachePrice, originalOutputPrice,
+                  isActive, isFree, updatedAt
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 1, 0, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  isActive = 1,
+                  projectId = excluded.projectId,
+                  updatedAt = excluded.updatedAt
+              `)
+              for (const [rawPid, rawIds] of Object.entries(modelsMap)) {
+                const pid = String(rawPid || '').trim().toLowerCase()
+                if (!pid || !Array.isArray(rawIds)) continue
+                const uniqueIds = Array.from(
+                  new Set(rawIds.map((m) => String(m || '').trim()).filter(Boolean)),
+                )
+                if (uniqueIds.length === 0) continue
+                selectedProviders.push(pid)
+                for (const mid of uniqueIds) {
+                  const genId = `${pid}::${mid.toLowerCase()}`
+                  selectedModels.push({
+                    generatedModelId: genId,
+                    providerName: pid,
+                    modelId: mid,
+                    modelName: mid,
+                  })
+                  try {
+                    upsertPipe.run(genId, projectId, pid, pid, mid, mid, mid, '', nowIso)
+                  } catch {
+                    // ignore individual pipe_model upsert errors
+                  }
+                }
+              }
+              try {
+                db.prepare(
+                  'UPDATE projects SET selectedProviders = ?, selectedModels = ?, updatedAt = ? WHERE id = ?',
+                ).run(
+                  JSON.stringify(selectedProviders),
+                  JSON.stringify(selectedModels),
+                  nowIso,
                   projectId,
                 )
               } catch {
@@ -15479,9 +15617,21 @@ async function proxyUpstreamPassthrough(req: Request, subpath: string, method: s
     })
   }
 
-  const plans = await ensureSeeded('plans')
-  const planNameFromSetup = String(userPlanSetup?.planName || userPlanSetup?.planId || '').trim()
+  const plansRows = db.query('SELECT * FROM plans').all() as Array<Record<string, unknown>>
+  const plans =
+    plansRows.length > 0
+      ? plansRows.map((p) => ({
+          ...p,
+          assignedModels: safeJsonParse<unknown[]>(p.assignedModels, []),
+          allowedModels: safeJsonParse<unknown>(p.allowedModels, p.allowedModels),
+        }))
+      : await ensureSeeded('plans')
+  const planIdFromSetup = String(userPlanSetup?.planId || '').trim()
+  const planNameFromSetup = String(userPlanSetup?.planName || '').trim()
   const matchedPlan =
+    (planIdFromSetup
+      ? plans.find((p) => String(p.id || '').toLowerCase() === planIdFromSetup.toLowerCase())
+      : null) ||
     (keyRow?.planId ? plans.find((p) => String(p.id) === String(keyRow.planId)) : null) ||
     (planNameFromSetup
       ? plans.find((p) => String(p.name || '').toLowerCase() === planNameFromSetup.toLowerCase() || String(p.id || '').toLowerCase() === planNameFromSetup.toLowerCase())

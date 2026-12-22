@@ -162,18 +162,26 @@ function resolveCatalogContextWindow(providerId: string, modelId: string): numbe
   return Number(hit.contextLength || (hit as Record<string, unknown>).contextWindow || 0) || 0
 }
 
-function parseUserPlanSetup(raw?: string): {
+function parseUserPlanSetup(raw?: string | Record<string, unknown> | null): {
+  planId?: string
+  planName?: string
+  planActivatedAt?: string
+  planExpiresAt?: string
   rpmLimit: number
   tokenBudget: number
   tokensUsed: number
   allowedModels: string
 } {
-  if (!raw || typeof raw !== 'string') {
+  if (!raw) {
     return { rpmLimit: 0, tokenBudget: 0, tokensUsed: 0, allowedModels: '*' }
   }
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>
     return {
+      planId: typeof parsed?.planId === 'string' ? parsed.planId : undefined,
+      planName: typeof parsed?.planName === 'string' ? parsed.planName : undefined,
+      planActivatedAt: typeof parsed?.planActivatedAt === 'string' ? parsed.planActivatedAt : undefined,
+      planExpiresAt: typeof parsed?.planExpiresAt === 'string' ? parsed.planExpiresAt : undefined,
       rpmLimit: Number(parsed?.rpmLimit ?? 0) || 0,
       tokenBudget: Number(parsed?.tokenBudget ?? 0) || 0,
       tokensUsed: Number(parsed?.tokensUsed ?? 0) || 0,

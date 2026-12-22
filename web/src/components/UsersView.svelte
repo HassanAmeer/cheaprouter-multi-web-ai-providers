@@ -317,19 +317,27 @@
 
   onMount(loadUsers)
 
-  function parseUserPlanSetup(raw?: string): {
+  function parseUserPlanSetup(raw?: string | Record<string, unknown> | null): {
+    planId?: string
+    planName?: string
+    planActivatedAt?: string
+    planExpiresAt?: string
     tokenBudget: number
     tokensUsed: number
     rpmLimit: number
     allowedModels: string
     modelLimits: unknown[]
   } {
-    if (!raw || typeof raw !== 'string') {
+    if (!raw) {
       return { tokenBudget: 0, tokensUsed: 0, rpmLimit: 0, allowedModels: '', modelLimits: [] }
     }
     try {
-      const p = JSON.parse(raw) as Record<string, unknown>
+      const p = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>
       return {
+        planId: typeof p?.planId === 'string' ? p.planId : undefined,
+        planName: typeof p?.planName === 'string' ? p.planName : undefined,
+        planActivatedAt: typeof p?.planActivatedAt === 'string' ? p.planActivatedAt : undefined,
+        planExpiresAt: typeof p?.planExpiresAt === 'string' ? p.planExpiresAt : undefined,
         tokenBudget: Number(p?.tokenBudget ?? 0) || 0,
         tokensUsed: Number(p?.tokensUsed ?? 0) || 0,
         rpmLimit: Number(p?.rpmLimit ?? 0) || 0,
@@ -524,19 +532,44 @@
     try {
       if (editingUser) {
         const prevSetup = parseUserPlanSetup(editingUser.planSetup)
+        const chosenPlan =
+          availablePlansForModal.find((p) => p.id === formPlanId) ||
+          availablePlansForModal.find((p) => p.name.toLowerCase() === formPlanTier.toLowerCase()) ||
+          realPlans.find((p) => p.id === formPlanId || p.name.toLowerCase() === formPlanTier.toLowerCase())
+        const nextPlanId = chosenPlan?.id || prevSetup.planId || ''
+        const nextPlanName = chosenPlan?.name || formPlanTier
+        const planChanged =
+          (prevSetup.planId && nextPlanId && prevSetup.planId !== nextPlanId) ||
+          (prevSetup.planName && prevSetup.planName.toLowerCase() !== nextPlanName.toLowerCase())
+        const nextAllowedModels = planChanged && chosenPlan
+          ? (chosenPlan.allowedModels ?? []).join(',') ||
+            (chosenPlan.assignedModels ?? [])
+              .map((r) => String((r as Record<string, unknown>).selectedPipeModelId || (r as Record<string, unknown>).modelId || r.model || r.modelName || '').trim())
+              .filter(Boolean)
+              .join(',')
+          : formAllowedModels.trim()
+        const nextSetup: Record<string, unknown> = {
+          ...prevSetup,
+          planId: nextPlanId,
+          planName: nextPlanName,
+          planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
+          planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
+          tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
+          rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
+          allowedModels: nextAllowedModels,
+        }
+        if (planChanged) {
+          if (chosenPlan?.assignedModels) {
+            nextSetup.assignedModels = chosenPlan.assignedModels
+          } else {
+            delete nextSetup.assignedModels
+          }
+        }
         const payload: Partial<ResellerUser> = {
           id: editingUser.id,
           userEmail: formEmail.trim(),
           userName: formName.trim(),
-          planSetup: JSON.stringify({
-            ...prevSetup,
-            planName: formPlanTier,
-            planActivatedAt: formPlanActivatedAt ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString() : undefined,
-            planExpiresAt: formPlanExpiresAt ? new Date(`${formPlanExpiresAt}T23:59:59Z`).toISOString() : undefined,
-            tokenBudget: Math.max(0, Number(formTokenBudget) || 0) * 1_000_000,
-            rpmLimit: Math.max(0, Number(formRpmLimit) || 0),
-            allowedModels: formAllowedModels.trim(),
-          }),
+          planSetup: JSON.stringify(nextSetup),
           isBanned: formIsBanned,
         }
         await api.updateResellerUser(payload)

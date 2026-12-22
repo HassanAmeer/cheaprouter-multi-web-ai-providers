@@ -69,7 +69,7 @@ export function getWebsiteScope() {
       let allowedModels = ''
       try {
         if (active?.planSetup) {
-          const parsed = JSON.parse(active.planSetup) as Record<string, unknown>
+          const parsed = (typeof active.planSetup === 'string' ? JSON.parse(active.planSetup) : active.planSetup) as Record<string, unknown>
           if (typeof parsed?.allowedModels === 'string') allowedModels = parsed.allowedModels
         }
       } catch {

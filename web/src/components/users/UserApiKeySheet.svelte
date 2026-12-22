@@ -231,7 +231,7 @@
             {userApiKeys.length}
           </span>
           <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-brand-300">
-            {(() => { try { return (user.planSetup ? JSON.parse(user.planSetup)?.planName : '') || 'free' } catch { return 'free' } })()}
+            {(() => { try { const ps = typeof user.planSetup === 'string' ? JSON.parse(user.planSetup) : user.planSetup; return (ps as Record<string, unknown> | null)?.planName || 'free' } catch { return 'free' } })()}
           </span>
         </div>
         <button

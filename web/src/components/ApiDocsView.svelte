@@ -1254,7 +1254,7 @@
         users: list.map((u) => {
           let setup: Record<string, unknown> = {}
           try {
-            if (u.planSetup) setup = JSON.parse(u.planSetup) as Record<string, unknown>
+            if (u.planSetup) setup = (typeof u.planSetup === 'string' ? JSON.parse(u.planSetup) : u.planSetup) as Record<string, unknown>
           } catch {
             setup = {}
           }

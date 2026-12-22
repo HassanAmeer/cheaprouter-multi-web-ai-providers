@@ -296,7 +296,7 @@
       const pnameLower = plan.name.toLowerCase()
       const matchedUsers = users.filter((u) => {
         try {
-          const p = u.planSetup ? (JSON.parse(u.planSetup) as Record<string, unknown>) : null
+          const p = u.planSetup ? ((typeof u.planSetup === 'string' ? JSON.parse(u.planSetup) : u.planSetup) as Record<string, unknown>) : null
           const pid = String(p?.planId || '').trim().toLowerCase()
           const pname = String(p?.planName || '').trim().toLowerCase()
           return pid === pidLower || pname === pnameLower
@@ -313,7 +313,7 @@
       const keyTokens = matchedKeys.reduce((acc, k) => acc + (Number(k.usedTokens) || 0), 0)
       const userTokens = matchedUsers.reduce((acc, u) => {
         try {
-          const p = u.planSetup ? (JSON.parse(u.planSetup) as Record<string, unknown>) : null
+          const p = u.planSetup ? ((typeof u.planSetup === 'string' ? JSON.parse(u.planSetup) : u.planSetup) as Record<string, unknown>) : null
           return acc + (Number(p?.tokensUsed) || 0)
         } catch {
           return acc
@@ -339,7 +339,7 @@
         (perUserPlanLimit > 0 ? perUserPlanLimit * Math.max(1, matchedUsers.length) : 0) ||
         matchedUsers.reduce((acc, u) => {
           try {
-            const p = u.planSetup ? (JSON.parse(u.planSetup) as Record<string, unknown>) : null
+            const p = u.planSetup ? ((typeof u.planSetup === 'string' ? JSON.parse(u.planSetup) : u.planSetup) as Record<string, unknown>) : null
             return acc + (Number(p?.tokenBudget) || 0)
           } catch {
             return acc
