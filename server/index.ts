@@ -442,6 +442,16 @@ db.exec(`
       "SELECT id, userName, userEmail, projectApiLink, isBanned, createdAt, updatedAt FROM users WHERE id LIKE 'project-%' OR (userEmail IS NOT NULL AND userEmail <> '' AND userEmail NOT LIKE '%@%')",
     )
     .all() as Array<Record<string, unknown>>
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_projects_auto_auth_key
+    AFTER INSERT ON projects
+    WHEN NEW."project-auth-key" IS NULL OR NEW."project-auth-key" = ''
+    BEGIN
+      UPDATE projects
+      SET "project-auth-key" = 'pk_' || lower(hex(randomblob(18)))
+      WHERE id = NEW.id;
+    END;
+  `)
   const upsertProject = db.prepare(`
     INSERT OR IGNORE INTO projects (id, name, apiLink, isActive, createdAt, updatedAt)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -4608,6 +4618,16 @@ Bun.serve({
     // https://host/api/v1/models). Normalize before the dashboard guard so
     // /api/v1/* behaves exactly like /v1/* instead of requiring a login.
     let pathname = url.pathname
+    if (pathname.startsWith('/panel/')) {
+      const rest = pathname.slice(6)
+      if (rest === '/models' || rest.startsWith('/models/')) {
+        pathname = `/v1${rest}`
+      } else if (rest.startsWith('/api/')) {
+        pathname = rest
+      } else {
+        pathname = `/api${rest}`
+      }
+    }
     if (pathname.startsWith('/api/v1/')) pathname = pathname.slice(4)
     const method = req.method.toUpperCase()
 
@@ -4616,7 +4636,10 @@ Bun.serve({
     // API authenticates with its own secret and the auth endpoints must stay
     // reachable for the login screen.
     const isApiPath = pathname === '/api' || pathname.startsWith('/api/')
-    const isExternalApi = pathname.startsWith('/api/external/')
+    const isExternalApi =
+      pathname.startsWith('/api/external/') ||
+      pathname === '/api/project-detail' ||
+      pathname === '/api/planusage'
     const isPublicAuthApi =
       pathname === '/api/auth/login' ||
       pathname === '/api/auth/status' ||
@@ -7868,9 +7891,12 @@ Bun.serve({
     // API Keys CRUD
     if (pathname === '/api/keys') {
       if (method === 'GET') {
-        const rows = db.query('SELECT * FROM api_keys ORDER BY createdAt DESC').all() as Array<Record<string, unknown>>
-        // Secrets are opt-in; the dashboard list only needs display metadata.
-        const includeSecrets = url.searchParams.get('includeSecrets') === '1'
+        const filterUserId = (url.searchParams.get('userId') || '').trim()
+        const rows = (filterUserId
+          ? db.query('SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC').all(filterUserId)
+          : db.query('SELECT * FROM api_keys ORDER BY createdAt DESC').all()) as Array<Record<string, unknown>>
+        // Secrets are opt-in on the global list, and included when filtered by userId.
+        const includeSecrets = url.searchParams.get('includeSecrets') === '1' || Boolean(filterUserId)
         return json(rows.map((row) => hydrateApiKeyRow(row, includeSecrets)))
       }
       if (method === 'POST') {
@@ -7881,15 +7907,16 @@ Bun.serve({
         const keyDisplay = maskKey(rawKey)
         const rawKeyName = body.keyName ?? body.name
         const keyName = typeof rawKeyName === 'string' && rawKeyName.trim() ? rawKeyName.trim() : 'Code Work'
-        const userId = typeof body.userId === 'string' ? body.userId : null
-        const machineId = typeof body.machineId === 'string' ? body.machineId : null
-        const tokenQuota = Number(body.tokenQuota || 0)
-        const contextLimit = Number(body.contextLimit || 0)
+        const userId = typeof body.userId === 'string' && body.userId.trim() ? body.userId.trim() : null
+        const projectId = body.projectId ? String(body.projectId).trim() : null
+        const rawExpires = body.expiresAt ?? body.expiryDate ?? null
+        const expiresAt = typeof rawExpires === 'string' && rawExpires.trim() ? rawExpires.trim() : null
+        const isActive = body.isActive === undefined ? 1 : body.isActive ? 1 : 0
 
         db.prepare(`
           INSERT INTO api_keys (
-            id, key, keyHash, keyDisplay, keyName, userId, projectId, isActive, createdAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            id, key, keyHash, keyDisplay, keyName, userId, projectId, isActive, expiresAt, createdAt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id,
           encryptApiKey(rawKey),
@@ -7897,11 +7924,24 @@ Bun.serve({
           keyDisplay,
           keyName,
           userId,
-          body.projectId ? String(body.projectId) : null,
+          projectId,
+          isActive,
+          expiresAt,
           now,
         )
 
-        return json({ success: true, id, key: rawKey, keyDisplay })
+        return json({
+          success: true,
+          id,
+          key: rawKey,
+          keyDisplay,
+          keyName,
+          userId,
+          projectId,
+          isActive: Boolean(isActive),
+          expiresAt,
+          createdAt: now,
+        })
       }
     }
 
@@ -12816,10 +12856,104 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       })
     }
 
+    if (pathname === '/api/planusage' && method === 'GET') {
+      const userId = (url.searchParams.get('userId') || url.searchParams.get('id') || '').trim()
+      if (!userId) return json({ error: 'userId is required' }, 400)
+      const userRow = db.query('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId) as Record<string, unknown> | null
+      if (!userRow) return json({ error: 'user not found' }, 404)
+
+      let planSetup: Record<string, unknown> = {}
+      try {
+        planSetup = JSON.parse(String(userRow.planSetup || '{}')) as Record<string, unknown>
+      } catch {
+        planSetup = {}
+      }
+      const assignedModels = Array.isArray(planSetup.assignedModels)
+        ? (planSetup.assignedModels as Array<Record<string, unknown>>)
+        : []
+      const modelLimits = Array.isArray(planSetup.modelLimits)
+        ? (planSetup.modelLimits as Array<Record<string, unknown>>)
+        : []
+      const tokensUsedTotal = Number(planSetup.tokensUsed || 0)
+      const tokenBudget = Number(planSetup.tokenBudget || 0)
+      const overallMode = tokenBudget > 0 ? 'limited' : 'unlimited'
+
+      const usageRows = db
+        .query('SELECT model, SUM(COALESCE(promptTokens, 0) + COALESCE(completionTokens, 0)) as used, COUNT(*) as reqs FROM usage_logs WHERE userId = ? GROUP BY lower(model)')
+        .all(userId) as Array<{ model?: string; used?: number; reqs?: number }>
+      const usedByModel = new Map<string, { used: number; reqs: number }>()
+      for (const r of usageRows) {
+        const k = String(r.model || '').trim().toLowerCase()
+        if (k) usedByModel.set(k, { used: Number(r.used || 0), reqs: Number(r.reqs || 0) })
+      }
+
+      const models = assignedModels.map((m) => {
+        const refId = String(m.refidfrompipemodel || '').trim()
+        const modelId = String(m.modelId || m.model || refId).trim()
+        const modelName = String(m.modelName || modelId).trim()
+        const limitEntry = modelLimits.find((ml) => {
+          const tid = String(ml.targetId || '').trim().toLowerCase()
+          return tid === modelId.toLowerCase() || tid === refId.toLowerCase()
+        })
+        const tokenLimit = Number(limitEntry?.tokenLimit ?? m.tokenLimit ?? 0)
+        const limitMode = tokenLimit > 0 ? 'limited' : 'unlimited'
+        const rpmLimit = Number(limitEntry?.rpmLimit ?? m.rpmLimit ?? 0)
+        const maxQueueReq = Number(m.maxQueueReq ?? 0)
+        const period = String(m.period || 'monthly')
+        const u = usedByModel.get(modelId.toLowerCase()) || usedByModel.get(refId.toLowerCase()) || { used: 0, reqs: 0 }
+        return {
+          refidfrompipemodel: refId,
+          modelId,
+          modelName,
+          limitMode,
+          tokenLimit,
+          tokensUsed: u.used,
+          tokensRemaining: tokenLimit > 0 ? Math.max(0, tokenLimit - u.used) : null,
+          requestsCount: u.reqs,
+          rpmLimit,
+          maxQueueReq,
+          period,
+        }
+      })
+
+      return json({
+        ok: true,
+        userId,
+        planId: planSetup.planId || null,
+        planName: planSetup.planName || null,
+        planActivatedAt: planSetup.planActivatedAt || null,
+        planExpiresAt: planSetup.planExpiresAt || null,
+        mode: overallMode,
+        tokenBudget,
+        tokensUsed: tokensUsedTotal,
+        tokensRemaining: tokenBudget > 0 ? Math.max(0, tokenBudget - tokensUsedTotal) : null,
+        rpmLimit: Number(planSetup.rpmLimit || 0),
+        models,
+      })
+    }
+
     // One-call project details: project info, its plans and the analytics
     // summary shown on the project dashboard. No chart buckets, no live stream.
-    if (pathname.startsWith('/api/projects/') && pathname.endsWith('/details') && method === 'GET') {
-      const projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/details'.length))
+    if (
+      ((pathname.startsWith('/api/projects/') && pathname.endsWith('/details')) ||
+        pathname === '/api/project-detail') &&
+      method === 'GET'
+    ) {
+      let projectId = ''
+      if (pathname === '/api/project-detail') {
+        const authHeader = req.headers.get('authorization') || ''
+        const token =
+          authHeader.replace(/^Bearer\s+/i, '').trim() ||
+          (req.headers.get('x-project-key') || '').trim()
+        if (!token) return json({ error: 'project auth key required' }, 401)
+        const byKey = db
+          .query('SELECT id FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+          .get(token) as { id?: string } | null
+        if (!byKey?.id) return json({ error: 'invalid project auth key' }, 401)
+        projectId = String(byKey.id)
+      } else {
+        projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/details'.length))
+      }
       if (!projectId) return json({ error: 'project id required' }, 400)
       const projectRow = (db.query('SELECT * FROM projects WHERE id = ?').get(projectId) ||
         db.query('SELECT * FROM users WHERE id = ?').get(projectId)) as Record<string, unknown> | null

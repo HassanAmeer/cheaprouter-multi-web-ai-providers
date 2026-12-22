@@ -77,6 +77,23 @@
 
   // Complete response examples for GET/DELETE endpoints. POST/PUT payloads are
   // extracted from the curl sample instead, so they can never drift.
+  function lookupResponseExample(method: string, path: string): string {
+    const direct = RESPONSE_EXAMPLES[`${method} ${path}`]
+    if (direct) return direct
+    if (path === '/panel/project-detail') {
+      return RESPONSE_EXAMPLES[`${method} /api/projects/{project_id}/details`] || ''
+    }
+    if (path === '/panel/models') {
+      return RESPONSE_EXAMPLES[`${method} /v1/models`] || ''
+    }
+    if (path.startsWith('/panel/planusage')) {
+      return RESPONSE_EXAMPLES[`${method} /api/usage/stats`] || ''
+    }
+    if (path.startsWith('/panel/')) {
+      return RESPONSE_EXAMPLES[`${method} /api/${path.slice(7)}`] || ''
+    }
+    return ''
+  }
   const RESPONSE_EXAMPLES: Record<string, string> = {
     'GET /v1/models': `{
   "object": "list",
@@ -949,11 +966,12 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/api/projects/{project_id}/details',
+          path: '/panel/project-detail',
           label: 'Project details + plans + analytics',
           description:
-            'Returns `project` (id, name, apiLink), `plans` (`total` plus `items`) and `analytics` (free/paid models, min/max price and context, users, banned/active, API keys, custom providers, combos, providers, token usage, success rate, top models/providers) as JSON.',
-          sample: `curl "${base}/api/projects/PROJECT_ID/details?period=30d"`,
+            'Pass your project auth key in `Authorization: Bearer <PROJECT_AUTH_KEY>`. Returns `project` (id, name, apiLink), `plans` (`total` plus `items`) and `analytics` as JSON.',
+          sample: `curl "${base}/panel/project-detail?period=30d" \\
+  -H "Authorization: Bearer ${key}"`,
         },
       ],
     },
@@ -965,10 +983,10 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/api/users',
+          path: '/panel/users',
           label: 'List users',
           description: '',
-          sample: `curl ${base}/api/users`,
+          sample: `curl ${base}/panel/users`,
         },
       ],
     },
@@ -980,71 +998,88 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/api/users?id={user_id}',
+          path: '/panel/users?id={user_id}',
           label: 'User details by id',
           description:
             'Returns one user as JSON with plan, expiry, quota, usage counters and key counts. Without `id` it returns the full list.',
-          sample: `curl "${base}/api/users?id=USER_ID"`,
+          sample: `curl "${base}/panel/users?id=USER_ID"`,
         },
         {
           method: 'POST',
-          path: '/api/users',
+          path: '/panel/users',
           label: 'Create user',
           description: 'Creates a user with a plan, expiry, token budget, RPM and optional model allow-list.',
-          sample: `curl -X POST ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ali","email":"ali@example.com","tokenBudget":1000000,"rpmLimit":30}'`,
+          sample: `curl -X POST ${base}/panel/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ali","email":"ali@example.com","tokenBudget":1000000,"rpmLimit":30}'`,
         },
         {
           method: 'PUT',
-          path: '/api/users',
+          path: '/panel/users',
           label: 'Update user',
           description:
             'Updates a user by id: email, name, plan, expiry, quota, RPM, ban state, allowed models and model limits.',
-          sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","tokenBudget":5000000,"rpmLimit":60}'`,
+          sample: `curl -X PUT ${base}/panel/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","tokenBudget":5000000,"rpmLimit":60}'`,
         },
         {
           method: 'PUT',
-          path: '/api/users',
+          path: '/panel/users',
           label: 'Ban / unban user',
           description:
             'Same update API with `isBanned`: send `true` to ban the user (all their requests are rejected) or `false` to unban.',
-          sample: `curl -X PUT ${base}/api/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","isBanned":true}'`,
+          sample: `curl -X PUT ${base}/panel/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","isBanned":true}'`,
         },
         {
           method: 'DELETE',
-          path: '/api/users?id={user_id}',
+          path: '/panel/users?id={user_id}',
           label: 'Delete user',
           description: 'Deletes the user and every API key that belongs to them.',
-          sample: `curl -X DELETE "${base}/api/users?id=USER_ID"`,
+          sample: `curl -X DELETE "${base}/panel/users?id=USER_ID"`,
         },
         {
           method: 'GET',
-          path: '/api/usage/stats',
-          label: 'User usage totals',
+          path: '/panel/planusage?userId={user_id}',
+          label: 'Plan usage by model',
           description:
-            'JSON totals for one user: requests, tokens, errors and cost by provider, model and API key. Filter dates with `period`.',
-          sample: `curl "${base}/api/usage/stats?userId=USER_ID&period=30d"`,
+            'Returns the user\'s assigned plan usage: overall mode (`limited`/`unlimited`), total budget/used/remaining, and per-model breakdown (`modelId`, `modelName`, `limitMode`, `tokenLimit`, `tokensUsed`, `tokensRemaining`, `rpmLimit`, `maxQueueReq`, `period`).',
+          sample: `curl "${base}/panel/planusage?userId=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
         {
           method: 'GET',
-          path: '/api/usage/request-details',
+          path: '/panel/usage/request-details',
           label: 'User request log',
           description:
             'Paginated JSON request log for one user. Filter dates with `window`, then page with `limit` and `offset`.',
-          sample: `curl "${base}/api/usage/request-details?userId=USER_ID&window=30d&limit=50&offset=0"`,
+          sample: `curl "${base}/panel/usage/request-details?userId=USER_ID&window=30d&limit=50&offset=0"`,
+        },
+        {
+          method: 'PATCH',
+          path: '/panel/users',
+          label: 'Assign plan to user',
+          description:
+            'Assign or update a user\'s plan (`planId` / `planName` / `planSetup`). The backend syncs `assignedModels`, `modelId`, and `modelName` from the plan and `pipe_models`.',
+          sample: `curl -X PATCH ${base}/panel/users \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","planSetup":{"planId":"PLAN_ID"}}'`,
         },
         {
           method: 'GET',
-          path: '/api/users/{user_id}/grants',
-          label: 'List grants',
-          description: 'Temporary model access, bonus tokens and RPM grants for the user.',
-          sample: `curl ${base}/api/users/USER_ID/grants`,
+          path: '/panel/keys?userId={user_id}',
+          label: 'List user API keys',
+          description: 'Returns the API keys created for the specified user.',
+          sample: `curl "${base}/panel/keys?userId=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
         {
           method: 'POST',
-          path: '/api/users/{user_id}/grants',
-          label: 'Create grant',
-          description: 'Grants the user extra model access, bonus tokens or RPM for a period.',
-          sample: `curl -X POST ${base}/api/users/USER_ID/grants \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"*","bonusTokens":1000000,"rpmLimit":30,"duration":"30d"}'`,
+          path: '/panel/keys',
+          label: 'Create API key',
+          description:
+            'Creates a new API key for the specified user. `isActive` defaults to `true`, and `expiresAt` (or `expiryDate`) is optional.',
+          sample: `curl -X POST ${base}/panel/keys \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"userId":"USER_ID","name":"Default Key","expiresAt":"2027-01-21T23:59:59.000Z","isActive":true}'`,
+        },
+        {
+          method: 'POST',
+          path: '/panel/users/{user_id}/custom-providers',
+          label: 'Create custom provider key',
+          description:
+            'Adds a custom provider connection (base URL and external API key) for the user.',
+          sample: `curl -X POST ${base}/panel/users/USER_ID/custom-providers \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"My Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-..."}'`,
         },
       ],
     },
@@ -1056,11 +1091,11 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/v1/models',
+          path: '/panel/models',
           label: 'List models',
           description:
             'Returns active models with `id` (`forShowModelName`), `forShowModelId`, `originalModelId`, `originalModelName`, provider, `forShowContextWindow`, `originalContextWindow`, `forShowInputContext`, `forShowCacheContext`, `forShowOutputContext`, `originalInputContext`, `originalCacheContext`, `originalOutputContext`, `forShowInputPrice`, `forShowCachePrice`, `forShowOutputPrice`, `originalInputPrice`, `originalCachePrice`, `originalOutputPrice` (USD per 1M tokens), `offerMsg`, and `isFree`. Public: no key needed. With a key, the list is scoped to that key\'s plan.',
-          sample: `curl ${base}/v1/models`,
+          sample: `curl ${base}/panel/models`,
         },
       ],
     },
@@ -1072,19 +1107,19 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/api/plans',
+          path: '/panel/plans',
           label: 'List plans',
           description:
             'Returns every plan with its full details: websiteId, name, description, period, price (limitMicros), old price, token/RPM/concurrency limits, alert %, hard cutoff, allowedModels, assignedModels, offer label, recommended flag, announcement and coupons.',
-          sample: `curl ${base}/api/plans`,
+          sample: `curl ${base}/panel/plans`,
         },
         {
           method: 'POST',
-          path: '/api/plans',
+          path: '/panel/plans',
           label: 'Create plan',
           description:
             'Creates a plan for a project/website, including pricing, limits, allowed models and coupon codes.',
-          sample: `curl -X POST ${base}/api/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{
+          sample: `curl -X POST ${base}/panel/plans \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "projectId": "PROJECT_ID",
     "name": "Starter",
     "description": "For small apps",
@@ -1120,41 +1155,41 @@
         },
         {
           method: 'PUT',
-          path: '/api/plans/{plan_id}',
+          path: '/panel/plans/{plan_id}',
           label: 'Edit plan',
           description:
             'Updates any plan field, including enabling/disabling coupons or changing a coupon code, max uses or active state.',
-          sample: `curl -X PUT ${base}/api/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
+          sample: `curl -X PUT ${base}/panel/plans/PLAN_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
         },
         {
           method: 'DELETE',
-          path: '/api/plans/{plan_id}',
+          path: '/panel/plans/{plan_id}',
           label: 'Delete plan',
           description: 'Deletes a plan. Keys that referenced it must be reassigned.',
-          sample: `curl -X DELETE ${base}/api/plans/PLAN_ID`,
+          sample: `curl -X DELETE ${base}/panel/plans/PLAN_ID`,
         },
         {
           method: 'GET',
-          path: '/api/plans/{plan_id}/keys',
+          path: '/panel/plans/{plan_id}/keys',
           label: 'Keys on this plan',
           description: 'Returns the API keys currently assigned to the plan, with masked secrets.',
-          sample: `curl ${base}/api/plans/PLAN_ID/keys`,
+          sample: `curl ${base}/panel/plans/PLAN_ID/keys`,
         },
         {
           method: 'GET',
-          path: '/api/external/plans',
+          path: '/panel/external/plans',
           label: 'Website plan list',
           description:
             'The website-facing plan list. Returns only the plans for the project behind X-Website-Id, including prices, limits, models, announcements and coupon metadata. Another website\'s plans are never returned.',
-          sample: `curl ${base}/api/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
+          sample: `curl ${base}/panel/external/plans \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET"`,
         },
         {
           method: 'POST',
-          path: '/api/external/plans/redeem-coupon',
+          path: '/panel/external/plans/redeem-coupon',
           label: 'Redeem coupon',
           description:
             'Validates a coupon code for the authenticated website, increments its used count and assigns the matching plan to the user. Returns the plan, user, remaining uses and the user\'s API keys. Alias: POST /api/external/coupons/redeem.',
-          sample: `curl -X POST ${base}/api/external/plans/redeem-coupon \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET" \\\n  -H "Content-Type: application/json" \\\n  -d '{"couponCode":"LAUNCH20","email":"ali@example.com","websiteId":"PROJECT_ID"}'`,
+          sample: `curl -X POST ${base}/panel/external/plans/redeem-coupon \\\n  -H "X-Website-Id: PROJECT_ID" \\\n  -H "X-Api-Secret: PROJECT_SECRET" \\\n  -H "Content-Type: application/json" \\\n  -d '{"couponCode":"LAUNCH20","email":"ali@example.com","websiteId":"PROJECT_ID"}'`,
         },
       ],
     },
@@ -1352,9 +1387,11 @@
   const testEndpointList = $derived.by(() => {
     const src = testSource === 'endpoints' ? groups : webApiGroups
     const out: { key: string; group: string; ep: Endpoint }[] = []
+    let idx = 0
     for (const g of src) {
       for (const ep of g.endpoints) {
-        out.push({ key: `${ep.method} ${ep.path}`, group: g.title, ep })
+        out.push({ key: `${idx}::${ep.method} ${ep.path}`, group: g.title, ep })
+        idx += 1
       }
     }
     return out
@@ -1641,7 +1678,7 @@
       >
         {projectApiCount}
       </span>
-      project: resell to website
+      project: dashboard panel
     </button>
     <button
       type="button"
@@ -1744,7 +1781,7 @@
                 testSource = val as 'endpoints' | 'web'
                 const first = (testSource === 'endpoints' ? groups : webApiGroups)[0]?.endpoints[0]
                 if (first) {
-                  selectTestEndpoint({ key: `${first.method} ${first.path}`, group: '', ep: first })
+                  selectTestEndpoint({ key: `0::${first.method} ${first.path}`, group: '', ep: first })
                 }
               }}
             />
@@ -1980,7 +2017,7 @@
                 ? singleUserRequestsExample
                 : ep.method === 'GET' && ep.path === '/api/users/{user_id}/grants' && singleUserGrantsExample
                 ? singleUserGrantsExample
-                : realExample(RESPONSE_EXAMPLES[`${ep.method} ${ep.path}`] || '')}
+                : realExample(lookupResponseExample(ep.method, ep.path))}
             <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 min-w-0">

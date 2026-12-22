@@ -30,6 +30,7 @@ export default defineConfig({
           proxy: {
             '/api': apiTarget,
             '/v1': apiTarget,
+            '/panel': apiTarget,
             '/usage': apiTarget,
             '/translator': apiTarget,
             '/debug': apiTarget,
