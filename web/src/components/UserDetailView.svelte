@@ -79,19 +79,27 @@
     return String(tokens)
   }
 
-  function parseUserPlanSetup(raw?: string): {
+  function parseUserPlanSetup(raw?: string | Record<string, unknown> | null): {
+    planId?: string
+    planName?: string
+    planActivatedAt?: string
+    planExpiresAt?: string
     tokenBudget: number
     tokensUsed: number
     rpmLimit: number
     allowedModels: string
     modelLimits: UserModelLimit[]
   } {
-    if (!raw || typeof raw !== 'string') {
+    if (!raw) {
       return { tokenBudget: 0, tokensUsed: 0, rpmLimit: 60, allowedModels: '', modelLimits: [] }
     }
     try {
-      const p = JSON.parse(raw) as Record<string, unknown>
+      const p = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>
       return {
+        planId: typeof p?.planId === 'string' ? p.planId : undefined,
+        planName: typeof p?.planName === 'string' ? p.planName : undefined,
+        planActivatedAt: typeof p?.planActivatedAt === 'string' ? p.planActivatedAt : undefined,
+        planExpiresAt: typeof p?.planExpiresAt === 'string' ? p.planExpiresAt : undefined,
         tokenBudget: Number(p?.tokenBudget ?? 0) || 0,
         tokensUsed: Number(p?.tokensUsed ?? 0) || 0,
         rpmLimit: p?.rpmLimit !== undefined ? Number(p.rpmLimit) || 0 : 60,
@@ -113,11 +121,14 @@
     formPlanExpiresAt = toDateInput(setup.planExpiresAt ? String(setup.planExpiresAt) : undefined)
     formRpmLimit = String(setup.rpmLimit ?? 60)
     formIsBanned = !!u.isBanned
+    const planIdLower = String((setup as { planId?: string }).planId || '').trim().toLowerCase()
     const tierLower = String(setup.planName || '').trim().toLowerCase()
     const matchedPlan = availablePlans.find(
-      (p) => p.id.toLowerCase() === tierLower || p.name.toLowerCase() === tierLower,
+      (p) =>
+        (planIdLower && p.id.toLowerCase() === planIdLower) ||
+        (tierLower && (p.id.toLowerCase() === tierLower || p.name.toLowerCase() === tierLower)),
     )
-    selectedPlanId = matchedPlan ? matchedPlan.id : ''
+    selectedPlanId = matchedPlan ? matchedPlan.id : (planIdLower ? String((setup as { planId?: string }).planId) : '')
 
     const hasModelLimits = Array.isArray(setup.modelLimits) && setup.modelLimits.length > 0
     const nextMap: Record<string, UserModelLimit> = {}
@@ -623,6 +634,7 @@
       }
     }
     selectedModelMap = nextMap
+    void saveChanges()
   }
 
   async function resetUserLimits() {
@@ -793,6 +805,7 @@
         projectApiLink: formApiLink.trim() || undefined,
         planMode: effectivePlanMode,
         planSetup: JSON.stringify({
+          planId: selectedPlanId || undefined,
           planName: formPlanTier,
           planActivatedAt: formPlanActivatedAt
             ? new Date(`${formPlanActivatedAt}T00:00:00Z`).toISOString()

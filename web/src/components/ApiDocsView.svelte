@@ -1337,6 +1337,7 @@
   let testEndpointKey = $state<string>('')
   let testHeadersText = $state<string>('{}')
   let testPayloadText = $state<string>('')
+  let testPath = $state<string>('')
   let testLoading = $state(false)
   let testBodyExpanded = $state(false)
   let testError = $state<string>('')
@@ -1396,10 +1397,22 @@
 
   function selectTestEndpoint(item: { key: string; group: string; ep: Endpoint }) {
     testEndpointKey = item.key
+    let nextPath = item.ep.path
+    if (nextPath.includes('{project_id}') && selectedWebsite?.id) {
+      nextPath = nextPath.replaceAll('{project_id}', selectedWebsite.id)
+    }
+    if (nextPath.includes('{model_id}') && firstModelId) {
+      nextPath = nextPath.replaceAll('{model_id}', firstModelId)
+    }
+    testPath = nextPath
     testResult = null
     testError = ''
     const extracted = extractPayload(item.ep.sample)
-    testPayloadText = extracted ? prettyJson(extracted) : ''
+    testPayloadText = extracted
+      ? prettyJson(extracted)
+      : item.ep.method !== 'GET' && item.ep.method !== 'DELETE'
+        ? '{}'
+        : ''
     const h: Record<string, string> = {}
     if (testApiKey.trim()) h['Authorization'] = `Bearer ${testApiKey.trim()}`
     if (item.ep.method !== 'GET' && item.ep.method !== 'DELETE') {
@@ -1425,7 +1438,8 @@
     testResult = null
     const started = performance.now()
     try {
-      const url = `${testBaseUrl.replace(/\/+$/, '')}${currentTestItem.ep.path}`
+      const resolvedPath = (testPath.trim() || currentTestItem.ep.path).replace(/^\/+/, '/')
+      const url = `${testBaseUrl.replace(/\/+$/, '')}${resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`}`
       let parsedHeaders: Record<string, string> = {}
       try {
         parsedHeaders = testHeadersText.trim() ? JSON.parse(testHeadersText) : {}
@@ -1733,6 +1747,19 @@
           >
             {testLoading ? 'Sending...' : 'Send Request'}
           </button>
+        </div>
+        <div class="space-y-1">
+          <label for="docs-test-path" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+            Request Path (Editable — e.g. replace {'{model_id}'} or {'{project_id}'})
+          </label>
+          <input
+            id="docs-test-path"
+            type="text"
+            bind:value={testPath}
+            placeholder={currentTestItem?.ep.path || '/v1/chat/completions'}
+            spellcheck="false"
+            class="w-full h-9 rounded-lg border border-border-subtle bg-black/40 px-3 font-code text-xs text-text-main focus:outline-none focus:border-primary"
+          />
         </div>
       </div>
 

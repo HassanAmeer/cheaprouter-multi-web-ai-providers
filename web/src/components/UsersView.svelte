@@ -770,9 +770,15 @@
     }
   }
 
-  async function copyText(text: string, id: string) {
+  async function copyText(_text: string, id: string) {
     try {
-      await navigator.clipboard.writeText(text)
+      const res = await api.revealApiKey(id).catch(() => null)
+      const secret = res?.key || ''
+      if (!secret) {
+        notifications.error('Could not copy API key')
+        return
+      }
+      await navigator.clipboard.writeText(secret)
       copiedId = id
       setTimeout(() => (copiedId = null), 1500)
     } catch {
