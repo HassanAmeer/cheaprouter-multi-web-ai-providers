@@ -251,6 +251,20 @@ Rules:
 - Every documented endpoint must return real JSON, never the SPA HTML.
 - `GET /v1/models` (and its `/api/v1/models` alias) is public: no key or
   session. A supplied key still narrows the catalog by plan/user/key.
+- **Public API Privacy / No Internal Field Leaks (STRICT):**
+  - Public `/v1/*` endpoints (`GET /v1/models`, `GET /v1/models/:id`, chat,
+    completions, media, etc.) must **NEVER** expose internal upstream or DB
+    fields: `originalModelId`, `originalModelName`, `originalContextWindow`,
+    `originalInputContext`, `originalOutputContext`, `originalInputPrice`,
+    `originalCachePrice`, `originalOutputPrice`, `forShow*`, `providerId`,
+    `customName`, or `customAlias`.
+  - Always return only the sanitized public model fields (e.g., `id`, `object`,
+    `owned_by`, `name`, `context_window`, `max_input_tokens`,
+    `max_output_tokens`, `input_price`, `cache_price`, `output_price`,
+    `is_free`) via `toPublicModelObject()`.
+  - Never expose internal debug headers (`X-Jailbreak`, `X-Jailbreak-Preset`,
+    `X-Project-Id`, `X-Project-System-Message`, `X-Key-Id`, `X-Provider`) on
+    public API responses; restrict them to internal/Bridge debug mode only.
 - Streaming and binary responses must still be counted for usage/quota.
 - Protocol translation must be explicit and tested: OpenAI ↔ Anthropic,
   Responses ↔ Chat. One direction only is a bug.

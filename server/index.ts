@@ -191,6 +191,7 @@ db.exec(`
     forShowCacheContext TEXT,
     forShowOutputContext TEXT,
     offerMsg TEXT,
+    capabilities TEXT,
     isActive INTEGER NOT NULL DEFAULT 1,
     isFree INTEGER NOT NULL DEFAULT 0,
     updatedAt TEXT
@@ -1805,8 +1806,19 @@ function serializePlanRow(raw: Record<string, unknown>): Record<string, unknown>
 }
 
 function serializePipeModelRow(raw: Record<string, unknown>): Record<string, unknown> {
+  let capabilities: unknown = null
+  if (typeof raw.capabilities === 'string' && raw.capabilities.trim()) {
+    try {
+      capabilities = JSON.parse(raw.capabilities)
+    } catch {
+      capabilities = null
+    }
+  } else if (raw.capabilities && typeof raw.capabilities === 'object') {
+    capabilities = raw.capabilities
+  }
   return {
     ...raw,
+    capabilities,
     originalModelName: raw.originalModelName ?? raw.displayName ?? '',
     forShowModelId: raw.forShowModelId ?? raw.customName ?? '',
     forShowModelName: raw.forShowModelName ?? raw.customAlias ?? '',
@@ -4264,6 +4276,7 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
         inputPrice,
         cachePrice,
         outputPrice,
+        capabilities: m.capabilities ?? null,
         isFree: m.isFree === true || m.isFree === 1 || (inputPrice === 0 && outputPrice === 0),
       }
     })
@@ -4559,12 +4572,41 @@ Bun.serve({
       return json({ status: 'ok', provider, model: model || null, cleared })
     }
 
+    // Return OpenAI/OpenCode-compatible model fields only; never expose internal/original/provider fields.
+    const toPublicModelObject = (m: Record<string, any>) => ({
+      id: m.id,
+      object: 'model',
+      created: Math.floor(Date.now() / 1000),
+      owned_by: 'router',
+      name: m.forShowModelName || m.id,
+      limit: {
+        context: m.contextWindow,
+        input: m.maxInputTokens,
+        output: m.maxOutputTokens,
+      },
+      cost: {
+        text: {
+          input: {
+            price: m.inputPrice,
+            cache: {
+              read: m.cachePrice,
+            },
+          },
+          output: {
+            price: m.outputPrice,
+          },
+        },
+      },
+      ...(m.capabilities ? { capabilities: m.capabilities } : {}),
+      is_free: Boolean(m.isFree),
+    })
+
     // OpenAI-compatible model catalog used by the Playground and client SDKs.
     if (pathname === '/v1/models' && method === 'GET') {
       const catalog = await resolveClientModelCatalog(req)
       if (!catalog.ok) return catalog.response
       return json(
-        { object: 'list', data: catalog.models },
+        { object: 'list', data: catalog.models.map(toPublicModelObject) },
         200,
         {
           'X-Plan': String(catalog.matchedPlan?.name || 'All'),
@@ -4608,7 +4650,7 @@ Bun.serve({
           },
         )
       }
-      return json(model, 200, {
+      return json(toPublicModelObject(model), 200, {
         'X-Plan': String(catalog.matchedPlan?.name || 'All'),
         'X-User-Id': String(catalog.userRow?.id || 'guest'),
       })
@@ -8479,8 +8521,8 @@ Bun.serve({
           forShowContextWindow, forShowInputPrice, forShowCachePrice, forShowOutputPrice,
           originalInputContext, originalCacheContext, originalOutputContext,
           forShowInputContext, forShowCacheContext, forShowOutputContext,
-          offerMsg
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          offerMsg, capabilities
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       const writePipeModel = (m: Record<string, unknown>, now: string) => {
         upsertPipeModel.run(
@@ -8510,6 +8552,11 @@ Bun.serve({
           toNullableText(m.forShowCacheContext),
           toNullableText(m.forShowOutputContext),
           toNullableText(m.offerMsg),
+          m.capabilities && typeof m.capabilities === 'object'
+            ? JSON.stringify(m.capabilities)
+            : typeof m.capabilities === 'string' && m.capabilities.trim()
+              ? m.capabilities.trim()
+              : null,
         )
       }
 
@@ -12596,6 +12643,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         inputPrice: number
         outputPrice: number
         contextWindow: number
+        capabilities: unknown
         isActive: boolean
       }
       const scopedModels: ScopedModel[] = []
@@ -12623,6 +12671,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             inputPrice: Number(hit?.forShowInputPrice ?? hit?.originalInputPrice ?? 0) || 0,
             outputPrice: Number(hit?.forShowOutputPrice ?? hit?.originalOutputPrice ?? 0) || 0,
             contextWindow: Number(hit?.forShowContextWindow ?? hit?.originalContextWindow ?? 0) || 0,
+            capabilities: hit?.capabilities ?? null,
             isActive: hit?.isActive !== false && hit?.isActive !== 0,
           })
         }

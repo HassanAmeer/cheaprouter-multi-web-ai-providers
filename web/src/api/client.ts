@@ -3371,6 +3371,7 @@ export const api = {
     forShowCachePrice?: number | string
     forShowOutputPrice?: number | string
     offerMsg?: string
+    capabilities?: Record<string, boolean> | string[] | null
     isActive?: boolean
     prompt?: string
   }) =>

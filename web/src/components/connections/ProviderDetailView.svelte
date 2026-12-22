@@ -2713,6 +2713,9 @@
     onRefresh()
   }
 
+  let rawModelsJson = $state('')
+  let showRawModelsJson = $state(false)
+
   // Custom provider key-detail page: "Load Models" discovers the models from
   // the node's own endpoint and saves them, exactly like the Add/Edit form does.
   async function handleLoadNodeModels() {
@@ -2730,6 +2733,7 @@
         opencode: selectedNode.opencode,
         apiType: selectedNode.apiType,
       })
+      rawModelsJson = JSON.stringify(res, null, 2)
       const models = (res?.models || []).map((m) => (typeof m === 'string' ? m.trim() : '')).filter(Boolean)
       if (!models.length) {
         nodeModelsError = 'No models were returned by this endpoint.'
@@ -4836,6 +4840,20 @@
             {#if isCompatibleNode}
               <button
                 type="button"
+                onclick={async () => {
+                  if (!rawModelsJson && !loadingNodeModels) {
+                    await handleLoadNodeModels()
+                  }
+                  showRawModelsJson = !showRawModelsJson
+                }}
+                class="h-8.5 inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-bg-subtle hover:bg-bg-elevated px-3 text-xs font-semibold text-text-secondary hover:text-text-primary transition-all active:scale-[0.98] cursor-pointer"
+                title="View raw JSON response from this provider's models endpoint"
+              >
+                <span class="material-symbols-outlined text-[16px]">data_object</span>
+                <span>Raw JSON</span>
+              </button>
+              <button
+                type="button"
                 onclick={handleLoadNodeModels}
                 disabled={loadingNodeModels}
                 class="h-8.5 inline-flex items-center gap-1.5 rounded-lg border border-brand-500/40 bg-brand-500/10 hover:bg-brand-500/20 px-3 text-xs font-semibold text-brand-500 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
@@ -4850,6 +4868,33 @@
           </div>
         </div>
       </div>
+
+      {#if isCompatibleNode && showRawModelsJson}
+        <div class="rounded-lg border border-border/60 bg-bg-subtle/60 overflow-hidden">
+          <div class="flex items-center justify-between px-3 py-1.5 border-b border-border/50">
+            <span class="text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
+              Raw Models JSON Response
+            </span>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                onclick={() => navigator.clipboard?.writeText(rawModelsJson || '')}
+                class="text-[11px] font-medium text-brand-500 hover:underline cursor-pointer"
+              >
+                Copy JSON
+              </button>
+              <button
+                type="button"
+                onclick={() => (showRawModelsJson = false)}
+                class="text-[11px] font-medium text-text-muted hover:text-text-primary cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <pre class="max-h-80 overflow-auto p-3 text-[11px] leading-relaxed font-mono text-text-primary whitespace-pre-wrap break-all">{rawModelsJson || 'No response yet. Click "Load Models" first.'}</pre>
+        </div>
+      {/if}
 
       <!-- Subtle separator -->
       <div class="h-px w-full bg-border/40"></div>

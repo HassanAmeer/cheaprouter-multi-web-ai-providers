@@ -4,9 +4,10 @@
   // internal/handlers/router.go, grouped by what a client uses it for so a
   // website integrating with the gateway can see the whole a-to-z surface.
   import { onMount } from 'svelte'
-  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound } from 'lucide-svelte'
+  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Maximize2, Minimize2 } from 'lucide-svelte'
   import { api, type APIKey, type ResellerUser } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
+  import CustomSelect from '../lib/ui/CustomSelect.svelte'
 
   const scope = getWebsiteScope()
 
@@ -930,7 +931,7 @@
     },
   ])
 
-  let activeTopTab = $state<'endpoints' | 'web'>('web')
+  let activeTopTab = $state<'endpoints' | 'web' | 'test'>('web')
   let selectedCategory = $state<string>('')
 
   const webApiGroups: Group[] = $derived([
@@ -1314,9 +1315,155 @@
       .replaceAll('"justfree"', JSON.stringify(site.projectName || site.userName || 'Project'))
   }
 
-  function switchTopTab(tab: 'endpoints' | 'web') {
+  function switchTopTab(tab: 'endpoints' | 'web' | 'test') {
     activeTopTab = tab
-    selectedCategory = (tab === 'endpoints' ? groups : webApiGroups)[0]?.title ?? ''
+    if (tab !== 'test') {
+      selectedCategory = (tab === 'endpoints' ? groups : webApiGroups)[0]?.title ?? ''
+    } else if (!testEndpointKey && testEndpointList.length > 0) {
+      selectTestEndpoint(testEndpointList[0])
+    }
+  }
+
+  // Live API Tester state (3rd tab)
+  const TEST_API_KEY_STORAGE = 'finalrouter_docs_test_api_key'
+  let testApiKey = $state<string>(
+    typeof localStorage !== 'undefined' ? localStorage.getItem(TEST_API_KEY_STORAGE) || '' : '',
+  )
+  let showTestApiKey = $state(false)
+  let testBaseUrl = $state<string>(
+    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20131',
+  )
+  let testSource = $state<'endpoints' | 'web'>('endpoints')
+  let testEndpointKey = $state<string>('')
+  let testHeadersText = $state<string>('{}')
+  let testPayloadText = $state<string>('')
+  let testLoading = $state(false)
+  let testBodyExpanded = $state(false)
+  let testError = $state<string>('')
+  let testResult = $state<{
+    status: number
+    statusText: string
+    latencyMs: number
+    headers: Record<string, string>
+    body: string
+  } | null>(null)
+
+  const testEndpointList = $derived.by(() => {
+    const src = testSource === 'endpoints' ? groups : webApiGroups
+    const out: { key: string; group: string; ep: Endpoint }[] = []
+    for (const g of src) {
+      for (const ep of g.endpoints) {
+        out.push({ key: `${ep.method} ${ep.path}`, group: g.title, ep })
+      }
+    }
+    return out
+  })
+
+  const testSourceOptions = [
+    { value: 'endpoints', label: 'API Endpoints', hint: 'AI models, audio, vision, embeddings' },
+    { value: 'web', label: 'Reseller Website', hint: 'Users, plans, keys, coupons' },
+  ]
+
+  const testEndpointOptions = $derived(
+    testEndpointList.map((item) => ({
+      value: item.key,
+      label: `${item.ep.method} ${item.ep.path}`,
+      hint: item.ep.label,
+    })),
+  )
+
+  const currentTestItem = $derived(
+    testEndpointList.find((item) => item.key === testEndpointKey) ?? testEndpointList[0] ?? null,
+  )
+
+  function saveTestApiKey(val: string) {
+    testApiKey = val
+    if (typeof localStorage !== 'undefined') {
+      if (val.trim()) localStorage.setItem(TEST_API_KEY_STORAGE, val.trim())
+      else localStorage.removeItem(TEST_API_KEY_STORAGE)
+    }
+    syncTestHeaders()
+  }
+
+  function syncTestHeaders() {
+    const h: Record<string, string> = {}
+    if (testApiKey.trim()) h['Authorization'] = `Bearer ${testApiKey.trim()}`
+    if (currentTestItem && currentTestItem.ep.method !== 'GET' && currentTestItem.ep.method !== 'DELETE') {
+      h['Content-Type'] = 'application/json'
+    }
+    testHeadersText = JSON.stringify(h, null, 2)
+  }
+
+  function selectTestEndpoint(item: { key: string; group: string; ep: Endpoint }) {
+    testEndpointKey = item.key
+    testResult = null
+    testError = ''
+    const extracted = extractPayload(item.ep.sample)
+    testPayloadText = extracted ? prettyJson(extracted) : ''
+    const h: Record<string, string> = {}
+    if (testApiKey.trim()) h['Authorization'] = `Bearer ${testApiKey.trim()}`
+    if (item.ep.method !== 'GET' && item.ep.method !== 'DELETE') {
+      h['Content-Type'] = 'application/json'
+    }
+    testHeadersText = JSON.stringify(h, null, 2)
+  }
+
+  async function useProjectKeyForTest() {
+    if (!primaryKey) return
+    try {
+      const k = await revealProjectKey(primaryKey.id)
+      saveTestApiKey(k)
+    } catch {
+      // ignore if key cannot be revealed
+    }
+  }
+
+  async function runLiveApiTest() {
+    if (!currentTestItem) return
+    testLoading = true
+    testError = ''
+    testResult = null
+    const started = performance.now()
+    try {
+      const url = `${testBaseUrl.replace(/\/+$/, '')}${currentTestItem.ep.path}`
+      let parsedHeaders: Record<string, string> = {}
+      try {
+        parsedHeaders = testHeadersText.trim() ? JSON.parse(testHeadersText) : {}
+      } catch {
+        throw new Error('Headers must be valid JSON.')
+      }
+      const init: RequestInit = {
+        method: currentTestItem.ep.method,
+        headers: parsedHeaders,
+      }
+      if (currentTestItem.ep.method !== 'GET' && currentTestItem.ep.method !== 'DELETE' && testPayloadText.trim()) {
+        init.body = testPayloadText
+      }
+      const res = await fetch(url, init)
+      const latencyMs = Math.round(performance.now() - started)
+      const hdrs: Record<string, string> = {}
+      res.headers.forEach((v, k) => {
+        hdrs[k] = v
+      })
+      const rawText = await res.text()
+      let body = rawText
+      try {
+        body = JSON.stringify(JSON.parse(rawText), null, 2)
+      } catch {
+        // leave non-JSON text as-is
+      }
+      testResult = {
+        status: res.status,
+        statusText: res.statusText,
+        latencyMs,
+        headers: hdrs,
+        body,
+      }
+    } catch (err) {
+      testError = err instanceof Error ? err.message : String(err)
+    } finally {
+      testLoading = false
+    }
   }
 
   let projectKeys = $state<APIKey[]>([])
@@ -1470,8 +1617,214 @@
       </span>
       API Endpoints
     </button>
+    <button
+      type="button"
+      onclick={() => switchTopTab('test')}
+      class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer {activeTopTab === 'test'
+        ? 'bg-primary text-white'
+        : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
+    >
+      <KeyRound class="w-3.5 h-3.5" />
+      Test APIs
+    </button>
   </div>
 
+  {#if activeTopTab === 'test'}
+    <div class="space-y-3">
+      <!-- Unified Request Controls Card -->
+      <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-3.5 space-y-3">
+        <!-- Row 1: Saved API Key + Base URL -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <label for="docs-test-api-key" class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                Saved Test API Key
+              </label>
+              {#if primaryKey}
+                <button
+                  type="button"
+                  onclick={useProjectKeyForTest}
+                  class="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  Use Project Key
+                </button>
+              {/if}
+            </div>
+            <div class="flex items-center gap-1.5">
+              <input
+                id="docs-test-api-key"
+                type={showTestApiKey ? 'text' : 'password'}
+                value={testApiKey}
+                oninput={(e) => saveTestApiKey((e.currentTarget as HTMLInputElement).value)}
+                placeholder="sk-..."
+                class="h-9 w-full rounded-lg border border-border-subtle bg-black/30 px-3 font-code text-xs text-text-main placeholder:text-text-muted/50 focus:outline-none focus:border-primary"
+              />
+              <button
+                type="button"
+                onclick={() => (showTestApiKey = !showTestApiKey)}
+                class="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-border-subtle bg-surface-2 text-text-muted hover:text-text-main cursor-pointer"
+                title={showTestApiKey ? 'Hide key' : 'Show key'}
+              >
+                {#if showTestApiKey}<EyeOff class="w-3.5 h-3.5" />{:else}<Eye class="w-3.5 h-3.5" />{/if}
+              </button>
+            </div>
+          </div>
+          <div class="space-y-1">
+            <label for="docs-test-base-url" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+              Base URL
+            </label>
+            <input
+              id="docs-test-base-url"
+              type="text"
+              bind:value={testBaseUrl}
+              placeholder="http://localhost:20131"
+              class="h-9 w-full rounded-lg border border-border-subtle bg-black/30 px-3 font-code text-xs text-text-main placeholder:text-text-muted/50 focus:outline-none focus:border-primary"
+            />
+          </div>
+        </div>
+
+        <!-- Row 2: API Group + Endpoint + Send -->
+        <div class="grid grid-cols-1 md:grid-cols-[200px_1fr_auto] gap-3 items-end">
+          <div class="space-y-1">
+            <label for="docs-test-source" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+              API Group
+            </label>
+            <CustomSelect
+              id="docs-test-source"
+              size="md"
+              class="w-full"
+              triggerClass="w-full h-9"
+              ariaLabel="API Group"
+              value={testSource}
+              options={testSourceOptions}
+              onChange={(val) => {
+                testSource = val as 'endpoints' | 'web'
+                const first = (testSource === 'endpoints' ? groups : webApiGroups)[0]?.endpoints[0]
+                if (first) {
+                  selectTestEndpoint({ key: `${first.method} ${first.path}`, group: '', ep: first })
+                }
+              }}
+            />
+          </div>
+          <div class="space-y-1">
+            <label for="docs-test-endpoint" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+              Endpoint
+            </label>
+            <CustomSelect
+              id="docs-test-endpoint"
+              size="md"
+              class="w-full"
+              triggerClass="w-full h-9 font-code"
+              ariaLabel="Endpoint"
+              minWidth="18rem"
+              value={currentTestItem?.key || ''}
+              options={testEndpointOptions}
+              onChange={(keyVal) => {
+                const found = testEndpointList.find((i) => i.key === keyVal)
+                if (found) selectTestEndpoint(found)
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={testLoading || !currentTestItem}
+            onclick={runLiveApiTest}
+            class="h-9 rounded-lg bg-primary px-5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {testLoading ? 'Sending...' : 'Send Request'}
+          </button>
+        </div>
+      </div>
+
+      <!-- Request Headers & Payload -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-3 space-y-1.5">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Request Headers (JSON)</p>
+          <textarea
+            bind:value={testHeadersText}
+            rows={5}
+            spellcheck="false"
+            class="w-full rounded-lg border border-border-subtle bg-black/40 p-2.5 font-code text-[11px] leading-relaxed text-text-main focus:outline-none focus:border-primary"
+          ></textarea>
+        </div>
+        <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-3 space-y-1.5">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Request Payload (JSON)</p>
+          <textarea
+            bind:value={testPayloadText}
+            rows={5}
+            spellcheck="false"
+            placeholder={currentTestItem?.ep.method === 'GET' ? 'No body for GET request' : '{}'}
+            class="w-full rounded-lg border border-border-subtle bg-black/40 p-2.5 font-code text-[11px] leading-relaxed text-text-main focus:outline-none focus:border-primary"
+          ></textarea>
+        </div>
+      </div>
+
+      <!-- Live Response -->
+      {#if testError}
+        <div class="rounded-xl border border-red-500/40 bg-red-500/10 p-3 font-code text-xs text-red-300">
+          Error: {testError}
+        </div>
+      {/if}
+      {#if testResult}
+        <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span
+                class="rounded-md px-2 py-0.5 font-code text-[11px] font-bold {testResult.status >= 200 && testResult.status < 300
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-red-500/20 text-red-300'}"
+              >
+                {testResult.status} {testResult.statusText}
+              </span>
+              <span class="font-code text-[11px] text-text-muted">{testResult.latencyMs} ms</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                onclick={() => navigator.clipboard.writeText(JSON.stringify(testResult!.headers, null, 2))}
+                class="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-2 px-2 py-1 text-[10px] font-semibold text-text-muted hover:text-text-main cursor-pointer"
+              >
+                <Copy class="w-3 h-3" /> Copy Headers
+              </button>
+              <button
+                type="button"
+                onclick={() => navigator.clipboard.writeText(testResult!.body || '')}
+                class="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-2 px-2 py-1 text-[10px] font-semibold text-text-muted hover:text-text-main cursor-pointer"
+              >
+                <Copy class="w-3 h-3" /> Copy Body
+              </button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 {testBodyExpanded ? '' : 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]'} gap-3">
+            {#if !testBodyExpanded}
+              <div class="space-y-1.5 min-w-0">
+                <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Response Headers</p>
+                <pre class="max-h-[420px] overflow-auto rounded-lg border border-border-subtle bg-black/40 p-2.5 font-code text-[11px] leading-relaxed text-text-muted">{JSON.stringify(testResult.headers, null, 2)}</pre>
+              </div>
+            {/if}
+            <div class="space-y-1.5 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Response Body</p>
+                <button
+                  type="button"
+                  onclick={() => (testBodyExpanded = !testBodyExpanded)}
+                  class="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-text-muted hover:text-text-main cursor-pointer"
+                  title={testBodyExpanded ? 'Collapse Response Body' : 'Expand Response Body'}
+                >
+                  {#if testBodyExpanded}
+                    <Minimize2 class="w-3 h-3" /> Collapse
+                  {:else}
+                    <Maximize2 class="w-3 h-3" /> Expand
+                  {/if}
+                </button>
+              </div>
+              <pre class="{testBodyExpanded ? 'max-h-[75vh]' : 'max-h-[420px]'} overflow-auto rounded-lg border border-border-subtle bg-black/40 p-2.5 font-code text-[11px] leading-relaxed text-text-main">{testResult.body || '(empty response)'}</pre>
+            </div>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {:else}
   <!-- 2-column layout: Left category sidebar + Right endpoints -->
   <div class="flex flex-col md:flex-row gap-5">
     <aside class="w-full md:w-56 shrink-0 space-y-1">
@@ -1663,4 +2016,5 @@
       {/if}
     </div>
   </div>
+  {/if}
 </div>

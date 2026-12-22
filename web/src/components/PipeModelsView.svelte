@@ -918,6 +918,7 @@
           forShowCacheContext: customCacheCtxVal,
           forShowOutputContext: customMaxOutVal,
           forShowInputPrice: Number(item.forShowInputPrice) || 0,
+          capabilities: (item as { capabilities?: Record<string, boolean> | string[] | null }).capabilities ?? null,
           forShowCachePrice: Number(item.forShowCachePrice) || 0,
           forShowOutputPrice: Number(item.forShowOutputPrice) || 0,
           offerMsg: trimmedOffer,
