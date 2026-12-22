@@ -4625,6 +4625,8 @@ Bun.serve({
       const rest = pathname.slice(6)
       if (rest === '/models' || rest.startsWith('/models/')) {
         pathname = `/v1${rest}`
+      } else if (rest === '/api-key-list' || rest === '/create-api-key') {
+        pathname = '/api/keys'
       } else if (rest.startsWith('/api/')) {
         pathname = rest
       } else {
@@ -4642,7 +4644,11 @@ Bun.serve({
     const isExternalApi =
       pathname.startsWith('/api/external/') ||
       pathname === '/api/project-detail' ||
-      pathname === '/api/planusage'
+      pathname === '/api/planusage' ||
+      pathname === '/api/createuser' ||
+      pathname === '/api/create-user' ||
+      pathname === '/api/update-user' ||
+      pathname === '/api/ban-user'
     const isPublicAuthApi =
       pathname === '/api/auth/login' ||
       pathname === '/api/auth/status' ||
@@ -12885,6 +12891,191 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         recentRequests,
         activeRequests: snapshotActiveRequests(),
         errorProvider: errorRow ? String(errorRow.provider || '') : '',
+      })
+    }
+
+    if ((pathname === '/api/createuser' || pathname === '/api/create-user') && method === 'POST') {
+      const authHeader = req.headers.get('authorization') || ''
+      const token =
+        authHeader.replace(/^Bearer\s+/i, '').trim() ||
+        (req.headers.get('x-project-key') || '').trim()
+      if (!token) return json({ error: 'project auth key required' }, 401)
+      const projRow = db
+        .query('SELECT id, name, apiLink FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+        .get(token) as { id?: string; name?: string; apiLink?: string } | null
+      if (!projRow?.id) return json({ error: 'invalid project auth key' }, 401)
+
+      const body = await readBody(req)
+      const name = String(body.name ?? body.userName ?? '').trim()
+      const email = String(body.email ?? body.userEmail ?? '').trim()
+      if (!name || !email) {
+        return json({ error: 'name and email are required' }, 400)
+      }
+      const id = `usr_${Math.random().toString(36).slice(2, 10)}`
+      const now = new Date().toISOString()
+      db.prepare(`
+        INSERT INTO users (id, userName, userEmail, projectId, isBanned, planSetup, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+      `).run(
+        id,
+        name,
+        email,
+        String(projRow.id),
+        JSON.stringify({ tokenBudget: 0, tokensUsed: 0, rpmLimit: 60, allowedModels: '', modelLimits: [], assignedModels: [] }),
+        now,
+        now,
+      )
+      return json(
+        {
+          ok: true,
+          id,
+          userName: name,
+          userEmail: email,
+          projectId: String(projRow.id),
+          projectName: String(projRow.name || ''),
+          projectApiLink: String(projRow.apiLink || ''),
+          project: {
+            id: String(projRow.id),
+            name: String(projRow.name || ''),
+            apiLink: String(projRow.apiLink || ''),
+          },
+          createdAt: now,
+        },
+        201,
+      )
+    }
+
+    if (pathname === '/api/update-user' && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+      const authHeader = req.headers.get('authorization') || ''
+      const token =
+        authHeader.replace(/^Bearer\s+/i, '').trim() ||
+        (req.headers.get('x-project-key') || '').trim()
+      if (!token) return json({ error: 'project auth key required' }, 401)
+      const projRow = db
+        .query('SELECT id, name, apiLink FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+        .get(token) as { id?: string; name?: string; apiLink?: string } | null
+      if (!projRow?.id) return json({ error: 'invalid project auth key' }, 401)
+
+      const body = await readBody(req)
+      const userId = String(body.id ?? body.userId ?? '').trim()
+      if (!userId) return json({ error: 'id (or userId) is required' }, 400)
+      const existing = db.query('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId) as Record<string, unknown> | null
+      if (!existing) return json({ error: 'user not found' }, 404)
+
+      const now = new Date().toISOString()
+      const userName = body.userName !== undefined || body.name !== undefined
+        ? String(body.userName ?? body.name ?? '').trim()
+        : String(existing.userName ?? '')
+      const userEmail = body.userEmail !== undefined || body.email !== undefined
+        ? String(body.userEmail ?? body.email ?? '').trim()
+        : String(existing.userEmail ?? '')
+      const isBanned = body.isBanned !== undefined ? (body.isBanned ? 1 : 0) : Number(existing.isBanned ?? 0)
+
+      let prevSetup: Record<string, unknown> = {}
+      try {
+        prevSetup = JSON.parse(String(existing.planSetup || '{}')) as Record<string, unknown>
+      } catch {
+        prevSetup = {}
+      }
+      const incomingSetup = body.planSetup && typeof body.planSetup === 'object'
+        ? (body.planSetup as Record<string, unknown>)
+        : {}
+      const nextSetup: Record<string, unknown> = { ...prevSetup, ...incomingSetup }
+      for (const k of ['planId', 'planName', 'planActivatedAt', 'planExpiresAt', 'tokenBudget', 'tokensUsed', 'rpmLimit', 'allowedModels', 'modelLimits', 'assignedModels']) {
+        if (body[k] !== undefined && body[k] !== '') nextSetup[k] = body[k]
+      }
+      // If planId is provided without explicit assignedModels, auto-sync from plans table
+      const requestedPlanId = String(body.planId ?? incomingSetup.planId ?? '').trim()
+      if (requestedPlanId && !Array.isArray(body.assignedModels) && !Array.isArray(incomingSetup.assignedModels)) {
+        const planRow = db
+          .query('SELECT id, name, period, assignedModels FROM plans WHERE id = ? LIMIT 1')
+          .get(requestedPlanId) as { id?: string; name?: string; period?: string; assignedModels?: string } | null
+        if (planRow) {
+          nextSetup.planId = String(planRow.id || requestedPlanId)
+          nextSetup.planName = String(planRow.name || nextSetup.planName || '')
+          try {
+            const pModels = JSON.parse(String(planRow.assignedModels || '[]'))
+            if (Array.isArray(pModels)) {
+              nextSetup.assignedModels = pModels
+              if (!Array.isArray(body.modelLimits) && !Array.isArray(incomingSetup.modelLimits)) {
+                nextSetup.modelLimits = pModels.map((r: Record<string, unknown>) => {
+                  const refId = String(r.refidfrompipemodel || '').trim()
+                  const modelId = String(r.modelId || r.model || refId).trim()
+                  const modelName = String(r.modelName || modelId).trim()
+                  const providerId = refId.includes('::') ? refId.split('::')[0] : undefined
+                  return {
+                    targetId: modelId,
+                    targetName: modelName,
+                    ...(providerId ? { providerId } : {}),
+                    limitMode: Number(r.tokenLimit || 0) > 0 ? 'limited' : 'unlimited',
+                    tokenLimit: Number(r.tokenLimit || 0),
+                    rpmLimit: Number(r.rpmLimit || 0),
+                  }
+                })
+                nextSetup.allowedModels = (nextSetup.modelLimits as Array<{ targetId: string }>)
+                  .map((m) => m.targetId)
+                  .join(', ')
+              }
+            }
+          } catch {
+            // keep existing models if parse fails
+          }
+        }
+      }
+
+      db.prepare(`
+        UPDATE users SET userName = ?, userEmail = ?, isBanned = ?, planSetup = ?, updatedAt = ?
+        WHERE id = ?
+      `).run(userName, userEmail, isBanned, JSON.stringify(nextSetup), now, userId)
+
+      return json({
+        ok: true,
+        id: userId,
+        userName,
+        userEmail,
+        isBanned: Boolean(isBanned),
+        planSetup: nextSetup,
+        project: {
+          id: String(projRow.id),
+          name: String(projRow.name || ''),
+          apiLink: String(projRow.apiLink || ''),
+        },
+        updatedAt: now,
+      })
+    }
+
+    if (pathname === '/api/ban-user' && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+      const authHeader = req.headers.get('authorization') || ''
+      const token =
+        authHeader.replace(/^Bearer\s+/i, '').trim() ||
+        (req.headers.get('x-project-key') || '').trim()
+      if (!token) return json({ error: 'project auth key required' }, 401)
+      const projRow = db
+        .query('SELECT id, name, apiLink FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+        .get(token) as { id?: string; name?: string; apiLink?: string } | null
+      if (!projRow?.id) return json({ error: 'invalid project auth key' }, 401)
+
+      const body = await readBody(req)
+      const userId = String(body.id ?? body.userId ?? '').trim()
+      if (!userId) return json({ error: 'id (or userId) is required' }, 400)
+      const existing = db.query('SELECT id, userName, userEmail, isBanned FROM users WHERE id = ? LIMIT 1').get(userId) as Record<string, unknown> | null
+      if (!existing) return json({ error: 'user not found' }, 404)
+
+      const isBanned = body.isBanned === undefined ? 1 : body.isBanned ? 1 : 0
+      const now = new Date().toISOString()
+      db.prepare('UPDATE users SET isBanned = ?, updatedAt = ? WHERE id = ?').run(isBanned, now, userId)
+      return json({
+        ok: true,
+        id: userId,
+        userName: String(existing.userName || ''),
+        userEmail: String(existing.userEmail || ''),
+        isBanned: Boolean(isBanned),
+        project: {
+          id: String(projRow.id),
+          name: String(projRow.name || ''),
+          apiLink: String(projRow.apiLink || ''),
+        },
+        updatedAt: now,
       })
     }
 

@@ -14,7 +14,7 @@ const appVersion = (() => {
   }
 })()
 
-const apiTarget = process.env.VITE_API_TARGET
+const apiTarget = process.env.VITE_API_TARGET || 'http://localhost:20131'
 
 export default defineConfig({
   define: {

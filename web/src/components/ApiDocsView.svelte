@@ -1073,26 +1073,27 @@
         },
         {
           method: 'POST',
-          path: '/panel/users',
+          path: '/panel/create-user',
           label: 'Create user',
-          description: 'Creates a user with a plan, expiry, token budget, RPM and optional model allow-list.',
-          sample: `curl -X POST ${base}/panel/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ali","email":"ali@example.com","tokenBudget":1000000,"rpmLimit":30}'`,
+          description:
+            'Creates a user with only `name` and `email`. Automatically detects the project from `Authorization: Bearer <PROJECT_AUTH_KEY>` and returns the user along with `project` (`id`, `name`, `apiLink`).',
+          sample: `curl -X POST ${base}/panel/create-user \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ali","email":"ali@example.com"}'`,
         },
         {
-          method: 'PUT',
-          path: '/panel/users',
+          method: 'POST',
+          path: '/panel/update-user',
           label: 'Update user',
           description:
-            'Updates a user by id: email, name, plan, expiry, quota, RPM, ban state, allowed models and model limits.',
-          sample: `curl -X PUT ${base}/panel/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","tokenBudget":5000000,"rpmLimit":60}'`,
+            'Updates any user field (name, email, ban status, plan, dates, token budget, RPM, allowed models, model limits, assigned models) using `Authorization: Bearer <PROJECT_AUTH_KEY>`.',
+          sample: `curl -X POST ${base}/panel/update-user \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","name":"Ali","email":"ali@example.com","isBanned":false,"planId":"PLAN_ID","planName":"Starter","planActivatedAt":"2026-12-22T00:00:00.000Z","planExpiresAt":"2027-01-21T23:59:59.000Z","tokenBudget":0,"tokensUsed":0,"rpmLimit":60,"allowedModels":"subQ-01.4","modelLimits":[{"targetId":"subQ-01.4","targetName":"subq01.4","providerId":"subq","limitMode":"unlimited","tokenLimit":0,"rpmLimit":0}],"assignedModels":[{"refidfrompipemodel":"subq::subq-savant-1.4","modelId":"subQ-01.4","modelName":"subq01.4","rpmLimit":0,"maxQueueReq":0,"tokenLimit":0,"period":"monthly"}]}'`,
         },
         {
-          method: 'PUT',
-          path: '/panel/users',
+          method: 'POST',
+          path: '/panel/ban-user',
           label: 'Ban / unban user',
           description:
-            'Same update API with `isBanned`: send `true` to ban the user (all their requests are rejected) or `false` to unban.',
-          sample: `curl -X PUT ${base}/panel/users \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","isBanned":true}'`,
+            'Send `isBanned`: `true` to ban the user (all their requests are rejected) or `false` to unban.',
+          sample: `curl -X POST ${base}/panel/ban-user \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","isBanned":true}'`,
         },
         {
           method: 'DELETE',
@@ -1127,18 +1128,18 @@
         },
         {
           method: 'GET',
-          path: '/panel/keys?userId={user_id}',
+          path: '/panel/api-key-list?userId={user_id}',
           label: 'List user API keys',
-          description: 'Returns the API keys created for the specified user.',
-          sample: `curl "${base}/panel/keys?userId=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
+          description: 'Returns the full list of API keys created for the specified user.',
+          sample: `curl "${base}/panel/api-key-list?userId=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
         {
           method: 'POST',
-          path: '/panel/keys',
+          path: '/panel/create-api-key',
           label: 'Create API key',
           description:
             'Creates a new API key for the specified user. `isActive` defaults to `true`, and `expiresAt` (or `expiryDate`) is optional.',
-          sample: `curl -X POST ${base}/panel/keys \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"userId":"USER_ID","name":"Default Key","expiresAt":"2027-01-21T23:59:59.000Z","isActive":true}'`,
+          sample: `curl -X POST ${base}/panel/create-api-key \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"userId":"USER_ID","name":"Default Key","expiresAt":"2027-01-21T23:59:59.000Z","isActive":true}'`,
         },
         {
           method: 'POST',
