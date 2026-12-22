@@ -4276,12 +4276,34 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
         inputPrice,
         cachePrice,
         outputPrice,
-        capabilities: m.capabilities ?? null,
+        capabilities: toOpenCodeCapabilities(m.capabilities),
         isFree: m.isFree === true || m.isFree === 1 || (inputPrice === 0 && outputPrice === 0),
       }
     })
 
   return { ok: true, models, matchedPlan, userRow }
+}
+
+function toOpenCodeCapabilities(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  if (c.tools && typeof c.tools === 'object') return c
+  return {
+    tools: { supported: Boolean(c.code || c.search || c.text) },
+    reasoning: { supported: Boolean(c.reasoning) },
+    structured_output: Boolean(c.text || c.code),
+    temperature: true,
+    system_updates: Boolean(c.search),
+    effort_updates: false,
+    ...(c.vision !== undefined ? { vision: Boolean(c.vision) } : {}),
+    ...(c.image !== undefined ? { image: Boolean(c.image) } : {}),
+    ...(c.audio !== undefined ? { audio: Boolean(c.audio) } : {}),
+    ...(c.video !== undefined ? { video: Boolean(c.video) } : {}),
+    ...(c.tts !== undefined ? { tts: Boolean(c.tts) } : {}),
+    ...(c.stt !== undefined ? { stt: Boolean(c.stt) } : {}),
+    ...(c.embedding !== undefined ? { embedding: Boolean(c.embedding) } : {}),
+    ...(c.jailbreak !== undefined ? { jailbreak: Boolean(c.jailbreak) } : {}),
+  }
 }
 
 function readAdminSessions(all = getAllSettings()): AdminSession[] {
@@ -4468,6 +4490,16 @@ async function handleCollection(
         0,
         now,
       )
+      if (collection === 'custom-models') {
+        const val = (body.value && typeof body.value === 'object' ? body.value : body) as Record<string, unknown>
+        const cmId = String(val.id || '').trim()
+        const cmCaps = val.caps && typeof val.caps === 'object' ? JSON.stringify(val.caps) : null
+        if (cmId && cmCaps) {
+          db.prepare(
+            'UPDATE pipe_models SET capabilities = ?, updatedAt = ? WHERE LOWER(originalModelId) = LOWER(?) OR LOWER(id) LIKE LOWER(?)'
+          ).run(cmCaps, now, cmId, `%::${cmId}`)
+        }
+      }
       return json(itemKey ? { success: true, [itemKey]: item } : { success: true, ...item })
     }
   }
@@ -4587,11 +4619,11 @@ Bun.serve({
     }
 
     // Return OpenAI/OpenCode-compatible model fields only; never expose internal/original/provider fields.
-    const toPublicModelObject = (m: Record<string, any>) => ({
+    const toPublicModelObject = (m: Record<string, any>, ownedBy = 'router') => ({
       id: m.id,
       object: 'model',
       created: Math.floor(Date.now() / 1000),
-      owned_by: 'router',
+      owned_by: ownedBy,
       name: m.forShowModelName || m.id,
       limit: {
         context: m.contextWindow,
@@ -4619,8 +4651,9 @@ Bun.serve({
     if (pathname === '/v1/models' && method === 'GET') {
       const catalog = await resolveClientModelCatalog(req)
       if (!catalog.ok) return catalog.response
+      const projectName = String(catalog.userRow?.projectName || '').trim() || 'router'
       return json(
-        { object: 'list', data: catalog.models.map(toPublicModelObject) },
+        { object: 'list', data: catalog.models.map((m) => toPublicModelObject(m, projectName)) },
         200,
         {
           'X-Plan': String(catalog.matchedPlan?.name || 'All'),
@@ -12685,7 +12718,7 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
             inputPrice: Number(hit?.forShowInputPrice ?? hit?.originalInputPrice ?? 0) || 0,
             outputPrice: Number(hit?.forShowOutputPrice ?? hit?.originalOutputPrice ?? 0) || 0,
             contextWindow: Number(hit?.forShowContextWindow ?? hit?.originalContextWindow ?? 0) || 0,
-            capabilities: hit?.capabilities ?? null,
+            capabilities: toOpenCodeCapabilities(hit?.capabilities),
             isActive: hit?.isActive !== false && hit?.isActive !== 0,
           })
         }

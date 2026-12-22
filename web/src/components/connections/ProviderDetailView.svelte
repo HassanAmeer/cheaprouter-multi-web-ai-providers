@@ -1006,6 +1006,11 @@
         }
       }
       customModels = modelsData.customModels
+      for (const cm of modelsData.customModels) {
+        if (cm?.id && cm.caps && typeof cm.caps === 'object') {
+          capsMerged[cm.id] = { ...(capsMerged[cm.id] ?? {}), ...(cm.caps as Partial<ModelCaps>) }
+        }
+      }
       disabledModelIds = modelsData.disabledModelIds
       modelAliases = aliasesData?.aliases || {}
       settings = settingsData
@@ -2535,10 +2540,9 @@
       if (typeof v === 'boolean') mergedCaps[k] = v
     }
     if (liveCaps) {
-      if (typeof mergedCaps.vision !== 'boolean') mergedCaps.vision = !!liveCaps.vision
-      if (typeof mergedCaps.reasoning !== 'boolean') mergedCaps.reasoning = !!liveCaps.reasoning
-      if (typeof mergedCaps.search !== 'boolean') mergedCaps.search = !!liveCaps.search
-      if (typeof mergedCaps.jailbreak !== 'boolean') mergedCaps.jailbreak = !!liveCaps.jailbreak
+      for (const [k, v] of Object.entries(liveCaps)) {
+        if (typeof v === 'boolean') mergedCaps[k] = v
+      }
     }
     editingCustomModel = {
       id: model.id,
@@ -2600,8 +2604,10 @@
         api.getModelCaps(providerId).catch(() => ({ caps: {} as Record<string, ModelCaps> })),
       ])
       customModels = modelsData.customModels
-      if (capsData?.caps) {
-        modelCaps = { ...modelCaps, ...capsData.caps }
+      modelCaps = {
+        ...modelCaps,
+        ...(capsData?.caps ?? {}),
+        ...(caps ? { [modelId]: { ...(modelCaps[modelId] ?? {}), ...caps } } : {}),
       }
       notifyCustomModelsChanged()
     } catch (err) {
@@ -4906,7 +4912,7 @@
       {#each gridModels as model (model.id)}
         {@const level = resolveThinkingSuffix(model.id)}
         {@const fullModelId = `${storageAlias}/${model.id}${level ? `(${level})` : ''}`}
-        {@const rowCaps = modelCaps[model.id] ?? model.caps}
+        {@const rowCaps = { ...(model.caps ?? {}), ...(modelCaps[model.id] ?? {}) }}
         {@const testStatus = modelTestStatuses[model.id]}
         {@const isTestingThis = testStatus === 'testing'}
         {@const isSessionActive = checkIsActiveSession(model.id)}
@@ -4983,22 +4989,25 @@
                 aria-label="Select {model.id}"
               />
               <div class="flex items-center gap-2 text-text-muted/75">
-                {#if !model.kind || model.kind === 'llm'}
+                {#if rowCaps?.text || !model.kind || model.kind === 'llm'}
                   <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Text / Chat">chat</span>
+                {/if}
+                {#if rowCaps?.code}
+                  <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Code — Code generation & editing">code</span>
                 {/if}
                 {#if rowCaps?.vision}
                   <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Vision — Supports image input">visibility</span>
                 {/if}
-                {#if model.kind === 'image'}
+                {#if rowCaps?.image || model.kind === 'image'}
                   <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Image Generation">image</span>
                 {/if}
-                {#if model.kind === 'video'}
+                {#if rowCaps?.video || model.kind === 'video'}
                   <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Video">videocam</span>
                 {/if}
-                {#if model.kind === 'tts' || model.kind === 'stt' || model.kind === 'audio'}
+                {#if rowCaps?.audio || rowCaps?.tts || rowCaps?.stt || model.kind === 'tts' || model.kind === 'stt' || model.kind === 'audio'}
                   <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Audio / Speech">graphic_eq</span>
                 {/if}
-                {#if model.kind === 'embedding'}
+                {#if rowCaps?.embedding || model.kind === 'embedding'}
                   <span class="material-symbols-outlined cursor-help" style="font-size: 18px; line-height: 1;" title="Embeddings">hub</span>
                 {/if}
                 {#if rowCaps?.reasoning || (rowCaps?.thinkingLevels?.length ?? 0) > 0}
