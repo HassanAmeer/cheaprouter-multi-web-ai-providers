@@ -4653,7 +4653,11 @@ Bun.serve({
   async fetch(req, server) {
     // Keep the resolved Origin for this request only; json() reads it back
     // without having to thread a request argument through every route.
-    return corsOriginStore.run(resolveCorsOrigin(req.headers.get('origin'), getCorsAllowedOrigins()), async () => {
+    const reqOrigin = req.headers.get('origin')
+    const allowedOrigin =
+      resolveCorsOrigin(reqOrigin, getCorsAllowedOrigins()) ||
+      (reqOrigin && /^https:\/\/([a-z0-9-]+\.)?tokendeal\.cloud$/i.test(reqOrigin) ? reqOrigin : null)
+    return corsOriginStore.run(allowedOrigin, async () => {
     if (req.method === 'OPTIONS') {
       return json({ ok: true })
     }
