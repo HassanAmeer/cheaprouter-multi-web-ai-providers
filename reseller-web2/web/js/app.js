@@ -60,65 +60,85 @@ const initials = (name) =>
     .map((part) => part[0].toUpperCase())
     .join('') || 'U'
 
-function brandMarkup() {
-  const name = state.site?.name || 'Reseller Web2'
-  return `<a class="brand" href="/" data-link><span class="brand-mark">R</span><span>${esc(name)}</span></a>`
-}
+const RH_SHELL_LOGO = `<svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+  <path d="M14 2.5L24 8.2L14 13.9L4 8.2L14 2.5Z" stroke="#34d399" stroke-width="2.2" stroke-linejoin="round" fill="rgba(16,185,129,0.16)"/>
+  <path d="M4 14L14 19.7L24 14" stroke="#10b981" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M4 19.6L14 25.3L24 19.6" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`
 
-function header(route) {
-  const links = [
-    ['/', 'Home'],
-    ['/pricing', 'Pricing'],
-    ['/models', 'Models'],
-    ['/docs', 'Docs'],
-    ['/contact', 'Contact'],
-  ]
-  const actions = state.me
-    ? `<a class="btn btn-ghost" href="/dashboard" data-link>Dashboard</a>
-       <a class="btn btn-primary" href="${state.me.role === 'admin' ? '/admin' : '/dashboard'}" data-link>${icon('user', 15)} ${esc(state.me.name || 'Account')}</a>`
-    : `<a class="btn btn-ghost" href="/login" data-link>Sign in</a>
-       <a class="btn btn-primary" href="/register" data-link>Get started ${icon('arrowRight', 15)}</a>`
-  return `<header class="site-header"><div class="container">
-    ${brandMarkup()}
-    <nav class="site-nav">${links
-      .map(([href, label]) => `<a href="${href}" data-link class="${route?.id === label.toLowerCase() ? 'active' : ''}">${label}</a>`)
-      .join('')}</nav>
-    <div class="header-actions">${actions}</div>
-  </div></header>`
+function brandMarkup() {
+  const name = state.site?.name || 'RouterHub'
+  return `<a class="rh-side-brand" href="/" data-link>${RH_SHELL_LOGO}<span>${esc(name)}</span></a>`
 }
 
 function footer() {
-  const name = state.site?.name || 'Reseller Web2'
-  return `<footer class="site-footer"><div class="container">
-    <div>
-      ${brandMarkup()}
-      <p class="mt-2 small" style="max-width:280px">${esc(state.site?.tagline || 'AI models, one clean API')}. Resell text, code, vision, image, video, audio, TTS, STT, embeddings and search from a single gateway.</p>
-    </div>
-    <div><h4>Product</h4>
-      <a href="/models" data-link>AI Models</a>
-      <a href="/pricing" data-link>Pricing</a>
-      <a href="/docs" data-link>Documentation</a>
-      <a href="/docs#quickstart" data-link>Quickstart</a>
-    </div>
-    <div><h4>Company</h4>
-      <a href="/contact" data-link>Contact sales</a>
-      <a href="/contact" data-link>Support</a>
-      <a href="/pricing" data-link>Enterprise deals</a>
-    </div>
-    <div><h4>Account</h4>
-      <a href="/login" data-link>Sign in</a>
-      <a href="/register" data-link>Create account</a>
-      <a href="/dashboard" data-link>Dashboard</a>
-    </div>
-  </div>
-  <div class="container footer-bottom">
+  const name = state.site?.name || 'RouterHub'
+  return `<footer class="site-footer"><div class="container footer-bottom">
     <span>© ${new Date().getFullYear()} ${esc(name)}. All rights reserved.</span>
-    <span>v${esc(state.site?.version || '1.0')} · Bun + SQLite</span>
+    <span>v${esc(state.site?.version || '1.0')} · Powered by ${esc(name)}</span>
   </div></footer>`
 }
 
 function publicShell(route) {
-  return `<div class="page">${header(route)}<main class="page-main" id="view-root"></main>${footer()}</div>`
+  if (route?.id === 'login' || route?.id === 'register') {
+    return `<div id="view-root"></div>`
+  }
+  const active = currentPath()
+  const navGroup = (title, items) => `
+    <div class="rh-nav-group">
+      <div class="rh-nav-title">${title}</div>
+      ${items
+        .map(
+          ([href, label, ic]) =>
+            `<a href="${href}" data-link class="rh-nav-item ${active === href ? 'active' : ''}">${icon(ic, 15)}<span>${label}</span></a>`,
+        )
+        .join('')}
+    </div>`
+
+  const accountFooter = state.me
+    ? `<div class="rh-side-user">
+        <div class="rh-avatar">${esc(initials(state.me.name))}</div>
+        <div class="rh-side-user-meta">
+          <strong>${esc(state.me.name || 'Account')}</strong>
+          <span>${esc(state.me.role === 'admin' ? 'Admin' : 'Active plan')}</span>
+        </div>
+        <a class="rh-side-signin" href="${state.me.role === 'admin' ? '/admin' : '/dashboard'}" data-link>Open</a>
+      </div>`
+    : `<div class="rh-promo-card">
+        <div class="rh-promo-title">Start free with <span>API access</span></div>
+        <p>Create a free account to access all connected models and get your API key instantly.</p>
+        <a href="/register" data-link class="rh-promo-btn">Create a free account</a>
+      </div>
+      <div class="rh-side-user">
+        <div class="rh-avatar guest">G</div>
+        <div class="rh-side-user-meta">
+          <strong>Guest</strong>
+          <span>Not signed in</span>
+        </div>
+        <a class="rh-side-signin" href="/login" data-link>Sign in</a>
+      </div>`
+
+  return `<div class="rh-layout">
+    <aside class="rh-sidebar">
+      <div class="rh-sidebar-head">${brandMarkup()}</div>
+      <nav class="rh-sidebar-nav">
+        ${navGroup('EXPLORE', [
+          ['/', 'Home', 'home'],
+          ['/models', 'Models', 'layers'],
+          ['/pricing', 'Pricing', 'plan'],
+        ])}
+        ${navGroup('DEVELOPERS', [
+          ['/docs', 'API & docs', 'book'],
+          ['/contact', 'Contact', 'message'],
+        ])}
+      </nav>
+      <div class="rh-sidebar-foot">${accountFooter}</div>
+    </aside>
+    <div class="rh-main">
+      <main class="rh-content" id="view-root"></main>
+      ${footer()}
+    </div>
+  </div>`
 }
 
 const userNav = [

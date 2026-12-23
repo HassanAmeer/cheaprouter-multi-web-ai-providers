@@ -105,4 +105,42 @@ export const api = {
     saveSettings: (body) => request('/api/admin/settings', { method: 'PUT', body }),
     rotateWebhook: () => request('/api/admin/settings/rotate-webhook', { method: 'POST' }),
   },
+
+  // New `/panel/*` Gateway Proxy APIs (from /dashboard/api-reference)
+  panel: {
+    projectDetail: (period = '30d') => request(`/api/panel/project-detail${qs({ period })}`),
+    models: () => request('/api/panel/models'),
+    plans: () => request('/api/panel/plans'),
+
+    planUsage: () => request('/api/panel/me/planusage'),
+    requestDetails: (params = {}) => request(`/api/panel/me/requests${qs(params)}`),
+    keys: () => request('/api/panel/me/keys'),
+    createKey: (body) => request('/api/panel/me/keys', { method: 'POST', body }),
+    providers: () => request('/api/panel/me/providers'),
+    addProvider: (body) => request('/api/panel/me/providers', { method: 'POST', body }),
+    updateProvider: (connId, body) =>
+      request(`/api/panel/me/providers/${encodeURIComponent(connId)}`, { method: 'PUT', body }),
+    deleteProvider: (connId) =>
+      request(`/api/panel/me/providers/${encodeURIComponent(connId)}`, { method: 'DELETE' }),
+    redeemCoupon: (couponCode) =>
+      request('/api/panel/me/redeem-coupon', { method: 'POST', body: { couponCode } }),
+
+    admin: {
+      users: () => request('/api/panel/admin/users'),
+      userDetail: (uid) => request(`/api/panel/admin/users/${encodeURIComponent(uid)}`),
+      createUser: (body) => request('/api/panel/admin/users', { method: 'POST', body }),
+      updateUser: (body) => request('/api/panel/admin/users/update', { method: 'POST', body }),
+      banUser: (id, isBanned) =>
+        request('/api/panel/admin/users/ban', { method: 'POST', body: { id, isBanned } }),
+      deleteUser: (uid) =>
+        request(`/api/panel/admin/users/${encodeURIComponent(uid)}`, { method: 'DELETE' }),
+      assignPlan: (id, planId) =>
+        request('/api/panel/admin/users/assign-plan', { method: 'PATCH', body: { id, planId } }),
+      createPlan: (body) => request('/api/panel/admin/plans', { method: 'POST', body }),
+      editPlan: (planId, body) =>
+        request(`/api/panel/admin/plans/${encodeURIComponent(planId)}`, { method: 'PUT', body }),
+      deletePlan: (planId) =>
+        request(`/api/panel/admin/plans/${encodeURIComponent(planId)}`, { method: 'DELETE' }),
+    },
+  },
 }

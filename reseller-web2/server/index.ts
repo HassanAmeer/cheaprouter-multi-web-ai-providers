@@ -50,6 +50,28 @@ import {
   gatewayAssignPlan,
   gatewayPlans,
   gatewaySyncUser,
+  panelAddCustomProvider,
+  panelAssignPlan,
+  panelBanUser,
+  panelCreateApiKey,
+  panelCreatePlan,
+  panelCreateUser,
+  panelDeleteCustomProvider,
+  panelDeletePlan,
+  panelDeleteUser,
+  panelEditPlan,
+  panelGetCustomProviders,
+  panelListApiKeys,
+  panelListUsers,
+  panelModels,
+  panelPlans,
+  panelPlanUsage,
+  panelProjectDetail,
+  panelRedeemCoupon,
+  panelRequestDetails,
+  panelUpdateCustomProvider,
+  panelUpdateUser,
+  panelUserDetail,
 } from './gateway'
 
 const VERSION = '1.0'
@@ -1471,6 +1493,195 @@ route('POST', '/api/webhooks/usage', 'none', async (req) => {
     )
   }
   return json({ success: true, id }, 201)
+})
+
+// ---------------------------------------------------------------------------
+// New `/panel/*` Gateway Proxy Routes (from /dashboard/api-reference)
+// ---------------------------------------------------------------------------
+
+// Public / Landing
+route('GET', '/api/panel/project-detail', 'none', async (req) => {
+  const url = new URL(req.url)
+  const period = (url.searchParams.get('period') || '30d') as 'today' | '7d' | '30d' | '90d' | 'all'
+  const res = await panelProjectDetail(period)
+  if (!res.ok) return fail(res.error || 'Could not load project details', res.status || 502)
+  return json(res.data)
+})
+
+route('GET', '/api/panel/models', 'none', async () => {
+  const res = await panelModels()
+  if (!res.ok) {
+    // Fall back to local SQLite models when gateway is unavailable
+    return json({ source: 'local', data: all<ModelRow>('SELECT * FROM models WHERE status = ? ORDER BY name', 'active').map(modelPublic) })
+  }
+  return json(res.data)
+})
+
+route('GET', '/api/panel/plans', 'none', async () => {
+  const res = await panelPlans()
+  if (!res.ok) {
+    return json({ source: 'local', plans: all<PlanRow>('SELECT * FROM plans WHERE status = ? ORDER BY sort_order', 'active').map(planPublic) })
+  }
+  return json(res.data)
+})
+
+// User Dashboard (scoped to current logged-in user's gateway_user_id)
+function resolveGatewayUid(user: UserRow): string {
+  return user.gateway_user_id || user.id
+}
+
+route('GET', '/api/panel/me/planusage', 'user', async (_req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const res = await panelPlanUsage(resolveGatewayUid(user))
+  if (!res.ok) return fail(res.error || 'Could not load plan usage', res.status || 502)
+  return json(res.data)
+})
+
+route('GET', '/api/panel/me/requests', 'user', async (req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const url = new URL(req.url)
+  const res = await panelRequestDetails(resolveGatewayUid(user), {
+    window: url.searchParams.get('window') || '30d',
+    limit: Math.min(Math.max(num(url.searchParams.get('limit'), 50), 1), 200),
+    offset: Math.max(num(url.searchParams.get('offset'), 0), 0),
+  })
+  if (!res.ok) return fail(res.error || 'Could not load request details', res.status || 502)
+  return json(res.data)
+})
+
+route('GET', '/api/panel/me/keys', 'user', async (_req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const res = await panelListApiKeys(resolveGatewayUid(user))
+  if (!res.ok) return fail(res.error || 'Could not list gateway keys', res.status || 502)
+  return json({ keys: res.data })
+})
+
+route('POST', '/api/panel/me/keys', 'user', async (req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const body = await readBody(req)
+  const res = await panelCreateApiKey({
+    userId: resolveGatewayUid(user),
+    name: str(body.name, 'Default Key').trim() || 'Default Key',
+    expiresAt: body.expiresAt ? str(body.expiresAt) : null,
+    isActive: body.isActive !== false,
+  })
+  if (!res.ok) return fail(res.error || 'Could not create gateway key', res.status || 502)
+  return json(res.data, 201)
+})
+
+route('GET', '/api/panel/me/providers', 'user', async (_req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const res = await panelGetCustomProviders(resolveGatewayUid(user))
+  if (!res.ok) return fail(res.error || 'Could not load custom providers', res.status || 502)
+  return json(res.data)
+})
+
+route('POST', '/api/panel/me/providers', 'user', async (req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const body = await readBody(req)
+  const res = await panelAddCustomProvider(resolveGatewayUid(user), body)
+  if (!res.ok) return fail(res.error || 'Could not add custom provider', res.status || 502)
+  return json(res.data, 201)
+})
+
+route('PUT', '/api/panel/me/providers/:connId', 'user', async (req, params, ctx) => {
+  const user = ctx.user as UserRow
+  const body = await readBody(req)
+  const res = await panelUpdateCustomProvider(resolveGatewayUid(user), params[0], body)
+  if (!res.ok) return fail(res.error || 'Could not update custom provider', res.status || 502)
+  return json(res.data)
+})
+
+route('DELETE', '/api/panel/me/providers/:connId', 'user', async (_req, params, ctx) => {
+  const user = ctx.user as UserRow
+  const res = await panelDeleteCustomProvider(resolveGatewayUid(user), params[0])
+  if (!res.ok) return fail(res.error || 'Could not delete custom provider', res.status || 502)
+  return json(res.data)
+})
+
+route('POST', '/api/panel/me/redeem-coupon', 'user', async (req, _params, ctx) => {
+  const user = ctx.user as UserRow
+  const body = await readBody(req)
+  const couponCode = str(body.couponCode).trim()
+  if (!couponCode) return fail('Coupon code is required')
+  const res = await panelRedeemCoupon(resolveGatewayUid(user), couponCode)
+  if (!res.ok) return fail(res.error || 'Could not redeem coupon', res.status || 502)
+  return json(res.data)
+})
+
+// Admin Panel
+route('GET', '/api/panel/admin/users', 'admin', async () => {
+  const res = await panelListUsers()
+  if (!res.ok) return fail(res.error || 'Could not list gateway users', res.status || 502)
+  return json(res.data)
+})
+
+route('GET', '/api/panel/admin/users/:uid', 'admin', async (_req, params) => {
+  const res = await panelUserDetail(params[0])
+  if (!res.ok) return fail(res.error || 'Could not load gateway user', res.status || 502)
+  return json(res.data)
+})
+
+route('POST', '/api/panel/admin/users', 'admin', async (req) => {
+  const body = await readBody(req)
+  const name = str(body.name).trim()
+  const email = str(body.email).trim().toLowerCase()
+  if (!name || !EMAIL_PATTERN.test(email)) return fail('Valid name and email are required')
+  const res = await panelCreateUser({ name, email })
+  if (!res.ok) return fail(res.error || 'Could not create gateway user', res.status || 502)
+  return json(res.data, 201)
+})
+
+route('POST', '/api/panel/admin/users/update', 'admin', async (req) => {
+  const body = await readBody(req)
+  const res = await panelUpdateUser(body)
+  if (!res.ok) return fail(res.error || 'Could not update gateway user', res.status || 502)
+  return json(res.data)
+})
+
+route('POST', '/api/panel/admin/users/ban', 'admin', async (req) => {
+  const body = await readBody(req)
+  const id = str(body.id).trim()
+  if (!id) return fail('User id is required')
+  const res = await panelBanUser(id, Boolean(body.isBanned))
+  if (!res.ok) return fail(res.error || 'Could not update ban status', res.status || 502)
+  return json(res.data)
+})
+
+route('DELETE', '/api/panel/admin/users/:uid', 'admin', async (_req, params) => {
+  const res = await panelDeleteUser(params[0])
+  if (!res.ok) return fail(res.error || 'Could not delete gateway user', res.status || 502)
+  return json(res.data)
+})
+
+route('PATCH', '/api/panel/admin/users/assign-plan', 'admin', async (req) => {
+  const body = await readBody(req)
+  const id = str(body.id).trim()
+  const planId = str(body.planId || (body.planSetup as Record<string, unknown> | undefined)?.planId).trim()
+  if (!id || !planId) return fail('id and planId are required')
+  const res = await panelAssignPlan(id, planId)
+  if (!res.ok) return fail(res.error || 'Could not assign plan', res.status || 502)
+  return json(res.data)
+})
+
+route('POST', '/api/panel/admin/plans', 'admin', async (req) => {
+  const body = await readBody(req)
+  const res = await panelCreatePlan(body)
+  if (!res.ok) return fail(res.error || 'Could not create plan', res.status || 502)
+  return json(res.data, 201)
+})
+
+route('PUT', '/api/panel/admin/plans/:planId', 'admin', async (req, params) => {
+  const body = await readBody(req)
+  const res = await panelEditPlan(params[0], body)
+  if (!res.ok) return fail(res.error || 'Could not edit plan', res.status || 502)
+  return json(res.data)
+})
+
+route('DELETE', '/api/panel/admin/plans/:planId', 'admin', async (_req, params) => {
+  const res = await panelDeletePlan(params[0])
+  if (!res.ok) return fail(res.error || 'Could not delete plan', res.status || 502)
+  return json(res.data)
 })
 
 // ---------------------------------------------------------------------------
