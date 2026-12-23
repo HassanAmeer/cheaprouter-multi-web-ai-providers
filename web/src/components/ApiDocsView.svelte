@@ -1092,7 +1092,7 @@
       endpoints: [
         {
           method: 'GET',
-          path: '/panel/user-detail?uid={uid}',
+          path: '/panel/user-detail?uid={user_id}',
           label: 'User details by id',
           description:
             'Returns one user as JSON with plan, expiry, quota, usage counters and key counts.',
@@ -1112,7 +1112,7 @@
           label: 'Update user',
           description:
             'Updates any user field (name, email, ban status, plan, dates, token budget, RPM, allowed models, model limits, assigned models) using `Authorization: Bearer <PROJECT_AUTH_KEY>`.',
-          sample: `curl -X POST ${base}/panel/update-user \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","name":"Ali","email":"ali@example.com","isBanned":false,"planId":"PLAN_ID","planName":"Starter","planActivatedAt":"2026-12-22T00:00:00.000Z","planExpiresAt":"2027-01-21T23:59:59.000Z","tokenBudget":0,"tokensUsed":0,"rpmLimit":60,"allowedModels":"subQ-01.4","modelLimits":[{"targetId":"subQ-01.4","targetName":"subq01.4","providerId":"subq","limitMode":"unlimited","tokenLimit":0,"rpmLimit":0}],"assignedModels":[{"refidfrompipemodel":"subq::subq-savant-1.4","modelId":"subQ-01.4","modelName":"subq01.4","rpmLimit":0,"maxQueueReq":0,"tokenLimit":0,"period":"monthly"}]}'`,
+          sample: `curl -X POST ${base}/panel/update-user \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"USER_ID","name":"Ali","email":"ali@example.com","isBanned":false,"planId":"PLAN_ID","planName":"Starter","planActivatedAt":"2026-12-22T00:00:00.000Z","planExpiresAt":"2027-01-21T23:59:59.000Z","tokenBudget":0,"tokensUsed":0,"rpmLimit":60,"allowedModels":"subQ-01.4","modelLimits":[{"targetId":"subQ-01.4","targetName":"subq01.4","providerId":"subq","limitMode":"unlimited","tokenLimit":0,"rpmLimit":0,"maxQueueReq":0}],"assignedModels":[{"refidfrompipemodel":"subq::subq-savant-1.4","modelId":"subQ-01.4","modelName":"subq01.4","rpmLimit":0,"maxQueueReq":0,"tokenLimit":0,"period":"monthly"}]}'`,
         },
         {
           method: 'POST',
@@ -1124,14 +1124,14 @@
         },
         {
           method: 'DELETE',
-          path: '/panel/delete-user?uid={uid}',
+          path: '/panel/delete-user?uid={user_id}',
           label: 'Delete user',
           description: 'Deletes the user and every API key that belongs to them.',
           sample: `curl -X DELETE "${base}/panel/delete-user?uid=USER_ID"`,
         },
         {
           method: 'GET',
-          path: '/panel/planusage?uid={uid}',
+          path: '/panel/planusage?uid={user_id}',
           label: 'Plan usage by model',
           description:
             'Returns the user\'s assigned plan usage: overall mode (`limited`/`unlimited`), total budget/used/remaining, and per-model breakdown (`modelId`, `modelName`, `limitMode`, `tokenLimit`, `tokensUsed`, `tokensRemaining`, `rpmLimit`, `maxQueueReq`, `period`).',
@@ -1155,7 +1155,7 @@
         },
         {
           method: 'GET',
-          path: '/panel/api-key-list?uid={uid}',
+          path: '/panel/api-key-list?uid={user_id}',
           label: 'List user API keys',
           description: 'Returns the full list of API keys created for the specified user.',
           sample: `curl "${base}/panel/api-key-list?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
@@ -1170,11 +1170,19 @@
         },
         {
           method: 'POST',
-          path: '/panel/add-custom-providers?uid={uid}',
+          path: '/panel/add-custom-providers?uid={user_id}',
           label: 'Create custom provider key',
           description:
             'Adds a custom provider connection (base URL and external API key) for the user.',
           sample: `curl -X POST "${base}/panel/add-custom-providers?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"My Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-..."}'`,
+        },
+        {
+          method: 'PUT',
+          path: '/panel/update-custom-provider?uid={user_id}',
+          label: 'Update custom provider key',
+          description:
+            'Updates an existing custom provider connection (`id`, `name`, `providerId`, `baseUrl`, `apiKey`, `isActive`) for the user.',
+          sample: `curl -X PUT "${base}/panel/update-custom-provider?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"PROVIDER_CONN_ID","name":"Updated Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-...","isActive":true}'`,
         },
       ],
     },
@@ -1258,7 +1266,7 @@
         },
         {
           method: 'POST',
-          path: '/panel/plans/redeem-coupon?uid={uid}',
+          path: '/panel/plans/redeem-coupon?uid={user_id}',
           label: 'Redeem coupon',
           description:
             'Validates a coupon code for the authenticated website, increments its used count and assigns the matching plan to the user. Returns the plan, user, remaining uses and the user\'s API keys.',
@@ -1275,7 +1283,11 @@
   const endpointsCount = $derived(groups.reduce((n, g) => n + g.endpoints.length, 0))
   const projectApiCount = $derived(webApiGroups.reduce((n, g) => n + g.endpoints.length, 0))
 
-  const visibleEndpoints = $derived(currentGroup?.endpoints ?? [])
+  const visibleEndpoints = $derived(
+    activeTopTab === 'web'
+      ? (currentGroup?.endpoints ?? []).filter((ep) => panelEndpointMatchesType(ep, panelType))
+      : (currentGroup?.endpoints ?? []),
+  )
 
   let docsUsers = $state<ResellerUser[]>([])
   let projectDetailsExample = $state('')
@@ -1434,6 +1446,10 @@
 
   // Live API Tester state (3rd tab)
   const TEST_API_KEY_STORAGE = 'finalrouter_docs_test_api_key'
+  const TEST_SOURCE_STORAGE = 'finalrouter_docs_test_source'
+  const TEST_ENDPOINT_STORAGE = 'finalrouter_docs_test_endpoint_key'
+  const TEST_PANEL_TYPE_STORAGE = 'finalrouter_docs_test_panel_type'
+  type PanelAudience = 'admin' | 'user' | 'landing'
   let testApiKey = $state<string>(
     typeof localStorage !== 'undefined' ? localStorage.getItem(TEST_API_KEY_STORAGE) || '' : '',
   )
@@ -1441,8 +1457,66 @@
   let testBaseUrl = $state<string>(
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:20131',
   )
-  let testSource = $state<'endpoints' | 'web'>('endpoints')
-  let testEndpointKey = $state<string>('')
+  let testSource = $state<'endpoints' | 'web'>(
+    typeof localStorage !== 'undefined' && localStorage.getItem(TEST_SOURCE_STORAGE) === 'web'
+      ? 'web'
+      : 'endpoints',
+  )
+  let panelType = $state<PanelAudience>(
+    (() => {
+      if (typeof localStorage === 'undefined') return 'admin'
+      const saved = localStorage.getItem(TEST_PANEL_TYPE_STORAGE)
+      return saved === 'user' || saved === 'landing' ? saved : 'admin'
+    })(),
+  )
+  let testEndpointKey = $state<string>(
+    typeof localStorage !== 'undefined' ? localStorage.getItem(TEST_ENDPOINT_STORAGE) || '' : '',
+  )
+  $effect(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TEST_SOURCE_STORAGE, testSource)
+    }
+  })
+  $effect(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TEST_PANEL_TYPE_STORAGE, panelType)
+    }
+  })
+  const panelTypeOptions = [
+    { value: 'admin', label: 'Admin Dashboard', hint: 'Full user, plan & key management' },
+    { value: 'user', label: 'User Dashboard', hint: 'Profile, usage, keys & providers' },
+    { value: 'landing', label: 'Landing Side', hint: 'Public plans, models, signup & coupon' },
+  ]
+  function panelEndpointMatchesType(ep: Endpoint, type: PanelAudience): boolean {
+    if (type === 'admin') return true
+    const p = ep.path
+    if (type === 'landing') {
+      return (
+        p.startsWith('/panel/project-detail') ||
+        p.startsWith('/panel/models') ||
+        (ep.method === 'GET' && p === '/panel/plans') ||
+        p.startsWith('/panel/create-user') ||
+        p.startsWith('/panel/plans/redeem-coupon')
+      )
+    }
+    return (
+      p.startsWith('/panel/user-detail') ||
+      p.startsWith('/panel/planusage') ||
+      p.startsWith('/panel/usage/request-details') ||
+      p.startsWith('/panel/api-key-list') ||
+      p.startsWith('/panel/create-api-key') ||
+      p.startsWith('/panel/add-custom-providers') ||
+      p.startsWith('/panel/plans/redeem-coupon') ||
+      p.startsWith('/panel/models') ||
+      (ep.method === 'GET' && p === '/panel/plans')
+    )
+  }
+  $effect(() => {
+    if (typeof localStorage !== 'undefined') {
+      if (testEndpointKey) localStorage.setItem(TEST_ENDPOINT_STORAGE, testEndpointKey)
+      else localStorage.removeItem(TEST_ENDPOINT_STORAGE)
+    }
+  })
   let testHeadersText = $state<string>('{}')
   let testPayloadText = $state<string>('')
   let testPath = $state<string>('')
@@ -1463,6 +1537,7 @@
     let idx = 0
     for (const g of src) {
       for (const ep of g.endpoints) {
+        if (testSource === 'web' && !panelEndpointMatchesType(ep, panelType)) continue
         out.push({ key: `${idx}::${ep.method} ${ep.path}`, group: g.title, ep })
         idx += 1
       }
@@ -1607,6 +1682,11 @@
         parsedHeaders = testHeadersText.trim() ? JSON.parse(testHeadersText) : {}
       } catch {
         throw new Error('Headers must be valid JSON.')
+      }
+      const hasAuth = Object.keys(parsedHeaders).some((k) => k.toLowerCase() === 'authorization')
+      const hasXProj = Object.keys(parsedHeaders).some((k) => k.toLowerCase() === 'x-project-key')
+      if (!hasAuth && !hasXProj && testApiKey.trim()) {
+        parsedHeaders.Authorization = `Bearer ${testApiKey.trim()}`
       }
       const init: RequestInit = {
         method: currentTestItem.ep.method,
@@ -1860,8 +1940,8 @@
           </div>
         </div>
 
-        <!-- Row 2: API Group + Endpoint + Send -->
-        <div class="grid grid-cols-1 md:grid-cols-[200px_1fr_auto] gap-3 items-end">
+        <!-- Row 2: API Group + [Type] + Endpoint + Send -->
+        <div class="grid grid-cols-1 {testSource === 'web' ? 'md:grid-cols-[200px_190px_1fr_auto]' : 'md:grid-cols-[200px_1fr_auto]'} gap-3 items-end">
           <div class="space-y-1">
             <label for="docs-test-source" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
               API Group
@@ -1883,6 +1963,29 @@
               }}
             />
           </div>
+          {#if testSource === 'web'}
+            <div class="space-y-1">
+              <label for="docs-test-panel-type" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                Type
+              </label>
+              <CustomSelect
+                id="docs-test-panel-type"
+                size="md"
+                class="w-full"
+                triggerClass="w-full h-9"
+                ariaLabel="Type"
+                value={panelType}
+                options={panelTypeOptions}
+                onChange={(val) => {
+                  panelType = val as PanelAudience
+                  const first = testEndpointList[0]
+                  if (first) {
+                    selectTestEndpoint(first)
+                  }
+                }}
+              />
+            </div>
+          {/if}
           <div class="space-y-1">
             <label for="docs-test-endpoint" class="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">
               Endpoint {#if currentTestItem?.ep.label}<span class="font-normal normal-case tracking-normal text-text-subtle">({currentTestItem.ep.label})</span>{/if}
@@ -2035,13 +2138,30 @@
 
     <div class="flex-1 min-w-0 space-y-4">
       {#if currentGroup}
-        <div>
-          <h2 class="text-base font-bold text-text-main flex items-center gap-2">
-            <span class="material-symbols-outlined text-[20px] text-primary">{currentGroup.icon}</span>
-            <span>{currentGroup.title}</span>
-          </h2>
-          {#if currentGroup.intro}
-            <p class="text-xs text-text-muted mt-0.5">{currentGroup.intro}</p>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-text-main flex items-center gap-2">
+              <span class="material-symbols-outlined text-[20px] text-primary">{currentGroup.icon}</span>
+              <span>{currentGroup.title}</span>
+            </h2>
+            {#if currentGroup.intro}
+              <p class="text-xs text-text-muted mt-0.5">{currentGroup.intro}</p>
+            {/if}
+          </div>
+          {#if activeTopTab === 'web'}
+            <div class="flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-2 p-1">
+              {#each panelTypeOptions as opt (opt.value)}
+                <button
+                  type="button"
+                  onclick={() => (panelType = opt.value as PanelAudience)}
+                  class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer {panelType === opt.value
+                    ? 'bg-primary text-white'
+                    : 'text-text-muted hover:text-text-main hover:bg-surface-3'}"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
           {/if}
         </div>
 

@@ -224,7 +224,6 @@ db.exec(`
     userEmail TEXT NOT NULL,
     userName TEXT NOT NULL,
     isBanned INTEGER NOT NULL DEFAULT 0,
-    usersCustomProvider TEXT NOT NULL DEFAULT '[]',
     projectApiLink TEXT DEFAULT '',
     projectName TEXT,
     -- planSetup (JSON TEXT): Single source of truth for a user's active plan configuration.
@@ -269,6 +268,23 @@ db.exec(`
     sortOrder INTEGER NOT NULL DEFAULT 0,
     updatedAt TEXT NOT NULL,
     PRIMARY KEY (collection, id)
+  );
+
+  CREATE TABLE IF NOT EXISTS only_users_custom_providers (
+    id TEXT PRIMARY KEY,
+    userId TEXT NOT NULL,
+    providerId TEXT,
+    providerType TEXT NOT NULL DEFAULT 'openai',
+    name TEXT NOT NULL,
+    baseUrl TEXT,
+    endpointUrl TEXT NOT NULL DEFAULT '/chat/completions',
+    apiKey TEXT,
+    apiKeyMasked TEXT,
+    hasApiKey INTEGER NOT NULL DEFAULT 0,
+    customHeaders TEXT,
+    isActive INTEGER NOT NULL DEFAULT 1,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS usage_logs (
@@ -1931,27 +1947,22 @@ function listUsersWithStats() {
   }
 
   const customProviderRows = db
-    .query("SELECT collection, data FROM providers WHERE collection LIKE 'user-custom-providers:%'")
-    .all() as Array<{ collection: string; data: string }>
+    .query('SELECT id, userId, name, baseUrl, isActive FROM only_users_custom_providers')
+    .all() as Array<{ id: string; userId: string; name: string; baseUrl: string | null; isActive: number }>
   const customProvCountMap = new Map<string, { active: number; inactive: number; items: Array<Record<string, unknown>> }>()
   for (const row of customProviderRows) {
-    const uid = row.collection.slice('user-custom-providers:'.length)
+    const uid = String(row.userId || '')
     if (!uid) continue
     const entry = customProvCountMap.get(uid) ?? { active: 0, inactive: 0, items: [] }
-    try {
-      const parsed = parseResourceData(row.data) as Record<string, unknown>
-      const isActive = parsed.isActive !== 0 && parsed.isActive !== false
-      if (isActive) entry.active += 1
-      else entry.inactive += 1
-      entry.items.push({
-        id: String(parsed.id || ''),
-        name: String(parsed.name || parsed.provider || ''),
-        baseUrl: String(parsed.baseUrl || ''),
-        isActive,
-      })
-    } catch {
-      entry.active += 1
-    }
+    const isActive = Number(row.isActive) !== 0
+    if (isActive) entry.active += 1
+    else entry.inactive += 1
+    entry.items.push({
+      id: String(row.id || ''),
+      name: String(row.name || ''),
+      baseUrl: String(row.baseUrl || ''),
+      isActive,
+    })
     customProvCountMap.set(uid, entry)
   }
 
@@ -1988,19 +1999,7 @@ function listUsersWithStats() {
         : []
     const activeCp = cpCounts?.active ?? 0
     const inactiveCp = cpCounts?.inactive ?? 0
-    let usersCustomProviderCount = activeCp + inactiveCp
-    if (typeof u.usersCustomProvider === 'string') {
-      try {
-        const parsed = JSON.parse(u.usersCustomProvider)
-        if (Array.isArray(parsed)) usersCustomProviderCount = parsed.length
-      } catch {
-        const n = Number(u.usersCustomProvider)
-        if (Number.isFinite(n)) usersCustomProviderCount = n
-      }
-    } else if (typeof u.usersCustomProvider === 'number' && Number.isFinite(u.usersCustomProvider)) {
-      usersCustomProviderCount = u.usersCustomProvider
-    }
-    const usersCustomProvider = usersCustomProviderCount
+    const usersCustomProvider = activeCp + inactiveCp
     const totalKeys = counts?.total ?? 0
     const activeKeys = counts?.active ?? 0
     const inactiveKeys = counts?.inactive ?? 0
@@ -2643,7 +2642,7 @@ function reconcileLegacySchema(): void {
     }
     if (columns.has('requestsPerMinuteLimit')) db.exec('ALTER TABLE users DROP COLUMN requestsPerMinuteLimit')
     if (columns.has('providerKeysCount')) db.exec('ALTER TABLE users DROP COLUMN providerKeysCount')
-    addColumn('users', 'usersCustomProvider', 'INTEGER NOT NULL DEFAULT 0')
+    // usersCustomProvider column removed (moved to only_users_custom_providers table)
     addColumn('users', 'projectApiLink', "TEXT DEFAULT ''")
     addColumn('users', 'projectName', 'TEXT')
     addColumn('users', 'planSetup', 'TEXT')
@@ -4623,7 +4622,34 @@ Bun.serve({
     let pathname = url.pathname
     if (pathname.startsWith('/panel/')) {
       const rest = pathname.slice(6)
-      const qUid = (url.searchParams.get('uid') || '').trim()
+      const qUid = (url.searchParams.get('uid') || url.searchParams.get('userId') || url.searchParams.get('id') || '').trim()
+      const isBadUid = (v: string) =>
+        !v || v === '{uid}' || v === '{user_id}' || v === '{user-id}' || v === 'USER_ID'
+      const uidRequiredRoutes = new Set([
+        '/user-detail',
+        '/delete-user',
+        '/planusage',
+        '/api-key-list',
+        '/add-custom-providers',
+        '/update-custom-provider',
+        '/plans/redeem-coupon',
+        '/usage/request-details',
+      ])
+      if (uidRequiredRoutes.has(rest) && isBadUid(qUid)) {
+        return json(
+          { error: 'user id is required', required: 'uid', message: 'Please pass a valid user id via ?uid={user_id}' },
+          400,
+        )
+      }
+      if (rest === '/edit-plan') {
+        const planId = (url.searchParams.get('planId') || url.searchParams.get('id') || '').trim()
+        if (!planId || planId === '{plan_id}' || planId === 'PLAN_ID') {
+          return json(
+            { error: 'planId is required', required: 'planId', message: 'Please pass a valid plan id via ?planId={plan_id}' },
+            400,
+          )
+        }
+      }
       if (qUid) {
         if (!url.searchParams.has('id')) url.searchParams.set('id', qUid)
         if (!url.searchParams.has('userId')) url.searchParams.set('userId', qUid)
@@ -4644,6 +4670,12 @@ Bun.serve({
       } else if (rest === '/add-custom-providers') {
         const uid = (url.searchParams.get('uid') || url.searchParams.get('userId') || '').trim()
         pathname = `/api/users/${encodeURIComponent(uid)}/custom-providers`
+      } else if (rest === '/update-custom-provider') {
+        const uid = (url.searchParams.get('uid') || url.searchParams.get('userId') || '').trim()
+        const connId = (url.searchParams.get('connId') || '').trim()
+        pathname = connId
+          ? `/api/users/${encodeURIComponent(uid)}/custom-providers/${encodeURIComponent(connId)}`
+          : `/api/users/${encodeURIComponent(uid)}/custom-providers`
       } else if (rest.startsWith('/api/')) {
         pathname = rest
       } else {
@@ -6988,9 +7020,9 @@ Bun.serve({
           const insUser = db.prepare(`
             INSERT OR REPLACE INTO users (
               id, projectId, userEmail, userName,
-              isBanned, usersCustomProvider, projectApiLink, projectName, planSetup,
+              isBanned, projectApiLink, projectName, planSetup,
               createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
           for (const raw of body.users) {
             if (!raw || typeof raw !== 'object') continue
@@ -7010,7 +7042,6 @@ Bun.serve({
               uEmail,
               uName,
               u.isBanned ? 1 : 0,
-              Number(u.usersCustomProvider ?? u.customProviderKeysCount ?? 0),
               uLink,
               u.projectName ? String(u.projectName) : null,
               planSetupVal,
@@ -7274,9 +7305,9 @@ Bun.serve({
         db.prepare(`
           INSERT INTO users (
             id, projectId, userEmail, userName,
-            isBanned, usersCustomProvider, projectApiLink, projectName, planSetup,
+            isBanned, projectApiLink, projectName, planSetup,
             createdAt, updatedAt
-          ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id,
           body.projectId ? String(body.projectId) : null,
@@ -7353,68 +7384,150 @@ Bun.serve({
       }
       if (method === 'DELETE') {
         const body = await readBody(req)
-        const id = url.searchParams.get('id') || String(body.id || '')
-        if (!id) return json({ error: 'user id required' }, 400)
+        const id = (url.searchParams.get('uid') || url.searchParams.get('id') || String(body.uid || body.id || '')).trim()
+        if (!id || id === '{uid}' || id === '{user_id}' || id === '{user-id}') {
+          return json({ error: 'valid user id is required', required: 'uid' }, 400)
+        }
+        const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(id)
+        if (!existing) {
+          return json({ error: 'User not found', userId: id }, 404)
+        }
         db.prepare('DELETE FROM api_keys WHERE userId = ?').run(id)
         db.prepare('DELETE FROM users WHERE id = ?').run(id)
-        return json({ success: true })
+        return json({ success: true, deletedUserId: id })
       }
     }
 
-    // User custom providers (/api/users/:id/custom-providers)
+    // User custom providers (/api/users/:id/custom-providers) backed by only_users_custom_providers
     if (pathname.startsWith('/api/users/') && pathname.includes('/custom-providers')) {
       const rest = pathname.slice('/api/users/'.length)
       const parts = rest.split('/')
       const userId = decodeURIComponent(parts[0] || '')
       const connId = parts[2] ? decodeURIComponent(parts[2]) : ''
-      const collection = `user-custom-providers:${userId}`
 
       if (parts[1] === 'custom-providers') {
+        const formatRow = (r: Record<string, unknown>) => ({
+          id: String(r.id || ''),
+          userId: String(r.userId || ''),
+          providerId: String(r.providerId || ''),
+          providerType: String(r.providerType || 'openai'),
+          name: String(r.name || ''),
+          baseUrl: r.baseUrl ? String(r.baseUrl) : '',
+          endpointUrl: String(r.endpointUrl || '/chat/completions'),
+          apiKeyMasked: String(r.apiKeyMasked || ''),
+          hasApiKey: Boolean(r.hasApiKey),
+          customHeaders: r.customHeaders ? safeJsonParse(String(r.customHeaders), {}) : {},
+          isActive: Number(r.isActive) !== 0 ? 1 : 0,
+          createdAt: String(r.createdAt || ''),
+          updatedAt: String(r.updatedAt || ''),
+        })
+
         if (!connId && method === 'GET') {
           const rows = db
-            .query('SELECT data FROM providers WHERE collection = ? ORDER BY updatedAt DESC')
-            .all(collection) as Array<{ data: string }>
-          const keys = rows.map((r) => parseResourceData(r.data) as Record<string, unknown>)
+            .query('SELECT * FROM only_users_custom_providers WHERE userId = ? ORDER BY updatedAt DESC')
+            .all(userId) as Array<Record<string, unknown>>
+          const keys = rows.map(formatRow)
           return json({ keys, count: keys.length })
         }
         if (!connId && method === 'POST') {
           const body = await readBody(req)
           const now = new Date().toISOString()
           const id = `ucp-${Date.now()}`
-          const rawKey = String(body.apiKey || '')
+          const rawKey = String(body.apiKey || '').trim()
           const suffix = rawKey.length > 4 ? rawKey.slice(-4) : rawKey
-          const item = {
+          const apiKeyMasked = rawKey ? `••••${suffix}` : ''
+          const hasApiKey = rawKey ? 1 : 0
+          const customHeadersJson =
+            body.customHeaders !== undefined && body.customHeaders !== null
+              ? typeof body.customHeaders === 'string'
+                ? body.customHeaders
+                : JSON.stringify(body.customHeaders)
+              : null
+          const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : 1
+          db.prepare(`
+            INSERT OR REPLACE INTO only_users_custom_providers (
+              id, userId, providerId, providerType, name, baseUrl, endpointUrl,
+              apiKey, apiKeyMasked, hasApiKey, customHeaders, isActive, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
             id,
-            providerId: String(body.providerId || ''),
-            name: String(body.name || body.providerId || 'Custom Provider'),
-            apiKeyMasked: rawKey ? `••••${suffix}` : '',
-            hasApiKey: Boolean(rawKey),
-            isActive: 1,
-            createdAt: now,
-            updatedAt: now,
-          }
-          db.prepare('INSERT OR REPLACE INTO providers (collection, id, data, sortOrder, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
-            collection,
-            id,
-            JSON.stringify(item),
-            0,
+            userId,
+            String(body.providerId || ''),
+            String(body.providerType || 'openai'),
+            String(body.name || body.providerId || 'Custom Provider'),
+            body.baseUrl !== undefined && body.baseUrl !== null ? String(body.baseUrl) : null,
+            String(body.endpointUrl || '/chat/completions'),
+            rawKey || null,
+            apiKeyMasked,
+            hasApiKey,
+            customHeadersJson,
+            isActive,
+            now,
             now,
           )
-          const cpRows = db.query('SELECT data FROM providers WHERE collection = ?').all(collection) as Array<{ data: string }>
-          const cpList = cpRows.map((r) => {
-            try { return JSON.parse(r.data) } catch { return null }
-          }).filter(Boolean)
-          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(JSON.stringify(cpList), userId)
-          return json({ ok: true, key: item })
+          const saved = db.query('SELECT * FROM only_users_custom_providers WHERE id = ? LIMIT 1').get(id) as Record<string, unknown>
+          return json({ ok: true, key: formatRow(saved) })
+        }
+        if (method === 'PUT' || method === 'PATCH') {
+          const body = await readBody(req)
+          const targetId = connId || String(body.id || body.connId || '').trim()
+          if (!targetId) {
+            return json({ error: 'custom provider id is required', required: 'id' }, 400)
+          }
+          const existing = db
+            .query('SELECT * FROM only_users_custom_providers WHERE userId = ? AND id = ? LIMIT 1')
+            .get(userId, targetId) as Record<string, unknown> | null
+          if (!existing) {
+            return json({ error: 'custom provider not found', id: targetId }, 404)
+          }
+          const now = new Date().toISOString()
+          const hasNewKey = body.apiKey !== undefined && String(body.apiKey || '').trim().length > 0
+          const rawKey = hasNewKey ? String(body.apiKey).trim() : String(existing.apiKey || '')
+          const suffix = rawKey.length > 4 ? rawKey.slice(-4) : rawKey
+          const apiKeyMasked = hasNewKey ? `••••${suffix}` : String(existing.apiKeyMasked || '')
+          const hasApiKey = hasNewKey ? 1 : Number(existing.hasApiKey || 0)
+          const customHeadersJson =
+            body.customHeaders !== undefined
+              ? body.customHeaders === null
+                ? null
+                : typeof body.customHeaders === 'string'
+                  ? body.customHeaders
+                  : JSON.stringify(body.customHeaders)
+              : existing.customHeaders !== undefined && existing.customHeaders !== null
+                ? String(existing.customHeaders)
+                : null
+          db.prepare(`
+            UPDATE only_users_custom_providers
+            SET providerId = ?, providerType = ?, name = ?, baseUrl = ?, endpointUrl = ?,
+                apiKey = ?, apiKeyMasked = ?, hasApiKey = ?, customHeaders = ?, isActive = ?, updatedAt = ?
+            WHERE userId = ? AND id = ?
+          `).run(
+            body.providerId !== undefined ? String(body.providerId) : String(existing.providerId || ''),
+            body.providerType !== undefined ? String(body.providerType) : String(existing.providerType || 'openai'),
+            body.name !== undefined ? String(body.name) : String(existing.name || 'Custom Provider'),
+            body.baseUrl !== undefined ? (body.baseUrl ? String(body.baseUrl) : null) : (existing.baseUrl ? String(existing.baseUrl) : null),
+            body.endpointUrl !== undefined ? String(body.endpointUrl) : String(existing.endpointUrl || '/chat/completions'),
+            rawKey || null,
+            apiKeyMasked,
+            hasApiKey,
+            customHeadersJson,
+            body.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(existing.isActive ?? 1),
+            now,
+            userId,
+            targetId,
+          )
+          const updated = db.query('SELECT * FROM only_users_custom_providers WHERE id = ? LIMIT 1').get(targetId) as Record<string, unknown>
+          return json({ ok: true, key: formatRow(updated) })
         }
         if (connId && method === 'DELETE') {
-          db.prepare('DELETE FROM providers WHERE collection = ? AND id = ?').run(collection, connId)
-          const cpRows = db.query('SELECT data FROM providers WHERE collection = ?').all(collection) as Array<{ data: string }>
-          const cpList = cpRows.map((r) => {
-            try { return JSON.parse(r.data) } catch { return null }
-          }).filter(Boolean)
-          db.prepare('UPDATE users SET usersCustomProvider = ? WHERE id = ?').run(JSON.stringify(cpList), userId)
-          return json({ ok: true })
+          const existing = db
+            .query('SELECT id FROM only_users_custom_providers WHERE userId = ? AND id = ? LIMIT 1')
+            .get(userId, connId) as { id: string } | null
+          if (!existing) {
+            return json({ error: 'custom provider not found', id: connId }, 404)
+          }
+          db.prepare('DELETE FROM only_users_custom_providers WHERE userId = ? AND id = ?').run(userId, connId)
+          return json({ ok: true, deletedId: connId })
         }
       }
     }
@@ -7670,8 +7783,8 @@ Bun.serve({
 
         if (!existing) {
           db.prepare(`
-            INSERT INTO users (id, userEmail, userName, isBanned, projectApiLink, usersCustomProvider, planSetup, createdAt, updatedAt)
-            VALUES (?, ?, ?, 0, ?, '[]', ?, ?, ?)
+            INSERT INTO users (id, userEmail, userName, isBanned, projectApiLink, planSetup, createdAt, updatedAt)
+            VALUES (?, ?, ?, 0, ?, ?, ?, ?)
           `).run(
             resolvedUserId,
             rawEmail || `${resolvedUserId}@external.local`,
@@ -7727,8 +7840,8 @@ Bun.serve({
       const userId = existing ? String(existing.id) : explicitId || `usr-${Date.now()}`
       if (!existing) {
         db.prepare(`
-          INSERT INTO users (id, userEmail, userName, isBanned, projectApiLink, usersCustomProvider, createdAt, updatedAt)
-          VALUES (?, ?, ?, 0, ?, 0, ?, ?)
+          INSERT INTO users (id, userEmail, userName, isBanned, projectApiLink, createdAt, updatedAt)
+          VALUES (?, ?, ?, 0, ?, ?, ?)
         `).run(
           userId,
           email || `${userId}@external.local`,
@@ -7968,7 +8081,27 @@ Bun.serve({
         const keyDisplay = maskKey(rawKey)
         const rawKeyName = body.keyName ?? body.name
         const keyName = typeof rawKeyName === 'string' && rawKeyName.trim() ? rawKeyName.trim() : 'Code Work'
-        const userId = typeof body.userId === 'string' && body.userId.trim() ? body.userId.trim() : null
+        const rawUid = body.userId ?? body.uid ?? body.user_id ?? ''
+        const userId = typeof rawUid === 'string' && rawUid.trim() ? rawUid.trim() : null
+        const isPanelCreateKey = url.pathname === '/panel/create-api-key'
+        const isBadKeyUid =
+          !userId ||
+          userId === 'USER_ID' ||
+          userId === '{uid}' ||
+          userId === '{user_id}' ||
+          userId === '{user-id}'
+        if (isPanelCreateKey && isBadKeyUid) {
+          return json({ error: 'valid user id is required', required: 'userId' }, 400)
+        }
+        if (userId) {
+          if (isBadKeyUid) {
+            return json({ error: 'valid user id is required', required: 'userId' }, 400)
+          }
+          const existingUser = db.prepare('SELECT id FROM users WHERE id = ?').get(userId)
+          if (!existingUser) {
+            return json({ error: 'user not found', userId }, 404)
+          }
+        }
         const projectId = body.projectId ? String(body.projectId).trim() : null
         const rawExpires = body.expiresAt ?? body.expiryDate ?? null
         const expiresAt = typeof rawExpires === 'string' && rawExpires.trim() ? rawExpires.trim() : null
@@ -12941,13 +13074,15 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       const id = `usr_${Math.random().toString(36).slice(2, 10)}`
       const now = new Date().toISOString()
       db.prepare(`
-        INSERT INTO users (id, userName, userEmail, projectId, isBanned, planSetup, createdAt, updatedAt)
-        VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+        INSERT INTO users (id, userName, userEmail, projectId, projectName, projectApiLink, isBanned, planSetup, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
       `).run(
         id,
         name,
         email,
         String(projRow.id),
+        String(projRow.name || ''),
+        String(projRow.apiLink || ''),
         JSON.stringify({ tokenBudget: 0, tokensUsed: 0, rpmLimit: 60, allowedModels: '', modelLimits: [], assignedModels: [] }),
         now,
         now,
@@ -12984,10 +13119,12 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       if (!projRow?.id) return json({ error: 'invalid project auth key' }, 401)
 
       const body = await readBody(req)
-      const userId = String(body.id ?? body.userId ?? '').trim()
-      if (!userId) return json({ error: 'id (or userId) is required' }, 400)
+      const userId = String(body.id ?? body.uid ?? body.userId ?? url.searchParams.get('uid') ?? '').trim()
+      if (!userId || userId === 'USER_ID' || userId === '{uid}' || userId === '{user_id}' || userId === '{user-id}') {
+        return json({ error: 'valid user id is required', required: 'id' }, 400)
+      }
       const existing = db.query('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId) as Record<string, unknown> | null
-      if (!existing) return json({ error: 'user not found' }, 404)
+      if (!existing) return json({ error: 'user not found', userId }, 404)
 
       const now = new Date().toISOString()
       const userName = body.userName !== undefined || body.name !== undefined

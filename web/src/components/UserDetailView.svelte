@@ -161,8 +161,8 @@
     selectedModelMap = nextMap
   }
 
-  async function loadDetail() {
-    loading = true
+  async function loadDetail(silent = false) {
+    if (!silent) loading = true
     error = null
     try {
       const pid = scope.selectedWebsiteId
@@ -462,7 +462,7 @@
     refreshing = true
     const startedAt = Date.now()
     try {
-      await loadDetail()
+      await loadDetail(true)
       const elapsed = Date.now() - startedAt
       if (elapsed < 350) {
         await new Promise((r) => setTimeout(r, 350 - elapsed))
@@ -715,7 +715,7 @@
         })
         notifications.success('User token usage & limits reset')
       }
-      await loadDetail()
+      await loadDetail(true)
       await scope.loadWebsites()
     } catch (err) {
       notifications.error(err instanceof Error ? err.message : 'Failed to reset limits')
@@ -767,7 +767,25 @@
         limitMode: existing?.limitMode ?? 'unlimited',
         tokenLimit: existing?.tokenLimit ?? 0,
         rpmLimit: cleanRpm,
+        maxQueueReq: (existing as any)?.maxQueueReq ?? 0,
       },
+    }
+  }
+
+  function setModelMaxQueueReq(policy: BankModelOption, maxQueue: number) {
+    const cleanQueue = Math.max(0, Math.floor(maxQueue))
+    const existing = selectedModelMap[policy.targetId]
+    selectedModelMap = {
+      ...selectedModelMap,
+      [policy.targetId]: {
+        targetId: policy.targetId,
+        targetName: policy.targetName || policy.targetId,
+        providerId: policy.providerId,
+        limitMode: existing?.limitMode ?? 'unlimited',
+        tokenLimit: existing?.tokenLimit ?? 0,
+        rpmLimit: existing?.rpmLimit ?? 0,
+        maxQueueReq: cleanQueue,
+      } as any,
     }
   }
 
@@ -840,7 +858,7 @@
       saved = true
       setTimeout(() => (saved = false), 2000)
       notifications.success('User details & plan saved')
-      await loadDetail()
+      await loadDetail(true)
       await scope.loadWebsites()
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('cheaprouter:refresh-api-keys'))
@@ -1296,6 +1314,7 @@
                 {@const isLimited = !!chosen && chosen.limitMode === 'limited' && chosen.tokenLimit > 0}
                 {@const currentMillions = getModelMillions(chosen)}
                 {@const currentRpm = chosen?.rpmLimit ?? 0}
+                {@const currentMaxQueue = (chosen as any)?.maxQueueReq ?? 0}
                 <div
                   class="rounded-[10px] border p-3.5 transition-colors {isLimited || currentRpm > 0
                     ? 'border-amber-500/50 bg-surface'
@@ -1357,6 +1376,24 @@
                             setModelRpmLimit(policy, Number(raw) || 0)
                           }}
                           class="w-20 rounded-[7px] border px-2 py-1 font-code text-[11px] text-text-main focus:border-brand-500/40 focus:outline-none {currentRpm > 0
+                            ? 'border-brand-500/60 bg-surface-2'
+                            : 'border-border bg-surface-2'}"
+                        />
+                      </label>
+
+                      <label class="flex items-center gap-1.5">
+                        <span class="text-[10px] text-text-subtle">Max Queue</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={currentMaxQueue}
+                          placeholder="0"
+                          oninput={(e) => {
+                            const raw = (e.currentTarget as HTMLInputElement).value
+                            setModelMaxQueueReq(policy, Number(raw) || 0)
+                          }}
+                          class="w-20 rounded-[7px] border px-2 py-1 font-code text-[11px] text-text-main focus:border-brand-500/40 focus:outline-none {currentMaxQueue > 0
                             ? 'border-brand-500/60 bg-surface-2'
                             : 'border-border bg-surface-2'}"
                         />
