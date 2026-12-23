@@ -282,6 +282,7 @@ db.exec(`
     apiKeyMasked TEXT,
     hasApiKey INTEGER NOT NULL DEFAULT 0,
     customHeaders TEXT,
+    modelNames TEXT,
     isActive INTEGER NOT NULL DEFAULT 1,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
@@ -4128,9 +4129,17 @@ function applyGuardrailPolicies(
  */
 async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatalogResult> {
   const auth = req.headers.get('authorization') || ''
-  const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
-  const keyRow = rawKey ? findApiKeyRow(rawKey) : null
-  if (rawKey && !keyRow) {
+  const xProjKey = (req.headers.get('x-project-key') || '').trim()
+  const rawKey = (auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()) || xProjKey
+  const isPanelRoute = new URL(req.url).pathname.startsWith('/panel/')
+  const matchedProject =
+    isPanelRoute && rawKey
+      ? (db
+          .query('SELECT id, name FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+          .get(rawKey) as { id: string; name: string } | null)
+      : null
+  const keyRow = !matchedProject && rawKey ? findApiKeyRow(rawKey) : null
+  if (rawKey && !matchedProject && !keyRow) {
     return {
       ok: false,
       response: json({ error: { message: 'Invalid API key', type: 'authentication_error' } }, 401, {
@@ -4630,8 +4639,10 @@ Bun.serve({
         '/delete-user',
         '/planusage',
         '/api-key-list',
+        '/get-custom-providers',
         '/add-custom-providers',
         '/update-custom-provider',
+        '/delete-custom-provider',
         '/plans/redeem-coupon',
         '/usage/request-details',
       ])
@@ -4663,16 +4674,39 @@ Bun.serve({
       } else if (rest === '/edit-plan') {
         const planId = (url.searchParams.get('planId') || url.searchParams.get('id') || '').trim()
         pathname = planId ? `/api/plans/${encodeURIComponent(planId)}` : '/api/plans'
+      } else if (rest === '/delete-plan') {
+        const planId = (url.searchParams.get('planId') || url.searchParams.get('id') || '').trim()
+        if (!planId || planId === '{plan_id}' || planId === 'PLAN_ID') {
+          return json(
+            {
+              error: 'planId is required',
+              required: 'planId',
+              message: 'Please pass a valid plan id via ?planId={plan_id}',
+            },
+            400,
+          )
+        }
+        pathname = `/api/plans/${encodeURIComponent(planId)}`
       } else if (rest === '/api-key-list' || rest === '/create-api-key') {
         pathname = '/api/keys'
       } else if (rest === '/plans/redeem-coupon') {
         pathname = '/api/external/plans/redeem-coupon'
-      } else if (rest === '/add-custom-providers') {
+      } else if (rest === '/get-custom-providers' || rest === '/add-custom-providers') {
         const uid = (url.searchParams.get('uid') || url.searchParams.get('userId') || '').trim()
         pathname = `/api/users/${encodeURIComponent(uid)}/custom-providers`
-      } else if (rest === '/update-custom-provider') {
+      } else if (rest === '/update-custom-provider' || rest === '/delete-custom-provider') {
         const uid = (url.searchParams.get('uid') || url.searchParams.get('userId') || '').trim()
-        const connId = (url.searchParams.get('connId') || '').trim()
+        const connId = (url.searchParams.get('connId') || url.searchParams.get('providerConnId') || '').trim()
+        if (rest === '/delete-custom-provider' && (!connId || connId === '{conn_id}' || connId === 'PROVIDER_CONN_ID')) {
+          return json(
+            {
+              error: 'custom provider id is required',
+              required: 'connId',
+              message: 'Please pass a valid custom provider id via ?connId={provider_conn_id}',
+            },
+            400,
+          )
+        }
         pathname = connId
           ? `/api/users/${encodeURIComponent(uid)}/custom-providers/${encodeURIComponent(connId)}`
           : `/api/users/${encodeURIComponent(uid)}/custom-providers`
@@ -4797,12 +4831,39 @@ Bun.serve({
       const catalog = await resolveClientModelCatalog(req)
       if (!catalog.ok) return catalog.response
       const projectName = String(catalog.userRow?.projectName || '').trim() || 'router'
+      const userId = String(catalog.userRow?.id || '').trim()
+      const standardModels = catalog.models.map((m) => toPublicModelObject(m, projectName))
+      const customRows = userId
+        ? (db
+            .query('SELECT * FROM only_users_custom_providers WHERE userId = ? AND isActive != 0 ORDER BY updatedAt DESC')
+            .all(userId) as Array<Record<string, unknown>>)
+        : []
+      const customModels: Array<Record<string, unknown>> = []
+      for (const r of customRows) {
+        if (!Number(r.hasApiKey) && !String(r.apiKey || '').trim()) continue
+        const rawModels = String(r.modelNames || '').trim()
+        const modelIds = rawModels
+          ? rawModels.split(',').map((s) => s.trim()).filter(Boolean)
+          : []
+        for (const modelId of modelIds) {
+          customModels.push({
+            id: modelId,
+            object: 'model',
+            created: Math.floor(Date.now() / 1000),
+            owned_by: String(r.name || 'custom-provider'),
+            name: modelId,
+            provider_type: String(r.providerType || 'openai'),
+            connection_id: String(r.id || ''),
+            is_custom_provider: true,
+          })
+        }
+      }
       return json(
-        { object: 'list', data: catalog.models.map((m) => toPublicModelObject(m, projectName)) },
+        { object: 'list', data: [...standardModels, ...customModels] },
         200,
         {
           'X-Plan': String(catalog.matchedPlan?.name || 'All'),
-          'X-User-Id': String(catalog.userRow?.id || 'guest'),
+          'X-User-Id': userId || 'guest',
         },
       )
     }
@@ -7409,14 +7470,14 @@ Bun.serve({
         const formatRow = (r: Record<string, unknown>) => ({
           id: String(r.id || ''),
           userId: String(r.userId || ''),
-          providerId: String(r.providerId || ''),
           providerType: String(r.providerType || 'openai'),
           name: String(r.name || ''),
           baseUrl: r.baseUrl ? String(r.baseUrl) : '',
           endpointUrl: String(r.endpointUrl || '/chat/completions'),
-          apiKeyMasked: String(r.apiKeyMasked || ''),
+          apiKey: String(r.apiKey || ''),
           hasApiKey: Boolean(r.hasApiKey),
           customHeaders: r.customHeaders ? safeJsonParse(String(r.customHeaders), {}) : {},
+          modelNames: String(r.modelNames || ''),
           isActive: Number(r.isActive) !== 0 ? 1 : 0,
           createdAt: String(r.createdAt || ''),
           updatedAt: String(r.updatedAt || ''),
@@ -7444,11 +7505,17 @@ Bun.serve({
                 : JSON.stringify(body.customHeaders)
               : null
           const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : 1
+          const modelNamesVal =
+            body.modelNames !== undefined && body.modelNames !== null
+              ? Array.isArray(body.modelNames)
+                ? body.modelNames.map((s: unknown) => String(s || '').trim()).filter(Boolean).join(', ')
+                : String(body.modelNames).trim()
+              : ''
           db.prepare(`
             INSERT OR REPLACE INTO only_users_custom_providers (
               id, userId, providerId, providerType, name, baseUrl, endpointUrl,
-              apiKey, apiKeyMasked, hasApiKey, customHeaders, isActive, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              apiKey, apiKeyMasked, hasApiKey, customHeaders, modelNames, isActive, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             id,
             userId,
@@ -7461,6 +7528,7 @@ Bun.serve({
             apiKeyMasked,
             hasApiKey,
             customHeadersJson,
+            modelNamesVal || null,
             isActive,
             now,
             now,
@@ -7496,10 +7564,20 @@ Bun.serve({
               : existing.customHeaders !== undefined && existing.customHeaders !== null
                 ? String(existing.customHeaders)
                 : null
+          const modelNamesVal =
+            body.modelNames !== undefined
+              ? body.modelNames === null
+                ? null
+                : Array.isArray(body.modelNames)
+                  ? body.modelNames.map((s: unknown) => String(s || '').trim()).filter(Boolean).join(', ')
+                  : String(body.modelNames).trim()
+              : existing.modelNames !== undefined && existing.modelNames !== null
+                ? String(existing.modelNames)
+                : null
           db.prepare(`
             UPDATE only_users_custom_providers
             SET providerId = ?, providerType = ?, name = ?, baseUrl = ?, endpointUrl = ?,
-                apiKey = ?, apiKeyMasked = ?, hasApiKey = ?, customHeaders = ?, isActive = ?, updatedAt = ?
+                apiKey = ?, apiKeyMasked = ?, hasApiKey = ?, customHeaders = ?, modelNames = ?, isActive = ?, updatedAt = ?
             WHERE userId = ? AND id = ?
           `).run(
             body.providerId !== undefined ? String(body.providerId) : String(existing.providerId || ''),
@@ -7511,6 +7589,7 @@ Bun.serve({
             apiKeyMasked,
             hasApiKey,
             customHeadersJson,
+            modelNamesVal || null,
             body.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(existing.isActive ?? 1),
             now,
             userId,
@@ -8714,6 +8793,20 @@ Bun.serve({
                     // ignore individual pipe_model upsert errors
                   }
                 }
+              }
+              // Remove any pipe_models rows for this project that were unselected
+              try {
+                const keptIds = selectedModels.map((m) => m.refrenceidfromprovider)
+                if (keptIds.length === 0) {
+                  db.prepare('DELETE FROM pipe_models WHERE projectId = ?').run(projectId)
+                } else {
+                  const placeholders = keptIds.map(() => '?').join(', ')
+                  db.prepare(
+                    `DELETE FROM pipe_models WHERE projectId = ? AND refidfromprojmodel NOT IN (${placeholders})`,
+                  ).run(projectId, ...keptIds)
+                }
+              } catch {
+                // ignore pipe_model cleanup errors
               }
               try {
                 db.prepare(
@@ -16149,9 +16242,17 @@ function voiceLanguageLabel(code: string): string {
 async function proxyUpstreamPassthrough(req: Request, subpath: string, method: string): Promise<Response> {
   const started = Date.now()
   const auth = req.headers.get('authorization') || ''
-  const rawKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()
-  const keyRow = rawKey ? findApiKeyRow(rawKey) : null
-  if (rawKey && !keyRow) {
+  const xProjKey = (req.headers.get('x-project-key') || '').trim()
+  const rawKey = (auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth.trim()) || xProjKey
+  const isPanelRoute = new URL(req.url).pathname.startsWith('/panel/')
+  const matchedProject =
+    isPanelRoute && rawKey
+      ? (db
+          .query('SELECT id, name FROM projects WHERE "project-auth-key" = ? LIMIT 1')
+          .get(rawKey) as { id: string; name: string } | null)
+      : null
+  const keyRow = !matchedProject && rawKey ? findApiKeyRow(rawKey) : null
+  if (rawKey && !matchedProject && !keyRow) {
     return json({ error: { message: 'Invalid API key', type: 'authentication_error' } }, 401, {
       'X-Status': 'invalid_api_key',
     })

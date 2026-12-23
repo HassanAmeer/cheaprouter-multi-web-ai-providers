@@ -802,11 +802,11 @@
   async function togglePlanHidden(plan: Plan) {
     const nextHidden = !Boolean(plan.isHidden)
     try {
-      await updatePlan(plan.id, { isHidden: nextHidden })
+      await api.updatePlan(plan.id, { isHidden: nextHidden })
       plan.isHidden = nextHidden
       projectPlans = projectPlans.map((p) => (p.id === plan.id ? { ...p, isHidden: nextHidden } : p))
-    } catch {
-      // ignore error
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err)
     }
   }
 

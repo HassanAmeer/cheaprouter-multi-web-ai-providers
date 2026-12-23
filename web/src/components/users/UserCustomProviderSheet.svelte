@@ -28,6 +28,7 @@
   let attachKeyName = $state('')
   let attachApiKey = $state('')
   let showAttachApiKey = $state(false)
+  let attachModelNames = $state('')
   let attachCustomHeaders = $state('')
   let attachFormExpanded = $state(true)
 
@@ -91,6 +92,7 @@
     attachKeyName = ''
     attachApiKey = ''
     attachBaseUrl = ''
+    attachModelNames = ''
     attachCustomHeaders = ''
     attachProviderType = 'openai'
     attachEndpointUrl = '/chat/completions'
@@ -203,11 +205,13 @@
         providerType: attachProviderType,
         baseUrl: attachBaseUrl.trim(),
         endpointUrl: attachEndpointUrl.trim(),
+        ...(attachModelNames.trim() ? { modelNames: attachModelNames.trim() } : {}),
         ...(parsedHeaders ? { customHeaders: parsedHeaders } : {}),
       })
       attachKeyName = ''
       attachApiKey = ''
       attachBaseUrl = ''
+      attachModelNames = ''
       attachCustomHeaders = ''
       attachEndpointUrl = PROVIDER_TYPE_OPTIONS.find((o) => o.value === attachProviderType)?.placeholder || '/chat/completions'
       const res = await api.getUserCustomProviders(user.id)
@@ -398,6 +402,19 @@
               >
                 Add Header
               </button>
+            </div>
+            <div>
+              <label class="mb-1 block text-[11px] font-medium text-text-muted" for="cp-model-names">Add Model Names (comma-separated)</label>
+              <input
+                id="cp-model-names"
+                type="text"
+                bind:value={attachModelNames}
+                placeholder="gpt-4o, gpt-4o-mini, claude-3-5-sonnet"
+                class="w-full rounded-[8px] border border-border bg-surface-1 px-3 py-2 font-code text-xs text-text-main placeholder:text-text-subtle/70 outline-none focus:border-brand-500/40"
+              />
+              <p class="mt-1 text-[10px] text-text-muted">
+                Comma-separated model IDs shown in <code class="font-code">/v1/models</code> when this provider is enabled with an API key.
+              </p>
             </div>
             <button
               type="submit"

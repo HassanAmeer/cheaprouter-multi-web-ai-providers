@@ -1169,20 +1169,36 @@
           sample: `curl -X POST ${base}/panel/create-api-key \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"userId":"USER_ID","name":"Default Key","expiresAt":"2027-01-21T23:59:59.000Z","isActive":true}'`,
         },
         {
+          method: 'GET',
+          path: '/panel/get-custom-providers?uid={user_id}',
+          label: 'List custom provider keys',
+          description:
+            'Lists all custom provider connections stored in `only_users_custom_providers` for the specified user.',
+          sample: `curl "${base}/panel/get-custom-providers?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}"`,
+        },
+        {
           method: 'POST',
           path: '/panel/add-custom-providers?uid={user_id}',
           label: 'Create custom provider key',
           description:
-            'Adds a custom provider connection (base URL and external API key) for the user.',
-          sample: `curl -X POST "${base}/panel/add-custom-providers?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"My Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-..."}'`,
+            'Adds a custom provider connection to `only_users_custom_providers` for the user with full UI configuration (`providerId`, `providerType`, `name`, `baseUrl`, `endpointUrl`, `apiKey`, `customHeaders`, `modelNames`, `isActive`).',
+          sample: `curl -X POST "${base}/panel/add-custom-providers?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"providerId":"","providerType":"openai","name":"My Provider","baseUrl":"https://api.example.com/v1","endpointUrl":"/chat/completions","apiKey":"sk-...","customHeaders":{},"modelNames":"gpt-4o, gpt-4o-mini","isActive":true}'`,
         },
         {
           method: 'PUT',
-          path: '/panel/update-custom-provider?uid={user_id}',
+          path: '/panel/update-custom-provider?uid={user_id}&connId={provider_conn_id}',
           label: 'Update custom provider key',
           description:
-            'Updates an existing custom provider connection (`id`, `name`, `providerId`, `baseUrl`, `apiKey`, `isActive`) for the user.',
-          sample: `curl -X PUT "${base}/panel/update-custom-provider?uid=USER_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"PROVIDER_CONN_ID","name":"Updated Provider","baseUrl":"https://api.example.com/v1","apiKey":"sk-...","isActive":true}'`,
+            'Updates an existing custom provider connection in `only_users_custom_providers` (`providerType`, `name`, `baseUrl`, `endpointUrl`, `apiKey`, `customHeaders`, `modelNames`, `isActive`). Pass `connId` in the query string or `id` in the JSON body.',
+          sample: `curl -X PUT "${base}/panel/update-custom-provider?uid=USER_ID&connId=PROVIDER_CONN_ID" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"PROVIDER_CONN_ID","providerType":"openai","name":"Updated Provider","baseUrl":"https://api.example.com/v1","endpointUrl":"/chat/completions","apiKey":"sk-...","customHeaders":{},"modelNames":"gpt-4o, gpt-4o-mini","isActive":true}'`,
+        },
+        {
+          method: 'DELETE',
+          path: '/panel/delete-custom-provider?uid={user_id}&connId={provider_conn_id}',
+          label: 'Delete custom provider key',
+          description:
+            'Deletes a custom provider connection from `only_users_custom_providers` for the specified user.',
+          sample: `curl -X DELETE "${base}/panel/delete-custom-provider?uid=USER_ID&connId=PROVIDER_CONN_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
       ],
     },
@@ -1263,6 +1279,14 @@
           description:
             'Updates any plan field, including enabling/disabling coupons or changing a coupon code, max uses or active state.',
           sample: `curl -X PUT "${base}/panel/edit-plan?planId=PLAN_ID" \\\n  -H "Content-Type: application/json" \\\n  -d '{"currentPrice":10000000,"coupons":[{"code":"LAUNCH20","discountPercent":20,"maxUses":200,"usedCount":3,"active":true,"expiresAt":"2027-01-31T23:59:59Z"}]}'`,
+        },
+        {
+          method: 'DELETE',
+          path: '/panel/delete-plan?planId={plan_id}',
+          label: 'Delete plan',
+          description:
+            'Deletes a plan by its planId from the plans table. Returns 400 if planId is missing or a placeholder.',
+          sample: `curl -X DELETE "${base}/panel/delete-plan?planId=PLAN_ID" \\\n  -H "Authorization: Bearer ${key}"`,
         },
         {
           method: 'POST',
