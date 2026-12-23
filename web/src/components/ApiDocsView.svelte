@@ -1659,8 +1659,41 @@
     testHeadersText = JSON.stringify(h, null, 2)
   }
 
+  let regeneratingProjectKey = $state(false)
+
+  async function regenerateProjectKeyForTest() {
+    if (!selectedWebsite?.id || regeneratingProjectKey) return
+    regeneratingProjectKey = true
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(selectedWebsite.id)}/regenerate-auth-key`, {
+        method: 'POST',
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        testError = err?.error || 'Failed to regenerate project auth key.'
+        return
+      }
+      const data = (await res.json()) as { projectAuthKey?: string }
+      if (data.projectAuthKey) {
+        saveTestApiKey(data.projectAuthKey)
+        testHeadersText = JSON.stringify(
+          {
+            Authorization: `Bearer ${data.projectAuthKey}`,
+            ...(currentTestItem?.ep.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+          },
+          null,
+          2,
+        )
+      }
+    } catch {
+      testError = 'Failed to regenerate project auth key.'
+    } finally {
+      regeneratingProjectKey = false
+    }
+  }
+
   async function useProjectKeyForTest() {
-    if (testSource === 'web' && selectedWebsite?.id) {
+    if (selectedWebsite?.id) {
       try {
         const res = await fetch('/api/projects')
         if (res.ok) {
@@ -1921,14 +1954,26 @@
               <label for="docs-test-api-key" class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
                 Saved Test API Key
               </label>
-              {#if primaryKey}
-                <button
-                  type="button"
-                  onclick={useProjectKeyForTest}
-                  class="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
-                >
-                  Use Project Key
-                </button>
+              {#if selectedWebsite?.id || primaryKey}
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onclick={useProjectKeyForTest}
+                    class="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    Use Project Key
+                  </button>
+                  {#if selectedWebsite?.id}
+                    <button
+                      type="button"
+                      onclick={regenerateProjectKeyForTest}
+                      disabled={regeneratingProjectKey}
+                      class="text-[10px] font-semibold text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {regeneratingProjectKey ? 'Regenerating...' : 'Regenerate'}
+                    </button>
+                  {/if}
+                </div>
               {/if}
             </div>
             <div class="flex items-center gap-1.5">

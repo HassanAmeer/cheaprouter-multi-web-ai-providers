@@ -13400,6 +13400,15 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
       return json(rows)
     }
 
+    if (pathname.startsWith('/api/projects/') && pathname.endsWith('/regenerate-auth-key') && method === 'POST') {
+      const projectId = decodeURIComponent(pathname.slice('/api/projects/'.length, -'/regenerate-auth-key'.length))
+      const existing = db.query('SELECT id FROM projects WHERE id = ? LIMIT 1').get(projectId) as { id?: string } | null
+      if (!existing?.id) return json({ error: 'Project not found' }, 404)
+      const newKey = `proj-auth-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('hex')}`
+      db.query('UPDATE projects SET "project-auth-key" = ?, updatedAt = ? WHERE id = ?').run(newKey, Date.now(), projectId)
+      return json({ id: projectId, projectAuthKey: newKey })
+    }
+
     if (pathname === '/api/planusage' && method === 'GET') {
       const userId = (url.searchParams.get('userId') || url.searchParams.get('id') || '').trim()
       if (!userId) return json({ error: 'userId is required' }, 400)
