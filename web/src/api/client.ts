@@ -371,8 +371,6 @@ export interface PlanModelRule {
   selectedPipeModelId?: string
   modelId?: string
   modelName?: string
-  modelId?: string
-  modelName?: string
   model?: string
   rpmLimit?: number
   maxQueueReq?: number

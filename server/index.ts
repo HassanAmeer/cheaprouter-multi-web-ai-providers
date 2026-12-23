@@ -405,6 +405,9 @@ db.exec(`
     if (!projectCols.has('systemMsg')) {
       db.exec('ALTER TABLE projects ADD COLUMN systemMsg TEXT')
     }
+    if (!projectCols.has('planExpiredMsg')) {
+      db.exec('ALTER TABLE projects ADD COLUMN planExpiredMsg TEXT')
+    }
   }
 
   // Ensure new columns exist on `pipe_models`.
@@ -1912,6 +1915,7 @@ function serializeProjectRow(raw: Record<string, unknown>): Record<string, unkno
     isActive: raw.isActive !== undefined ? Boolean(raw.isActive) : !Boolean(raw.isBanned),
     OnExhaustionMsg: raw.OnExhaustionMsg ?? null,
     systemMsg: raw.systemMsg ?? null,
+    planExpiredMsg: raw.planExpiredMsg ?? null,
     createdAt: raw.createdAt ?? null,
     updatedAt: raw.updatedAt ?? null,
   }
@@ -4187,10 +4191,25 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
   }
   const userPlanSetup = safeJsonParse<Record<string, unknown> | null>(userRow?.planSetup, null)
   if (isExpiredTimestamp(userPlanSetup?.expiresAt)) {
+    const uProjId = String(userRow?.projectId || '').trim()
+    let customExpiredMsg = ''
+    if (uProjId) {
+      const pRow = db
+        .query('SELECT planExpiredMsg FROM projects WHERE id = ? LIMIT 1')
+        .get(uProjId) as { planExpiredMsg?: string | null } | null
+      customExpiredMsg = typeof pRow?.planExpiredMsg === 'string' ? pRow.planExpiredMsg.trim() : ''
+    }
     return {
       ok: false,
       response: json(
-        { error: { message: 'Plan expired', type: 'permission_error' } },
+        {
+          error: {
+            message:
+              customExpiredMsg ||
+              'Your plan has expired. You can purchase another plan or renew now to get 50% off.',
+            type: 'permission_error',
+          },
+        },
         403,
         { 'X-Status': 'plan_expired', 'X-User-Id': String(userRow?.id || '') },
       ),
@@ -4240,6 +4259,21 @@ async function resolveClientModelCatalog(req: Request): Promise<ClientModelCatal
         (Array.isArray(userPlanSetup.allowedModels) && userPlanSetup.allowedModels.length > 0)),
   )
   const effectivePlan = hasUserModels ? userPlanSetup : matchedPlan
+  if (!matchedProject && userRow && !effectivePlan) {
+    return {
+      ok: false,
+      response: json(
+        {
+          error: {
+            message: 'Please purchase a plan or start from free to access models.',
+            type: 'permission_error',
+          },
+        },
+        403,
+        { 'X-Status': 'plan_required', 'X-User-Id': String(userRow.id || '') },
+      ),
+    }
+  }
   const policy = effectivePlan ? planModelPolicy(effectivePlan) : { allowAll: true, allowed: new Set<string>() }
   // The model list must match what the proxy will accept: plan, user and key
   // allow-lists all narrow the catalog.
@@ -8739,6 +8773,25 @@ Bun.serve({
                     : ''
               try {
                 db.prepare('UPDATE projects SET OnExhaustionMsg = ?, updatedAt = ? WHERE id = ?').run(
+                  msgVal,
+                  new Date().toISOString(),
+                  projectId,
+                )
+              } catch {
+                // ignore if projects row does not exist
+              }
+            }
+          } else if (k.startsWith('projectPlanExpiredMessage_')) {
+            const projectId = k.slice('projectPlanExpiredMessage_'.length)
+            if (projectId) {
+              const msgVal =
+                v && typeof v === 'object' && 'message' in (v as Record<string, unknown>)
+                  ? String((v as Record<string, unknown>).message ?? '')
+                  : typeof v === 'string'
+                    ? v
+                    : ''
+              try {
+                db.prepare('UPDATE projects SET planExpiredMsg = ?, updatedAt = ? WHERE id = ?').run(
                   msgVal,
                   new Date().toISOString(),
                   projectId,

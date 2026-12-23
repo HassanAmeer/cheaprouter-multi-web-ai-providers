@@ -169,6 +169,32 @@
   let savingSystemMessage = $state(false)
   let systemMessageStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
 
+  let projectExpiredMessages = $state<Record<string, string>>({})
+  let savingExpiredMessage = $state(false)
+  let expiredMessageStatus = $state<{ text: string; kind: 'ok' | 'err' } | null>(null)
+
+  function getProjectExpiredMessage(projectId: string): string {
+    if (projectId in projectExpiredMessages) return projectExpiredMessages[projectId]
+    const proj = selectedProject?.id === projectId ? (selectedProject as unknown as Record<string, unknown>) : undefined
+    return typeof proj?.planExpiredMsg === 'string' ? proj.planExpiredMsg : ''
+  }
+
+  async function saveProjectExpiredMessage(projectId: string) {
+    savingExpiredMessage = true
+    const message = getProjectExpiredMessage(projectId)
+    try {
+      await api.updateSettings({ [`projectPlanExpiredMessage_${projectId}`]: { message } })
+      expiredMessageStatus = { text: 'Plan expired message saved', kind: 'ok' }
+    } catch {
+      expiredMessageStatus = { text: 'Failed to save plan expired message', kind: 'err' }
+    } finally {
+      savingExpiredMessage = false
+      setTimeout(() => {
+        expiredMessageStatus = null
+      }, 3000)
+    }
+  }
+
   function showSystemMessageStatus(text: string, kind: 'ok' | 'err' = 'ok') {
     systemMessageStatus = { text, kind }
     setTimeout(() => {
@@ -1488,6 +1514,43 @@
           </div>
         {/if}
       </div>
+
+      <!-- Project Plan Expired Message -->
+      {#if selectedProject}
+      <div class="rounded-xl border border-border bg-surface-2/50 p-4 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-semibold text-text-main uppercase tracking-wider">Plan Expired Message</span>
+          </div>
+          <button
+            type="button"
+            onclick={() => saveProjectExpiredMessage(selectedProject.id)}
+            disabled={savingExpiredMessage}
+            class="h-8 px-3 rounded-lg text-xs font-semibold bg-brand-500 text-white hover:bg-brand-600 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+          >
+            <Save class="w-3.5 h-3.5" />
+            <span>{savingExpiredMessage ? 'Saving...' : 'Save'}</span>
+          </button>
+        </div>
+        <p class="text-[11px] text-text-subtle">
+          Returned to API callers when this project&apos;s user plan has expired (leave empty for default message).
+        </p>
+        <textarea
+          rows="2"
+          value={getProjectExpiredMessage(selectedProject.id)}
+          oninput={(e) => {
+            projectExpiredMessages[selectedProject.id] = (e.currentTarget as HTMLTextAreaElement).value
+          }}
+          placeholder="Your plan has expired. You can purchase another plan or renew now to get 50% off."
+          class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text-main placeholder:text-text-subtle/60 focus:outline-none focus:border-brand-500"
+        ></textarea>
+        {#if expiredMessageStatus}
+          <div class="text-[11px] {expiredMessageStatus.kind === 'ok' ? 'text-emerald-400' : 'text-rose-400'}">
+            {expiredMessageStatus.text}
+          </div>
+        {/if}
+      </div>
+      {/if}
 
       <!-- Project System Message -->
       {#if selectedProject}
