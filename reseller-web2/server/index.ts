@@ -1714,7 +1714,7 @@ function serveFile(pathname: string): Response | null {
   return new Response(Bun.file(target), {
     headers: {
       'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+      'Cache-Control': 'no-store',
     },
   })
 }

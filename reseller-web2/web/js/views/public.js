@@ -37,117 +37,281 @@ const FEATURES = [
 
 export async function landing(root, ctx) {
   const site = ctx.state.site || {}
-  const stats = site.stats || {}
-  const plans = site.plans || []
-  const featured = plans.filter((plan) => plan.status !== 'inactive').slice(0, 3)
-  const providers = PROVIDERS
+  const siteName = site.name || 'VECT'
+  let modelList = []
+  try {
+    const res = await api.panel.models()
+    modelList = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []
+  } catch {
+    modelList = []
+  }
+  if (!modelList.length) {
+    try {
+      const fallback = await api.models()
+      modelList = fallback?.models || []
+    } catch {
+      modelList = []
+    }
+  }
+
+  const normalize = (m) => {
+    const id = m.forShowModelName || m.name || m.id || 'unknown-model'
+    const provider = m.provider || m.providerId || m.owned_by || (String(id).includes('/') ? String(id).split('/')[0] : 'ai')
+    const category = String(m.category || 'text').toLowerCase()
+    const inPrice = Number(m.forShowInputPrice ?? m.inputPrice ?? m.input_price ?? 0)
+    const outPrice = Number(m.forShowOutputPrice ?? m.outputPrice ?? m.output_price ?? 0)
+    const ctxWin = Number(m.forShowContextWindow ?? m.contextWindow ?? m.context ?? 0)
+    const isFree = Boolean(m.isFree || (inPrice === 0 && outPrice === 0))
+    return { id, provider, category, inPrice, outPrice, ctxWin, isFree }
+  }
+
+  const items = modelList.map(normalize)
+  const categories = ['all', ...Array.from(new Set(items.map((m) => m.category)))]
+  const formatCat = (cat) => {
+    if (cat === 'all') return '⊞ All'
+    if (cat === 'tts' || cat === 'stt') return cat.toUpperCase()
+    return cat.charAt(0).toUpperCase() + cat.slice(1)
+  }
+  const tilePalette = ['#2563eb', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444', '#06b6d4', '#ec4899', '#84cc16']
+  const tileColor = (str) => {
+    let h = 0
+    for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0
+    return tilePalette[h % tilePalette.length]
+  }
+  const tileLabel = (str) => String(str || 'AI').replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase() || 'AI'
+  const showcase = (items.length ? items : PROVIDERS.map((p) => ({ provider: p, id: p }))).slice(0, 14)
+
+  const renderCards = (list) => {
+    if (!list.length) return emptyState('layers', 'No models found', 'Try a different filter or search query.')
+    return list
+      .map((m) => {
+        const bg = tileColor(m.provider)
+        const shortName = m.id.includes('/') ? m.id.split('/').pop() : m.id
+        return `
+        <div class="vect-card">
+          <div class="vect-card-top">
+            <div class="vect-avatar-col">
+              <div class="vect-avatar" style="background:${bg}">${esc(tileLabel(m.provider))}</div>
+              <span class="vect-pct">${m.isFree ? 'FREE' : `$${m.inPrice.toFixed(2)}`}</span>
+            </div>
+            <div class="vect-card-body">
+              <div class="vect-card-head">
+                <div class="vect-card-title">
+                  <strong>${esc(shortName)}</strong>
+                  <span>${esc(m.provider)}</span>
+                </div>
+                <span class="vect-pill ${m.isFree ? 'free' : ''}">${esc(formatCat(m.category).replace('⊞ ', ''))}</span>
+              </div>
+              <div class="vect-metrics">
+                <div><small>Input / 1M</small><strong>${m.isFree ? '$0.00' : `$${m.inPrice.toFixed(2)}`}</strong></div>
+                <div><small>Output / 1M</small><strong>${m.isFree ? '$0.00' : `$${m.outPrice.toFixed(2)}`}</strong></div>
+              </div>
+            </div>
+          </div>
+          <div class="vect-card-foot">
+            <span>${m.ctxWin ? `Context: ${formatNumber(m.ctxWin)}` : esc(m.category)}</span>
+            <a href="/docs" data-link class="vect-view-link">View →</a>
+          </div>
+        </div>`
+      })
+      .join('')
+  }
+
   root.innerHTML = `
-  <section class="hero"><div class="container hero-grid">
-    <div>
-      <span class="eyebrow">${icon('sparkles', 13)} Multi-provider AI gateway</span>
-      <h1>Every AI model.<br /><span class="gradient-text">One clean API.</span></h1>
-      <p class="lead">Resell text, code, vision, image, video, audio, TTS, STT, embeddings and web search through a single endpoint. Your users get their own keys and dashboard; you get the admin panel.</p>
-      <div class="hero-actions">
-        <a class="btn btn-primary btn-lg" href="/register" data-link>Start free ${icon('arrowRight', 16)}</a>
-        <a class="btn btn-outline btn-lg" href="/models" data-link>${icon('layers', 16)} Browse models</a>
-      </div>
-      <div class="hero-meta">
-        <div><strong>${formatNumber(stats.models || 0)}</strong><span>AI models</span></div>
-        <div><strong>${formatNumber(stats.providers || 0)}</strong><span>providers</span></div>
-        <div><strong>${formatNumber(stats.users || 0)}</strong><span>resellers &amp; users</span></div>
-        <div><strong>9</strong><span>model families</span></div>
-      </div>
-    </div>
-    <div class="hero-visual">
-      <div class="glow-card">
-        <div class="window-dots"><span></span><span></span><span></span></div>
-        <div class="row-between mb-2"><span class="badge badge-green"><span class="dot"></span> API online</span><span class="tiny faint mono">POST /v1/chat/completions</span></div>
-        ${codeBlock(`curl https://api.tokendeal.cloud/v1/chat/completions \\
-  -H "Authorization: Bearer rw2_..." \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "openai/gpt-4o-mini",
-    "messages": [
-      { "role": "user", "content": "Hello!" }
-    ]
-  }'`)}
-        <div class="grid grid-3 mt-2" style="gap:10px">
-          <div class="card" style="padding:12px"><div class="stat-label">Text</div><div class="small">Chat &amp; code</div></div>
-          <div class="card" style="padding:12px"><div class="stat-label">Vision</div><div class="small">Images in</div></div>
-          <div class="card" style="padding:12px"><div class="stat-label">Media</div><div class="small">Image · video · audio</div></div>
+  <div class="vect-page">
+    <div class="vect-topbar">
+      <div class="vect-topbar-inner">
+        <a href="/" data-link class="vect-logo">
+          <span class="vect-logo-mark">V</span>
+          <span>${esc(siteName)}</span>
+        </a>
+        <nav class="vect-nav">
+          <a href="/" data-link class="active">Discover</a>
+          <a href="/models" data-link>Models <span class="vect-new">NEW</span></a>
+          <a href="/pricing" data-link>Pricing</a>
+          <a href="/docs" data-link>Guide</a>
+        </nav>
+        <div class="vect-top-actions">
+          <a href="/register" data-link class="vect-btn-orange">Get API Key →</a>
+          <input id="vect-search" class="vect-search" type="search" placeholder="Search models or providers..." />
+          <a href="/login" data-link class="vect-btn-orange">Sign in</a>
         </div>
       </div>
     </div>
-  </div></section>
 
-  <section class="section-sm"><div class="container">
-    <p class="center tiny faint mb-2" style="text-transform:uppercase;letter-spacing:.12em;font-weight:700">Works with the providers you already use</p>
-    <div class="marquee">${providers.map((name) => `<span class="provider-chip">${esc(name)}</span>`).join('')}</div>
-  </div></section>
+    <div class="vect-wrap">
+      <section class="vect-banner">
+        <div class="vect-banner-left">
+          <div class="vect-banner-eyebrow">
+            <span class="vect-logo-mini">V</span>
+            <span>${esc(siteName)} × <em>AI Gateway</em></span>
+          </div>
+          <h1>Every AI Model. <br />One Clean API.</h1>
+          <p>Access all connected providers through a single unified endpoint. Track usage, create keys, and scale your apps instantly.</p>
+          <div class="vect-banner-foot">
+            <span class="vect-dots"><i class="on"></i><i></i><i></i><i></i></span>
+            <a href="/docs" data-link class="vect-how">How it works →</a>
+          </div>
+        </div>
+        <div class="vect-banner-grid">
+          <div class="vect-marquee-track">
+            ${[...showcase, ...showcase]
+              .map(
+                (m, i) => `
+                <div class="vect-tile ${i % 4 === 3 ? 'glow' : ''}">
+                  <span style="background:${tileColor(m.provider)}">${esc(tileLabel(m.provider))}</span>
+                  <small>${esc(String(m.provider))}</small>
+                </div>`,
+              )
+              .join('')}
+          </div>
+          <div class="vect-marquee-track reverse">
+            ${[...showcase, ...showcase]
+              .reverse()
+              .map(
+                (m, i) => `
+                <div class="vect-tile ${i % 4 === 1 ? 'glow' : ''}">
+                  <span style="background:${tileColor(m.provider)}">${esc(tileLabel(m.provider))}</span>
+                  <small>${esc(String(m.provider))}</small>
+                </div>`,
+              )
+              .join('')}
+          </div>
+        </div>
+      </section>
 
-  <section class="section"><div class="container">
-    <div class="section-head"><span class="eyebrow">${icon('rocket', 13)} Built to resell</span><h2>Everything a reseller needs, in one place</h2><p>Connect providers once, create plans, invite your users and watch usage. Each website keeps its own project, users and keys.</p></div>
-    <div class="grid grid-3">
-      ${FEATURES.map(([iconName, title, text]) => `<div class="card card-hover"><div class="feature-icon">${icon(iconName, 19)}</div><h3 class="card-title">${esc(title)}</h3><p class="card-sub">${esc(text)}</p></div>`).join('')}
-    </div>
-  </div></section>
-
-  <section class="section" style="padding-top:0"><div class="container">
-    <div class="grid grid-2" style="align-items:center;gap:46px">
-      <div>
-        <span class="eyebrow">${icon('layers', 13)} Model catalog</span>
-        <h2 class="mt-2" style="font-size:clamp(1.6rem,3vw,2.2rem)">Text to video, embeddings to web search</h2>
-        <p class="muted">Every model is grouped by family so users can pick what they need without reading a single upstream URL.</p>
-        <div class="pill-row mt-2">${(site.categories || ['text', 'code', 'vision', 'image', 'video', 'audio', 'tts', 'stt', 'embedding', 'reasoning', 'search', 'fetch']).map((category) => `<span class="pill">${icon(categoryIcon(category), 12)} ${esc(category)}</span>`).join('')}</div>
-        <a class="btn btn-outline mt-3" href="/models" data-link>See all models ${icon('arrowRight', 14)}</a>
+      <div class="vect-filter-bar">
+        <div class="vect-chips" id="vect-chips">
+          ${categories
+            .map(
+              (cat, i) =>
+                `<button type="button" class="vect-chip ${i === 0 ? 'active' : ''}" data-cat="${esc(cat)}">${esc(formatCat(cat))}</button>`,
+            )
+            .join('')}
+        </div>
+        <div class="vect-sort-info">
+          <span class="vect-count"><strong id="vect-count">${items.length}</strong> models</span>
+        </div>
       </div>
-      <div class="card card-red">
-        <div class="row-between mb-2"><strong>Provider-ready</strong><span class="badge badge-red">Gateway</span></div>
-        <div class="kv"><span>OpenAI-compatible</span><span>✓ /v1/chat/completions</span></div>
-        <div class="kv"><span>Anthropic-compatible</span><span>✓ /v1/messages</span></div>
-        <div class="kv"><span>Gemini native</span><span>✓ /v1beta/models</span></div>
-        <div class="kv"><span>Ollama</span><span>✓ /api/chat</span></div>
-        <div class="kv"><span>Media lanes</span><span>image · video · audio · files</span></div>
-        <div class="kv"><span>Search &amp; fetch</span><span>search · scrape · web/fetch</span></div>
+
+      <div class="vect-grid" id="vect-grid">
+        ${renderCards(items)}
       </div>
     </div>
-  </div></section>
+  </div>`
 
-  <section class="section" style="padding-top:0"><div class="container">
-    <div class="section-head center" style="margin-inline:auto;text-align:center"><span class="eyebrow">${icon('tag', 13)} Pricing</span><h2>Simple plans, real limits</h2><p>Start free. Upgrade when your users grow. Payments are handled as a direct deal.</p></div>
-    <div class="grid grid-3">
-      ${featured.map((plan) => `
-        <div class="card plan-card ${plan.popular ? 'popular' : ''}">
-          <div class="row-between"><span class="card-title">${esc(plan.name)}</span>${plan.popular ? '<span class="badge badge-red">Popular</span>' : ''}</div>
-          <div class="plan-price">${formatMoney(plan.priceCents)}<span> / month</span></div>
-          <p class="small muted">${formatNumber(plan.monthlyTokens)} tokens · ${plan.rpm} RPM · ${plan.maxKeys} keys</p>
-          <ul class="plan-features">${(plan.features || []).slice(0, 4).map((feature) => `<li>${icon('check', 14)} ${esc(feature)}</li>`).join('')}</ul>
-          <a class="btn ${plan.popular ? 'btn-primary' : 'btn-outline'} btn-block" href="/contact?plan=${encodeURIComponent(plan.slug)}" data-link>Contact for this plan</a>
-        </div>`).join('')}
-    </div>
-    <div class="center mt-3"><a class="btn btn-ghost" href="/pricing" data-link>Compare all plans ${icon('arrowRight', 14)}</a></div>
-  </div></section>
+  let activeCat = 'all'
+  let query = ''
+  const grid = root.querySelector('#vect-grid')
+  const countEl = root.querySelector('#vect-count')
+  const applyFilter = () => {
+    const filtered = items.filter((m) => {
+      const catOk = activeCat === 'all' || m.category === activeCat
+      const qOk = !query || m.id.toLowerCase().includes(query) || m.provider.toLowerCase().includes(query)
+      return catOk && qOk
+    })
+    grid.innerHTML = renderCards(filtered)
+    countEl.textContent = String(filtered.length)
+  }
 
-  <section class="section" style="padding-top:0"><div class="container">
-    <div class="cta-band">
-      <h2>Launch your own AI reseller website</h2>
-      <p class="muted" style="max-width:520px;margin-inline:auto">Create an account, get an API key and start calling models in minutes. Need a custom plan? Talk to us.</p>
-      <div class="row" style="justify-content:center">
-        <a class="btn btn-primary btn-lg" href="/register" data-link>Create free account ${icon('arrowRight', 15)}</a>
-        <a class="btn btn-outline btn-lg" href="/contact" data-link>Talk to sales</a>
-      </div>
-    </div>
-  </div></section>`
-  bindCopy(root)
+  root.querySelectorAll('.vect-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      root.querySelectorAll('.vect-chip').forEach((c) => c.classList.remove('active'))
+      chip.classList.add('active')
+      activeCat = chip.dataset.cat || 'all'
+      applyFilter()
+    })
+  })
+  root.querySelector('#vect-search')?.addEventListener('input', (e) => {
+    query = String(e.target.value || '').trim().toLowerCase()
+    applyFilter()
+  })
 }
 
 export async function pricing(root, ctx) {
   const { plans } = await api.plans()
   const contactDeal = ctx.state.site?.contactDealOnly !== false
+  const siteName = ctx.state.site?.name || 'RouterHub'
+  const calcModels = [
+    { id: 'gpt', name: 'GPT-4o', directPerM: 12.0, ourPerM: 0.897 },
+    { id: 'opus', name: 'Claude Opus', directPerM: 15.0, ourPerM: 1.95 },
+    { id: 'gemini', name: 'Gemini 2.5 Pro', directPerM: 10.0, ourPerM: 0.9 },
+    { id: 'sonnet', name: 'Claude Sonnet', directPerM: 9.0, ourPerM: 1.1 },
+    { id: 'deepseek', name: 'DeepSeek R1', directPerM: 6.0, ourPerM: 0.45 },
+    { id: 'flash', name: 'Gemini Flash', directPerM: 2.5, ourPerM: 0.25 },
+  ]
+  const tokenSteps = [1, 5, 10, 25, 50, 100, 250, 500, 1000]
+  const fmtTok = (m) => (m >= 1000 ? `${m / 1000}B` : `${m}M`)
+  const fmtUsd = (n) => (n >= 100 ? `$${Math.round(n).toLocaleString()}` : `$${n.toFixed(2)}`)
+
   root.innerHTML = `
-  <section class="section" style="padding-bottom:30px"><div class="container">
+  <section class="rh-pricing-hero">
+    <div class="container">
+      <div class="rh-pill-badge"><span class="rh-dot"></span> Up to 92% cheaper than direct APIs</div>
+      <h1 class="rh-pricing-title">AI API pricing by model</h1>
+      <p class="rh-pricing-meta">By ${esc(siteName)} · Pick a model and estimate your monthly token bill.</p>
+
+      <div class="rh-calc-card">
+        <div class="rh-calc-left">
+          <div class="rh-calc-label">Model</div>
+          <div class="rh-model-grid" id="rh-model-grid">
+            ${calcModels
+              .map(
+                (m, i) =>
+                  `<button type="button" class="rh-model-chip ${i === 0 ? 'active' : ''}" data-model="${m.id}">${esc(m.name)}</button>`,
+              )
+              .join('')}
+          </div>
+
+          <div class="rh-slider-head">
+            <span>Tokens per month <em class="rh-tag">Side project</em></span>
+            <strong id="rh-tok-label">10M tokens</strong>
+          </div>
+          <input id="rh-tok-slider" class="rh-slider" type="range" min="0" max="${tokenSteps.length - 1}" value="2" step="1" />
+          <div class="rh-slider-ticks"><span>1M</span><span>10M</span><span>100M</span><span>1B</span></div>
+
+          <div class="rh-compare-row">
+            <div>
+              <div class="rh-comp-label">Direct API</div>
+              <div class="rh-comp-old" id="rh-direct-price">$120</div>
+            </div>
+            <div>
+              <div class="rh-comp-label">${esc(siteName)}</div>
+              <div class="rh-comp-new" id="rh-our-price">$8.97</div>
+            </div>
+            <div>
+              <div class="rh-comp-label">You save</div>
+              <div class="rh-comp-save"><span id="rh-save-price">$111</span> <small>/ month</small></div>
+            </div>
+          </div>
+          <p class="rh-year-save">That's <strong id="rh-year-price">$1,332</strong> saved a year on the same tokens.</p>
+          <div class="rh-calc-cta">
+            <a href="/register" data-link class="rh-submit-btn" style="width:auto;padding:0 22px;margin:0;display:inline-flex;align-items:center;gap:8px">Create an account ${icon('arrowRight', 15)}</a>
+            <a href="/models" data-link class="rh-link-mint">Compare all model prices →</a>
+          </div>
+        </div>
+
+        <div class="rh-calc-right">
+          <div class="rh-donut-wrap">
+            <div class="rh-donut" id="rh-donut" style="--pct:92%">
+              <div class="rh-donut-inner">
+                <div class="rh-donut-pct" id="rh-donut-pct">92%</div>
+                <div class="rh-donut-sub">cheaper than direct API</div>
+              </div>
+            </div>
+            <div class="rh-donut-legend">
+              <span><i style="background:#64748b"></i> You pay</span>
+              <span><i style="background:#6ee7b7"></i> You save</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:20px;padding-bottom:30px"><div class="container">
     <div class="section-head center" style="margin-inline:auto;text-align:center">
-      <span class="eyebrow">${icon('tag', 13)} Pricing</span>
+      <span class="eyebrow">${icon('tag', 13)} Plans</span>
       <h2>Plans that scale with your users</h2>
       <p>Every plan includes the full API surface: text, code, vision, image, video, audio, TTS, STT, embeddings, search and fetch.</p>
     </div>
@@ -171,6 +335,33 @@ export async function pricing(root, ctx) {
       <div class="card"><div class="feature-icon">${icon('wallet', 18)}</div><h3 class="card-title">Pay by deal</h3><p class="card-sub">No card checkout yet. We agree on the plan and terms over email or WhatsApp.</p></div>
     </div>
   </div></section>`
+
+  let activeModel = calcModels[0]
+  const slider = root.querySelector('#rh-tok-slider')
+  const updateCalc = () => {
+    const m = tokenSteps[Number(slider.value)] || 10
+    const direct = activeModel.directPerM * m
+    const ours = activeModel.ourPerM * m
+    const save = Math.max(direct - ours, 0)
+    const pct = Math.round((save / direct) * 100)
+    root.querySelector('#rh-tok-label').textContent = `${fmtTok(m)} tokens`
+    root.querySelector('#rh-direct-price').textContent = fmtUsd(direct)
+    root.querySelector('#rh-our-price').textContent = fmtUsd(ours)
+    root.querySelector('#rh-save-price').textContent = fmtUsd(save)
+    root.querySelector('#rh-year-price').textContent = fmtUsd(save * 12)
+    root.querySelector('#rh-donut-pct').textContent = `${pct}%`
+    root.querySelector('#rh-donut').style.setProperty('--pct', `${pct}%`)
+  }
+  root.querySelectorAll('.rh-model-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      root.querySelectorAll('.rh-model-chip').forEach((c) => c.classList.remove('active'))
+      chip.classList.add('active')
+      activeModel = calcModels.find((m) => m.id === chip.dataset.model) || calcModels[0]
+      updateCalc()
+    })
+  })
+  slider.addEventListener('input', updateCalc)
+  updateCalc()
 }
 
 export async function models(root) {

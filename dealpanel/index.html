@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Zoes — Your agents. One workspace.</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Section 1: Hero Section -->
+    <section class="hero" id="top">
+      <div class="hero-grid-overlay" aria-hidden="true"></div>
+      <div class="hero-vignette" aria-hidden="true"></div>
+
+      <div class="flight" aria-hidden="true"><span></span></div>
+      <div class="flight inbound" aria-hidden="true"><span></span></div>
+
+      <header class="navbar">
+        <a href="#top" class="brand" aria-label="Zoes Home">
+          <span class="brand-icon" aria-hidden="true">
+            <img src="assets/mark.svg" alt="" width="28" height="28" />
+          </span>
+          <span class="brand-name">Zoes</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#download">Download</a>
+          <a href="#docs">Docs</a>
+          <a href="#blog">Blog</a>
+          <a href="#changelog">Changelog</a>
+        </nav>
+
+        <a
+          href="https://github.com"
+          target="_blank"
+          rel="noreferrer"
+          class="github-pill"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" class="icon-sm" aria-hidden="true">
+            <path
+              d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+            />
+          </svg>
+          <span>GitHub</span>
+          <span class="arrow-ne" aria-hidden="true">↗</span>
+        </a>
+      </header>
+
+      <div class="hero-content">
+        <h1 class="hero-title">
+          Your agents.
+          <span class="hero-title-accent">
+            One workspace.
+            <svg
+              class="title-underline"
+              viewBox="0 0 390 22"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <path
+                d="M4 13.5C95 5.5 232 2.5 384 6.5C298 9.5 190 12.5 104 18"
+                stroke="#C8B4FF"
+                stroke-width="2.6"
+                stroke-linecap="round"
+              />
+            </svg>
+          </span>
+        </h1>
+
+        <p class="hero-subtitle">
+          Run Claude Code, Codex, and more coding agents in parallel.
+        </p>
+
+        <div class="hero-actions" id="download">
+          <a href="#features" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-sm" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Download for Linux</span>
+          </a>
+          <button type="button" class="btn btn-secondary" id="watchVideoBtn">
+            <svg viewBox="0 0 24 24" fill="currentColor" class="icon-xs" aria-hidden="true">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+            <span>Watch video</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Token Deal & Orchestration Overlay -->
+      <div class="router-stage" aria-label="AI Token Deal Routing & Orchestration">
+        <svg class="router-lines" viewBox="0 0 920 260" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="streamCyan" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.2" />
+              <stop offset="50%" stop-color="#67e8f9" stop-opacity="0.95" />
+              <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0.8" />
+            </linearGradient>
+            <linearGradient id="streamGreen" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.8" />
+              <stop offset="100%" stop-color="#34d399" stop-opacity="0.95" />
+            </linearGradient>
+          </defs>
+          <!-- Provider -> Hub -->
+          <path class="stream-path" d="M210 52 C310 52, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
+          <path class="stream-path delay-1" d="M210 112 C310 112, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
+          <path class="stream-path delay-2" d="M210 172 C310 172, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
+          <path class="stream-path delay-3" d="M210 232 C310 232, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
+          <!-- Hub -> Green Orchestrator -->
+          <path class="stream-path stream-green" d="M518 130 C590 130, 625 96, 688 96" stroke="url(#streamGreen)" stroke-width="2.4" />
+          <!-- Orchestrator Hierarchy -->
+          <path class="tree-path" d="M778 132 L778 164 M706 164 L850 164 M706 164 L706 188 M778 164 L778 188 M850 164 L850 188" stroke="rgba(52,211,153,0.6)" stroke-width="1.6" stroke-linecap="round" />
+        </svg>
+
+        <!-- Provider Token Deal Cards -->
+        <div class="provider-col">
+          <div class="provider-card">
+            <span class="prov-badge prov-openai">◎</span>
+            <div class="prov-meta">
+              <strong>ChatGPT</strong>
+              <span>12.4M tokens</span>
+            </div>
+            <span class="deal-pill is-live">Deal Live</span>
+          </div>
+
+          <div class="provider-card">
+            <span class="prov-badge prov-deepseek">◈</span>
+            <div class="prov-meta">
+              <strong>DeepSeek</strong>
+              <span>28.1M tokens</span>
+            </div>
+            <span class="deal-pill is-routing">Routing</span>
+          </div>
+
+          <div class="provider-card">
+            <span class="prov-badge prov-kimi">✦</span>
+            <div class="prov-meta">
+              <strong>Kimi</strong>
+              <span>9.6M tokens</span>
+            </div>
+            <span class="deal-pill is-synced">Synced</span>
+          </div>
+
+          <div class="provider-card">
+            <span class="prov-badge prov-claude">✻</span>
+            <div class="prov-meta">
+              <strong>Claude</strong>
+              <span>18.0M tokens</span>
+            </div>
+            <span class="deal-pill is-live">Active</span>
+          </div>
+        </div>
+
+        <!-- Central Token Router Hub -->
+        <div class="router-hub">
+          <div class="hub-ring"></div>
+          <div class="hub-core">
+            <span class="hub-kicker">ROUTER</span>
+            <strong>68.1M</strong>
+            <span class="hub-sub">Deal</span>
+          </div>
+        </div>
+
+        <!-- Right Side: Green Orchestrator Bot + Hierarchy Tree -->
+        <div class="orchestrator-col">
+          <div class="orchestrator-bot-card">
+            <img src="assets/build.webp" alt="Green Orchestrator Agent" class="green-bot-img" />
+            <div class="bot-label">
+              <span class="bot-dot"></span>
+              <strong>Orchestrator</strong>
+            </div>
+          </div>
+
+          <div class="hierarchy-row">
+            <span class="tree-node">Route</span>
+            <span class="tree-node">Split</span>
+            <span class="tree-node">Verify</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: All models -->
+    <section class="workflow-section" id="features">
+      <div class="workflow-inner">
+        <h2 class="workflow-title">All models</h2>
+
+        <div class="agent-tabs full-width-tabs" role="tablist" aria-label="Model provider filters">
+          <button class="agent-tab is-active" role="tab" aria-selected="true" data-provider="all">
+            <span>All Models</span>
+          </button>
+          <button class="agent-tab" role="tab" aria-selected="false" data-provider="openai">
+            <span>ChatGPT</span>
+          </button>
+          <button class="agent-tab" role="tab" aria-selected="false" data-provider="deepseek">
+            <span>DeepSeek</span>
+          </button>
+          <button class="agent-tab" role="tab" aria-selected="false" data-provider="kimi">
+            <span>Kimi</span>
+          </button>
+          <button class="agent-tab" role="tab" aria-selected="false" data-provider="claude">
+            <span>Claude</span>
+          </button>
+        </div>
+
+        <div class="clean-models-wrap">
+          <div class="clean-models-status" id="modelsStatus">
+            Loading models from router API...
+          </div>
+          <div class="clean-table-scroll">
+            <table class="clean-models-table">
+              <thead>
+                <tr>
+                  <th>Model ID</th>
+                  <th>Provider</th>
+                  <th>Owned By</th>
+                  <th>Type</th>
+                </tr>
+              </thead>
+              <tbody id="modelsTableBody">
+                <tr>
+                  <td colspan="4" class="clean-empty">Fetching models...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <script src="script.js"></script>
+  </body>
+</html>

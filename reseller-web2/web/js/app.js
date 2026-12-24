@@ -80,7 +80,7 @@ function footer() {
 }
 
 function publicShell(route) {
-  if (route?.id === 'login' || route?.id === 'register') {
+  if (route?.id === 'home' || route?.id === 'login' || route?.id === 'register') {
     return `<div id="view-root"></div>`
   }
   const active = currentPath()

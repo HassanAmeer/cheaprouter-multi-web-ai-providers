@@ -4,8 +4,8 @@
   // internal/handlers/router.go, grouped by what a client uses it for so a
   // website integrating with the gateway can see the whole a-to-z surface.
   import { onMount } from 'svelte'
-  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Maximize2, Minimize2 } from 'lucide-svelte'
-  import { api, type APIKey, type ResellerUser } from '../api/client'
+  import { Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Maximize2, Minimize2, RefreshCw } from 'lucide-svelte'
+  import { api, getAuthHeaders, type APIKey, type ResellerUser } from '../api/client'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import CustomSelect from '../lib/ui/CustomSelect.svelte'
 
@@ -1636,8 +1636,8 @@
   function selectTestEndpoint(item: { key: string; group: string; ep: Endpoint }) {
     testEndpointKey = item.key
     let nextPath = item.ep.path
-    if (nextPath.includes('{project_id}') && selectedWebsite?.id) {
-      nextPath = nextPath.replaceAll('{project_id}', selectedWebsite.id)
+    if (nextPath.includes('{project_id}') && scope.activeWebsite?.id) {
+      nextPath = nextPath.replaceAll('{project_id}', scope.activeWebsite.id)
     }
     if (nextPath.includes('{model_id}') && firstModelId) {
       nextPath = nextPath.replaceAll('{model_id}', firstModelId)
@@ -1660,13 +1660,60 @@
   }
 
   let regeneratingProjectKey = $state(false)
+  let projectAuthKey = $state('')
+  let showProjectAuthKey = $state(false)
+  let copiedProjectAuthKey = $state(false)
+
+  $effect(() => {
+    const pid = scope.activeWebsite?.id
+    if (!pid) {
+      projectAuthKey = ''
+      return
+    }
+    let cancelled = false
+    fetch('/api/projects', { headers: getAuthHeaders(), credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok) return []
+        const data = await res.json()
+        return Array.isArray(data) ? data : Array.isArray(data?.projects) ? data.projects : []
+      })
+      .then((list: Array<Record<string, unknown>>) => {
+        if (cancelled) return
+        const match = list.find((p) => String(p.id || '') === String(pid))
+        projectAuthKey = String(match?.projectAuthKey || match?.['project-auth-key'] || '')
+      })
+      .catch(() => {
+        if (!cancelled) projectAuthKey = ''
+      })
+    return () => {
+      cancelled = true
+    }
+  })
+
+  const projectAuthKeyText = $derived(
+    !scope.activeWebsite?.id
+      ? 'Select a project to see its auth key'
+      : projectAuthKey
+      ? showProjectAuthKey
+        ? projectAuthKey
+        : `${projectAuthKey.slice(0, 10)}••••••••••••${projectAuthKey.slice(-4)}`
+      : 'No project auth key found',
+  )
+
+  async function copyProjectAuthKey() {
+    if (!projectAuthKey) return
+    await navigator.clipboard.writeText(projectAuthKey).catch(() => {})
+    copiedProjectAuthKey = true
+    setTimeout(() => (copiedProjectAuthKey = false), 1500)
+  }
 
   async function regenerateProjectKeyForTest() {
-    if (!selectedWebsite?.id || regeneratingProjectKey) return
+    if (!scope.activeWebsite?.id || regeneratingProjectKey) return
     regeneratingProjectKey = true
     try {
-      const res = await fetch(`/api/projects/${encodeURIComponent(selectedWebsite.id)}/regenerate-auth-key`, {
+      const res = await fetch(`/api/projects/${encodeURIComponent(scope.activeWebsite.id)}/regenerate-auth-key`, {
         method: 'POST',
+        headers: getAuthHeaders(),
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
@@ -1675,6 +1722,7 @@
       }
       const data = (await res.json()) as { projectAuthKey?: string }
       if (data.projectAuthKey) {
+        projectAuthKey = data.projectAuthKey
         saveTestApiKey(data.projectAuthKey)
         testHeadersText = JSON.stringify(
           {
@@ -1693,12 +1741,12 @@
   }
 
   async function useProjectKeyForTest() {
-    if (selectedWebsite?.id) {
+    if (scope.activeWebsite?.id) {
       try {
-        const res = await fetch('/api/projects')
+        const res = await fetch('/api/projects', { headers: getAuthHeaders() })
         if (res.ok) {
           const list = (await res.json()) as Array<{ id?: string; projectAuthKey?: string }>
-          const match = list.find((p) => p.id === selectedWebsite.id)
+          const match = list.find((p) => p.id === scope.activeWebsite.id)
           if (match?.projectAuthKey) {
             saveTestApiKey(match.projectAuthKey)
             testHeadersText = JSON.stringify(
@@ -1954,7 +2002,7 @@
               <label for="docs-test-api-key" class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
                 Saved Test API Key
               </label>
-              {#if selectedWebsite?.id || primaryKey}
+              {#if scope.activeWebsite?.id || primaryKey}
                 <div class="flex items-center gap-2">
                   <button
                     type="button"
@@ -1963,7 +2011,7 @@
                   >
                     Use Project Key
                   </button>
-                  {#if selectedWebsite?.id}
+                  {#if scope.activeWebsite?.id}
                     <button
                       type="button"
                       onclick={regenerateProjectKeyForTest}
@@ -2250,15 +2298,15 @@
             <div class="flex items-center gap-2">
               <code
                 class="min-w-0 flex-1 truncate rounded-lg border border-border-subtle bg-black/30 px-3 py-2 font-code text-xs text-brand-300"
-              >{primaryKeyText}</code>
+              >{projectAuthKeyText}</code>
               <button
                 type="button"
-                disabled={!primaryKey}
-                onclick={() => primaryKey && toggleProjectKey(primaryKey.id)}
-                title={primaryKey && visibleKeyIds[primaryKey.id] ? 'Hide key' : 'Show key'}
+                disabled={!projectAuthKey}
+                onclick={() => (showProjectAuthKey = !showProjectAuthKey)}
+                title={showProjectAuthKey ? 'Hide key' : 'Show key'}
                 class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-2 text-text-muted hover:text-text-main disabled:opacity-40 cursor-pointer"
               >
-                {#if primaryKey && visibleKeyIds[primaryKey.id]}
+                {#if showProjectAuthKey}
                   <EyeOff class="h-4 w-4" />
                 {:else}
                   <Eye class="h-4 w-4" />
@@ -2266,16 +2314,26 @@
               </button>
               <button
                 type="button"
-                disabled={!primaryKey}
-                onclick={() => primaryKey && copyProjectKey(primaryKey.id)}
+                disabled={!projectAuthKey}
+                onclick={copyProjectAuthKey}
                 title="Copy key"
                 class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-2 text-text-muted hover:text-text-main disabled:opacity-40 cursor-pointer"
               >
-                {#if primaryKey && copiedKeyId === primaryKey.id}
+                {#if copiedProjectAuthKey}
                   <Check class="h-4 w-4 text-emerald-400" />
                 {:else}
                   <Copy class="h-4 w-4" />
                 {/if}
+              </button>
+              <button
+                type="button"
+                disabled={!scope.activeWebsite?.id || regeneratingProjectKey}
+                onclick={regenerateProjectKeyForTest}
+                title="Regenerate project auth key"
+                class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-2 px-2.5 text-xs font-medium text-amber-400 hover:text-amber-300 disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw class="h-3.5 w-3.5 {regeneratingProjectKey ? 'animate-spin' : ''}" />
+                <span>{regeneratingProjectKey ? 'Regenerating...' : 'Regenerate'}</span>
               </button>
             </div>
             <p class="text-[11px] text-text-muted">
