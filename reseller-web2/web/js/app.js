@@ -1,7 +1,7 @@
 // reseller-web2 SPA: history routing, layout shells and view mounting.
 import { api } from './api.js'
 import { esc, icon, toast } from './ui.js'
-import * as publicViews from './views/public.js'
+import * as publicViews from './views/public.js?v=8'
 import * as authViews from './views/auth.js'
 import * as dashViews from './views/dashboard.js'
 import * as adminViews from './views/admin.js'
