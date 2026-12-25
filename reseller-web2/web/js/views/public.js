@@ -117,10 +117,62 @@ export async function landing(root, ctx) {
   }
 
   const slides = [
-    { eyebrow: 'AI MODELS', partner: 'ONE API', title: 'All models, one API', desc: 'Text, code, vision, image, video, audio, TTS, STT, embeddings and search — routed through one key.', cta: 'Browse models' },
-    { eyebrow: 'ROUTER', partner: 'MULTI-PROVIDER', title: 'One key. Every provider.', desc: 'OpenAI, Anthropic, Google, DeepSeek, Grok and more behind a single OpenAI-compatible endpoint.', cta: 'See pricing' },
-    { eyebrow: 'PRICING', partner: 'PER 1M TOKENS', title: 'Transparent token prices', desc: 'Compare input and output prices per model below. Free models stay free.', cta: 'Start free' },
+    { id: 'post-quantum', eyebrow: 'POST-QUANTUM', partner: 'POST-QUANTUM', title: 'Post-Quantum Launches', desc: 'X Layer verifies one ML-DSA-65 permit for each launch.', cta: 'Try verification', href: '/models' },
+    { id: 'okb', eyebrow: 'PQ-20', partner: 'PQ-20', title: 'PQ-20 Inscriptions', desc: 'A fair, transparent token launch standard on X Layer.', cta: 'Inscribe now', href: '/models' },
+    { id: 'xstocks', eyebrow: 'xStocks', partner: 'xStocks', title: 'Hold Memes. Earn xStocks.', desc: 'Hold memecoins, earn tokenized stocks as rewards.', cta: 'Explore xStocks', href: '/models' },
+    { id: 'fair-launch', eyebrow: 'Fair Launch', partner: 'Fair Launch', title: 'Same Price. Every Share.', desc: 'Everyone mints at the same price — no presale, no sniping.', cta: 'Join fair launch', href: '/models' },
   ]
+  const XS_LEFT = ['NVDAx', 'SPYx', 'MSFTx', 'METAx', 'NVDAx', 'SPYx', 'MSFTx', 'METAx']
+  const XS_RIGHT = ['SPYx', 'MSFTx', 'METAx', 'NVDAx', 'SPYx', 'MSFTx', 'METAx', 'NVDAx']
+  const XS_HI = new Set(['NVDAx'])
+  const LOT_DELAYS = [0, .12, .24, .36, .48, .6, .72, .84, .96, 1.08, null, null, .16, .28, .4, .52, .64, .76, .88, 1, 1.12, null, null, null, .32, .44, .56, .68, .8, .92, 1.04, null, null, null, null, null]
+  const snowFlakes = [
+    'left:3%;--size:4px;--drift:-35px;--fade:0.5;animation-duration:7s;animation-delay:-0s',
+    'left:41%;--size:5px;--drift:2px;--fade:0.8;animation-duration:12s;animation-delay:-3s',
+    'left:80%;--size:6px;--drift:-31px;--fade:0.6;animation-duration:9s;animation-delay:-6s',
+    'left:18%;--size:7px;--drift:6px;--fade:0.9;animation-duration:14s;animation-delay:-9s',
+    'left:57%;--size:8px;--drift:-27px;--fade:0.7;animation-duration:11s;animation-delay:-2s',
+    'left:95%;--size:9px;--drift:10px;--fade:0.5;animation-duration:8s;animation-delay:-0s',
+    'left:34%;--size:4px;--drift:-23px;--fade:0.8;animation-duration:13s;animation-delay:-6s',
+    'left:72%;--size:5px;--drift:14px;--fade:0.6;animation-duration:10s;animation-delay:-2s',
+    'left:11%;--size:6px;--drift:-19px;--fade:0.9;animation-duration:7s;animation-delay:-5s',
+    'left:49%;--size:7px;--drift:18px;--fade:0.7;animation-duration:12s;animation-delay:-5s',
+    'left:88%;--size:8px;--drift:-11px;--fade:0.6;animation-duration:8s;animation-delay:-4s',
+    'left:26%;--size:9px;--drift:22px;--fade:0.8;animation-duration:11s;animation-delay:-7s',
+    'left:64%;--size:4px;--drift:-15px;--fade:0.5;animation-duration:9s;animation-delay:-1s',
+    'left:6%;--size:5px;--drift:8px;--fade:0.7;animation-duration:13s;animation-delay:-8s',
+    'left:91%;--size:6px;--drift:-28px;--fade:0.9;animation-duration:12s;animation-delay:-3s',
+    'left:38%;--size:7px;--drift:12px;--fade:0.6;animation-duration:10s;animation-delay:-6s',
+    'left:75%;--size:8px;--drift:-6px;--fade:0.8;animation-duration:7s;animation-delay:-2s',
+    'left:22%;--size:9px;--drift:16px;--fade:0.5;animation-duration:14s;animation-delay:-9s',
+    'left:53%;--size:4px;--drift:-19px;--fade:0.7;animation-duration:11s;animation-delay:-5s',
+    'left:84%;--size:5px;--drift:4px;--fade:0.9;animation-duration:9s;animation-delay:-4s',
+    'left:15%;--size:6px;--drift:-24px;--fade:0.6;animation-duration:12s;animation-delay:-1s',
+    'left:46%;--size:7px;--drift:20px;--fade:0.8;animation-duration:8s;animation-delay:-7s',
+    'left:69%;--size:8px;--drift:-9px;--fade:0.5;animation-duration:13s;animation-delay:-3s',
+    'left:97%;--size:9px;--drift:14px;--fade:0.7;animation-duration:10s;animation-delay:-6s',
+    'left:31%;--size:4px;--drift:-13px;--fade:0.9;animation-duration:7s;animation-delay:-2s',
+    'left:58%;--size:5px;--drift:26px;--fade:0.6;animation-duration:11s;animation-delay:-8s',
+  ]
+  const pq20Glyphs = [
+    '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>',
+    '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 7h13M13 3l4 4-4 4M20 17H7M11 13l-4 4 4 4"/></svg>',
+    '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="m9 12 2 2 4-4"/></svg>',
+  ]
+  const pq20Cards = [
+    { seq: '01', tag: 'TAX', title: 'Token tax', sub: '1% – 5%', cls: '' },
+    { seq: '02', tag: 'SWAP', title: 'Convert', sub: 'Uniswap V2', cls: 'hi' },
+    { seq: '03', tag: 'OKB', title: 'Claim OKB', sub: 'TaxVault', cls: 'green' },
+  ]
+  const pq20Arrow = '<svg class="vect-pq20-arrow" viewBox="0 0 20 12" fill="none" stroke="#8b93a5" stroke-width="1.4" aria-hidden="true"><path d="M1 6h16M13 2l4 4-4 4"/></svg>'
+  const xsTrack = (syms, dir) => `<div class="vect-xs-track vect-xs-${dir}">${[0, 1].map(() => `<div class="vect-xs-group">${syms.map((sym) => `<div class="vect-xs-card ${XS_HI.has(sym) ? 'hi' : ''}"><img src="/xstocks/${sym}.webp" alt="" width="38" height="38" loading="eager" /><span>${sym}</span></div>`).join('')}</div>`).join('')}</div>`
+  const renderStage = (s) => {
+    if (s.id === 'okb') return `<div class="vect-pq20-board"><div class="vect-pq20-row">${pq20Cards.map((c, ci) => `${ci ? pq20Arrow : ''}<div class="vect-pq20-card ${c.cls}"><div class="vect-pq20-card-top" style="display:flex;align-items:center;justify-content:space-between;width:100%"><span class="vect-pq20-seq">${c.seq}</span><span class="vect-pq20-tag">${c.tag}</span></div><div class="vect-pq20-glyph">${pq20Glyphs[ci]}</div><div class="vect-pq20-card-foot"><b>${c.title}</b><small>${c.sub}</small></div></div>`).join('')}</div></div>`
+    if (s.id === 'xstocks') return `<div class="vect-xs-viewport">${xsTrack(XS_LEFT, 'left')}${xsTrack(XS_RIGHT, 'right')}</div>`
+    if (s.id === 'fair-launch') return `<div class="vect-fair-matrix"><div class="vect-lot-grid">${LOT_DELAYS.map((d) => d === null ? '<span class="vect-lot-cell"></span>' : `<span class="vect-lot-cell active" style="--d:${d}s"></span>`).join('')}</div><div class="vect-lot-bar"><span class="vect-lot-bar-sale"></span><span class="vect-lot-bar-pool"></span></div><div class="vect-lot-legend"><span class="vect-lot-legend-sale">50% SALE</span><span>50% POOL</span><span class="vect-lot-legend-ratio">1:1</span></div></div>`
+    return ''
+  }
+  const stagePlane = (s) => `<div class="vect-stage-plane ${s.id === 'post-quantum' || s.id === 'okb' ? 'vect-stage-blueprint' : ''}"></div><svg class="vect-stage-vector" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="10" y1="0" x2="0" y2="100" stroke="#FF8A1E" stroke-opacity="0.52" stroke-width="1.2" vector-effect="non-scaling-stroke"></line></svg>`
   let slideIdx = 0
   const renderSlide = (i) => {
     const s = slides[i]
@@ -139,8 +191,8 @@ export async function landing(root, ctx) {
 
   const me = ctx?.state?.me
   const walletCta = me
-    ? `<a class="vect-wallet-link" href="${me.role === 'admin' ? '/admin' : '/dashboard'}" data-link>${esc(me.name || 'Account')}</a>`
-    : `<a class="vect-wallet-link" href="/register" data-link>Get API Key</a>`
+    ? `<a class="vect-wallet-link" href="${me.role === 'admin' ? '/admin' : '/dashboard'}" data-link><span>${esc(me.name || 'Account')}</span></a>`
+    : `<a class="vect-wallet-link" href="/register" data-link><span>Get API Key</span><span class="header-create-arrow" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span></a>`
 
   root.innerHTML = `
   <div class="vect-page">
@@ -162,25 +214,29 @@ export async function landing(root, ctx) {
     </header>
 
     <main>
+      <div class="vect-xmas-lights" aria-hidden="true"></div>
       <section class="vect-hero-band">
         <div class="vect-wrap-x vect-hero-inner">
-          <div class="vect-banner" id="vect-banner" style="--slide-count:3;--slide-idx:0">
+          <div class="vect-banner" id="vect-banner" style="--slide-count:4;--slide-idx:0">
             <span class="vect-reg tl"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1 8V1h7M13 6v7H6" stroke="currentColor" stroke-width="1.3"/></svg></span><span class="vect-reg tr"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1 8V1h7M13 6v7H6" stroke="currentColor" stroke-width="1.3"/></svg></span><span class="vect-reg bl"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1 8V1h7M13 6v7H6" stroke="currentColor" stroke-width="1.3"/></svg></span><span class="vect-reg br"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1 8V1h7M13 6v7H6" stroke="currentColor" stroke-width="1.3"/></svg></span>
             <div class="vect-banner-copy" id="vect-banner-copy">${renderSlide(0)}</div>
+            <div class="vect-xmas-snow" aria-hidden="true">${snowFlakes.map((f) => `<i style="${f}"></i>`).join('')}</div>
             <div class="vect-banner-stage" aria-hidden="true">
-              <div class="vect-pq-board">
+              ${stagePlane(slides[0])}
+              <div id="vect-stage-dyn">${renderStage(slides[0])}</div>
+              <div class="vect-pq-board" id="vect-static-pq">
                 <div class="vect-pq-schematic">
                   <div class="vect-pq-stage-in">
                     <div class="vect-pq-col">
                       <div class="vect-pq-node"><span>REQUEST</span><b>One API Key</b><span class="vect-pq-node-foot"><small>OpenAI-compatible</small><span class="vect-pq-leds"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span></span></div>
                       <div class="vect-pq-node hi"><span>ROUTER</span><b>Smart Routing</b><span class="vect-pq-node-foot"><small>Multi-provider</small><span class="vect-pq-leds"><i class="hi"></i><i class="hi"></i><i class="hi"></i><i class="hi"></i><i class="hi"></i></span></span></div>
                     </div>
-                    <svg class="vect-pq-bus" viewBox="0 0 72 132" fill="none" aria-hidden="true"><path d="M0 30 H30 M0 102 H30 M30 30 V102" stroke="#343a4a" stroke-width="1.2"/><path d="M42 30 H72 M42 102 H72 M42 30 V102" stroke="#3a2f22" stroke-width="1.2"/><path d="M30 66 H42" stroke="#ff8a1e" stroke-width="1.4"/><circle cx="30" cy="30" r="2.2" fill="#8c94a3"/><circle cx="30" cy="102" r="2.2" fill="#8c94a3"/><circle cx="42" cy="30" r="2.2" fill="#ff8a1e"/><circle cx="42" cy="102" r="2.2" fill="#ff8a1e"/><circle cx="36" cy="66" r="2.6" fill="#ff8a1e"/></svg>
+                    <svg class="vect-pq-bus" viewBox="0 0 72 132" fill="none" aria-hidden="true"><path d="M0 30 H30 M0 66 H30 M0 102 H30 M30 30 V102" stroke="#343a4a" stroke-width="1.2"/><path class="vect-pq-pulse" d="M0 30 H30" stroke="#2CE57D" stroke-width="1.4" pathLength="100"/><path class="vect-pq-pulse" d="M0 102 H30" stroke="#2CE57D" stroke-width="1.4" pathLength="100"/><path d="M42 30 H72 M42 66 H72 M42 102 H72 M42 30 V102" stroke="#3a3a3a" stroke-width="1.2"/><path class="vect-pq-pulse-out" d="M42 30 H72 M42 66 H72 M42 102 H72" stroke="#2CE57D" stroke-width="1.4" pathLength="100"/><circle cx="30" cy="30" r="2.2" fill="#8c94a3"/><circle cx="30" cy="102" r="2.2" fill="#8c94a3"/><circle cx="42" cy="30" r="2.2" fill="#ff8a1e"/><circle cx="42" cy="102" r="2.2" fill="#ff8a1e"/><circle cx="36" cy="66" r="2.6" fill="#ff8a1e"/></svg>
                     <div class="vect-pq-hub-wrap">
                       <div class="vect-pq-hub"><svg viewBox="4 8 56 48"  fill="none" aria-hidden="true"><path d="M33.08 36.53 L41.72 15.19 C42.94 12.18 46.17 10.00 49.42 10.00 L56.12 10.00 C58.23 10.00 58.97 11.10 58.18 13.06 L44.64 46.50 L36.20 49.40 L35.80 46.65 L37.60 46.65 C41.80 46.65 43.65 42.39 45.23 38.50 L50.38 25.79 A4.78 4.78 0 0 0 41.52 22.21 L34.40 39.80 Z" fill="var(--accent, #FF8A1E)"></path><path d="M5.82 13.06 C5.03 11.10 5.77 10.00 7.88 10.00 L14.58 10.00 C17.83 10.00 21.06 12.18 22.28 15.19 L31.52 38.00 C33.17 42.08 34.40 46.65 37.60 46.65 C42.60 47.45 45.58 44.17 46.78 41.20 L44.15 47.70 C42.67 51.35 38.74 54.00 34.80 54.00 L29.20 54.00 C25.26 54.00 21.33 51.35 19.85 47.70 Z" fill="#FFFFFF"></path></svg></div>
                       <span class="vect-pq-caption"><span class="vect-pq-dot"></span>${esc((siteName.split(' ')[0] || 'VECT').toUpperCase())} HUB</span>
                     </div>
-                    <svg class="vect-pq-bus" viewBox="0 0 72 132" fill="none" aria-hidden="true"><path d="M0 30 H30 M0 102 H30 M30 30 V102" stroke="#343a4a" stroke-width="1.2"/><path d="M42 30 H72 M42 102 H72 M42 30 V102" stroke="#3a2f22" stroke-width="1.2"/><path d="M30 66 H42" stroke="#ff8a1e" stroke-width="1.4"/><circle cx="30" cy="30" r="2.2" fill="#8c94a3"/><circle cx="30" cy="102" r="2.2" fill="#8c94a3"/><circle cx="42" cy="30" r="2.2" fill="#ff8a1e"/><circle cx="42" cy="102" r="2.2" fill="#ff8a1e"/><circle cx="36" cy="66" r="2.6" fill="#ff8a1e"/></svg>
+                    <svg class="vect-pq-bus" viewBox="0 0 72 132" fill="none" aria-hidden="true"><path d="M0 30 H30 M0 66 H30 M0 102 H30 M30 30 V102" stroke="#343a4a" stroke-width="1.2"/><path class="vect-pq-pulse" d="M0 30 H30" stroke="#2CE57D" stroke-width="1.4" pathLength="100"/><path class="vect-pq-pulse" d="M0 102 H30" stroke="#2CE57D" stroke-width="1.4" pathLength="100"/><path d="M42 30 H72 M42 66 H72 M42 102 H72 M42 30 V102" stroke="#3a3a3a" stroke-width="1.2"/><path class="vect-pq-pulse-out" d="M42 30 H72 M42 66 H72 M42 102 H72" stroke="#2CE57D" stroke-width="1.4" pathLength="100"/><circle cx="30" cy="30" r="2.2" fill="#8c94a3"/><circle cx="30" cy="102" r="2.2" fill="#8c94a3"/><circle cx="42" cy="30" r="2.2" fill="#ff8a1e"/><circle cx="42" cy="102" r="2.2" fill="#ff8a1e"/><circle cx="36" cy="66" r="2.6" fill="#ff8a1e"/></svg>
                     <div class="vect-pq-col-out">
                       <div class="vect-pq-out-node"><span class="vect-pq-out-tag">TEXT · CODE</span><b>GPT · Claude · Gemini</b><small><span class="vect-pq-sub-pip"></span>Streaming</small></div>
                       <div class="vect-pq-out-node"><span class="vect-pq-out-tag">IMAGE · AUDIO</span><b>Vision · TTS · STT</b><small><span class="vect-pq-sub-pip"></span>Embeddings</small></div>
@@ -271,22 +327,55 @@ export async function landing(root, ctx) {
   })
   const bannerEl = root.querySelector('#vect-banner')
   const bannerCopy = root.querySelector('#vect-banner-copy')
+  const stageDyn = root.querySelector('#vect-stage-dyn')
+  const stagePlaneEl = root.querySelector('.vect-stage-plane')
+  const staticPq = root.querySelector('#vect-static-pq')
   const goSlide = (i) => {
     slideIdx = ((i % slides.length) + slides.length) % slides.length
     if (bannerEl) bannerEl.style.setProperty('--slide-idx', String(slideIdx))
     if (bannerCopy) bannerCopy.innerHTML = renderSlide(slideIdx)
+    const cur = slides[slideIdx]
+    if (stageDyn) stageDyn.innerHTML = renderStage(cur)
+    if (stagePlaneEl) stagePlaneEl.className = 'vect-stage-plane' + (cur.id === 'post-quantum' || cur.id === 'okb' ? ' vect-stage-blueprint' : '')
+    if (staticPq) staticPq.style.display = cur.id === 'post-quantum' ? '' : 'none'
+    if (bannerEl && !bannerEl.classList.contains('paused')) {
+      const bar = bannerCopy?.querySelector('.vect-slide-bar.active')
+      if (bar) { bar.style.animation = 'none'; void bar.offsetWidth; bar.style.animation = '' }
+    }
+  }
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  let slideTimer = null
+  let hoverPause = false
+  let clickPause = false
+  const clearSlideTimer = () => { if (slideTimer) { clearTimeout(slideTimer); slideTimer = null } }
+  const startSlideTimer = () => {
+    if (reduceMotion || hoverPause || clickPause) return
+    clearSlideTimer()
+    slideTimer = setTimeout(() => goSlide(slideIdx + 1), 6500)
+  }
+  const syncPaused = () => bannerEl?.classList.toggle('paused', hoverPause || clickPause)
+  if (!reduceMotion) {
+    startSlideTimer()
+    bannerEl?.addEventListener('mouseenter', () => { hoverPause = true; syncPaused(); clearSlideTimer() })
+    bannerEl?.addEventListener('mouseleave', () => { hoverPause = false; syncPaused(); startSlideTimer() })
+    bannerEl?.addEventListener('focusin', () => { hoverPause = true; syncPaused(); clearSlideTimer() })
+    bannerEl?.addEventListener('focusout', () => { hoverPause = false; syncPaused(); startSlideTimer() })
   }
   bannerCopy?.addEventListener('click', (e) => {
     const bar = e.target.closest('[data-slide]')
-    if (bar) goSlide(Number(bar.dataset.slide))
+    if (bar) {
+      goSlide(Number(bar.dataset.slide))
+      clickPause = false
+      bannerEl?.classList.remove('paused')
+      if (!reduceMotion) startSlideTimer()
+    }
   })
-  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  let timer = null
-  if (!reduceMotion) {
-    timer = setInterval(() => goSlide(slideIdx + 1), 5000)
-    bannerEl?.addEventListener('mouseenter', () => { if (timer) clearInterval(timer) })
-    bannerEl?.addEventListener('mouseleave', () => { timer = setInterval(() => goSlide(slideIdx + 1), 5000) })
-  }
+  bannerEl?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-slide]')) return
+    clickPause = !clickPause
+    syncPaused()
+    if (clickPause) clearSlideTimer(); else startSlideTimer()
+  })
 }
 
 export async function pricing(root, ctx) {
