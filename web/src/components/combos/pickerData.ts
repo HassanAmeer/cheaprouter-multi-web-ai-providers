@@ -300,6 +300,34 @@ export function resolveModelPickerGroups(
     })
   }
 
+  // 3. Built-in TTS (Pokka local engine) — always available without an API key connection
+  if (
+    !seenGroupIds.has('pokka') &&
+    (projectAllowedProviders === null || projectAllowedProviders.has('pokka'))
+  ) {
+    const disabledPokka = new Set((extras.disabledModels || {}).pokka || [])
+    const pokkaModels: PickerModel[] = [
+      { id: 'spoken-tts-25', name: 'spoken-tts-25', value: 'spoken-tts-25' },
+    ]
+      .filter((m) => !disabledPokka.has(m.id))
+      .map((m) => ({
+        ...m,
+        caps: { vision: false, audioInput: false, reasoning: false },
+      }))
+
+    if (pokkaModels.length > 0) {
+      seenGroupIds.add('pokka')
+      groups.push({
+        id: 'pokka',
+        name: 'Built-in TTS',
+        color: '#8b5cf6',
+        providerId: 'pokka',
+        providerLabel: '',
+        models: pokkaModels,
+      })
+    }
+  }
+
   return groups
 }
 

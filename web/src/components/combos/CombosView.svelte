@@ -151,12 +151,25 @@
     Record<
       string,
       {
-        results?: Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }>
+        results?: Record<string, { ok: boolean; warning?: boolean; latencyMs: number; error?: string; response?: string }>
         summary?: { total: number; alive: number; dead: number }
         activeModel?: string | null
       }
     >
   >({})
+
+  function isTtsTestTarget(model: string, comboKind?: string): boolean {
+    const m = String(model || '').toLowerCase()
+    return (
+      comboKind === 'tts' ||
+      m === 'spoken-tts-25' ||
+      m.startsWith('spoken-tts') ||
+      m === 'pokka' ||
+      m.startsWith('pokka/') ||
+      m === 'tts-1' ||
+      m.endsWith('/tts-1')
+    )
+  }
 
   async function handleTestCombo(combo: Combo) {
     if (!combo?.id || testingCombos[combo.id]) return
@@ -164,10 +177,29 @@
     if (models.length === 0) return
 
     testingCombos[combo.id] = true
-    const currentResults: Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }> = {}
+    const currentResults: Record<string, { ok: boolean; warning?: boolean; latencyMs: number; error?: string; response?: string }> = {}
 
     try {
       for (const model of models) {
+        if (isTtsTestTarget(model, combo.kind)) {
+          currentResults[model] = {
+            ok: false,
+            warning: true,
+            latencyMs: 0,
+            error: 'You should test in playground',
+          }
+          const alive = Object.values(currentResults).filter((r) => r.ok).length
+          const totalTested = Object.values(currentResults).length
+          comboTestResults[combo.id] = {
+            results: { ...currentResults },
+            summary: {
+              total: models.length,
+              alive,
+              dead: totalTested - alive,
+            },
+          }
+          continue
+        }
         comboTestResults[combo.id] = {
           ...comboTestResults[combo.id],
           activeModel: model,

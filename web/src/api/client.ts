@@ -46,6 +46,7 @@ export interface CurationModelItem {
   isFree: boolean
   priceLabel?: string
   quotaMultiplier?: number
+  capabilities?: Record<string, unknown> | null
 }
 
 export interface ModelLimitPolicy {
@@ -374,6 +375,7 @@ export interface PlanModelRule {
   model?: string
   rpmLimit?: number
   maxQueueReq?: number
+  maxOutputSec?: number
   tokenLimit?: number
   period?: PlanPeriod
 }

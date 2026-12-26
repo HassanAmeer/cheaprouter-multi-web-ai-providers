@@ -28,7 +28,7 @@
     onTest?: (combo: Combo) => void
     isTesting?: boolean
     testData?: {
-      results?: Record<string, { ok: boolean; latencyMs: number; error?: string; response?: string }>
+      results?: Record<string, { ok: boolean; warning?: boolean; latencyMs: number; error?: string; response?: string }>
       summary?: { total: number; alive: number; dead: number }
       activeModel?: string | null
     } | null
@@ -234,18 +234,20 @@
               {@const res = testData?.results?.[model]}
               {@const isModelActive = isTesting && (testData?.activeModel ? testData.activeModel === model : !res)}
               <code
-                class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors {res ? (res.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium') : 'border-transparent bg-black/5 dark:bg-white/5 text-text-muted'}"
-                title={res ? (res.ok ? `Alive · ${res.latencyMs}ms${res.response ? ` · ${res.response}` : ''}` : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : undefined}
+                class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors {res ? (res.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : res.warning ? 'border-orange-500/40 bg-orange-500/10 text-orange-500 dark:text-orange-400 font-medium' : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium') : 'border-transparent bg-black/5 dark:bg-white/5 text-text-muted'}"
+                title={res ? (res.ok ? `Alive · ${res.latencyMs}ms${res.response ? ` · ${res.response}` : ''}` : res.warning ? (res.error || 'You should test in playground') : `Dead · ${res.error || 'Failed'}`) : isModelActive ? 'Testing...' : undefined}
               >
                 {#if isModelActive}
                   <span class="material-symbols-outlined animate-spin text-[12px] text-brand-500">progress_activity</span>
                 {:else if res}
-                  <span class="material-symbols-outlined text-[13px] {res.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}">
-                    {res.ok ? 'check_circle' : 'cancel'}
+                  <span class="material-symbols-outlined text-[13px] {res.ok ? 'text-emerald-600 dark:text-emerald-400' : res.warning ? 'text-orange-500 dark:text-orange-400' : 'text-rose-600 dark:text-rose-400'}">
+                    {res.ok ? 'check_circle' : res.warning ? 'warning' : 'cancel'}
                   </span>
                 {/if}
                 <span>{model}</span>
-                {#if res?.ok}
+                {#if res?.warning}
+                  <span class="text-[10px] font-sans font-medium text-orange-500 dark:text-orange-400">{res.error || 'You should test in playground'}</span>
+                {:else if res?.ok}
                   <span class="text-[10px] opacity-75 font-sans font-normal">{res.latencyMs}ms</span>
                 {/if}
                 {#if isAutoMember(combo, model)}

@@ -901,6 +901,73 @@
       ],
     },
     {
+      title: 'Built-in TTS',
+      icon: 'record_voice_over',
+      intro:
+        'Local neural TTS & zero-shot voice cloning using model spoken-tts-25. Managed via Pipe Models (Input $/1M tokens, Output $/sec audio) and Combos.',
+      endpoints: [
+        {
+          method: 'POST',
+          path: '/v1/audio/speech',
+          label: 'Generate WAV audio',
+          description:
+            'Returns raw audio/wav bytes. Supports voice (built-in or clone:NAME), language, variety, temp, seed, pause_seconds, and paragraph_pause_seconds.',
+          sample: `curl -X POST ${base}/v1/audio/speech \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "spoken-tts-25",
+    "input": "Assalamu alaikum! Ye spoken-tts-25 built-in TTS model hai.",
+    "voice": "ur",
+    "temp": 0.25,
+    "pause_seconds": 0.22,
+    "paragraph_pause_seconds": 0.45
+  }' --output speech.wav`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/speech?response_format=json',
+          label: 'Base64 WAV + billing metrics',
+          description:
+            'Returns JSON with audio (base64 WAV), sample_rate, duration_s, gen_s, rt, ttfa_ms, and exact costMicros calculated from Pipe Models.',
+          sample: `curl -X POST "${base}/v1/audio/speech?response_format=json" \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"spoken-tts-25","input":"Hello from Built-in TTS!","voice":"en"}'`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/speech',
+          label: 'Live chunked streaming (stream: true)',
+          description:
+            'Returns application/x-ndjson PCM audio chunks as soon as each segment is generated. Requires Live streaming enabled in Step 1.',
+          sample: `curl -N -X POST ${base}/v1/audio/speech \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"spoken-tts-25","input":"Assalamu alaikum! Streaming test.","voice":"ur","stream":true}'`,
+        },
+        {
+          method: 'GET',
+          path: '/v1/audio/voices?model=spoken-tts-25',
+          label: 'List built-in voices & API clones',
+          description:
+            'Lists built-in voices + project clones with Show in API list enabled (respects X-Project-Id, allowedLanguages, and allowedVoices).',
+          sample: `curl "${base}/v1/audio/voices?model=spoken-tts-25" \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "X-Project-Id: YOUR_PROJECT_ID"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/spoken-tts-25/clone/audio',
+          label: 'Preview saved clone WAV',
+          description:
+            'Serves saved clone WAV directly from disk (works even when the worker is unloaded).',
+          sample: `curl "${base}/api/media-providers/builtin/spoken-tts-25/clone/audio?name=myvoice&scope=global" \\
+  --output preview.wav`,
+        },
+      ],
+    },
+    {
       title: 'Video',
       icon: 'movie',
       intro: 'Video generation / editing for media websites. Long jobs return a job id you poll.',
@@ -1461,9 +1528,9 @@
 
   function switchTopTab(tab: 'endpoints' | 'web' | 'test') {
     activeTopTab = tab
-    if (tab !== 'test') {
+    if (tab === 'endpoints' || tab === 'web') {
       selectedCategory = (tab === 'endpoints' ? groups : webApiGroups)[0]?.title ?? ''
-    } else if (!testEndpointKey && testEndpointList.length > 0) {
+    } else if (tab === 'test' && !testEndpointKey && testEndpointList.length > 0) {
       selectTestEndpoint(testEndpointList[0])
     }
   }
@@ -2281,6 +2348,24 @@
             </div>
           {/if}
         </div>
+
+        {#if activeTopTab === 'endpoints' && currentGroup.title === 'Built-in TTS'}
+          <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-[11px] font-mono">
+                <span class="px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25">Input: $/1M tokens</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">Output: $/sec audio</span>
+              </div>
+              <code class="font-mono text-text-main text-[11px]">spoken-tts-25</code>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-emerald-400 font-bold">200</code> — Audio generated &amp; logged.</div>
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-amber-400 font-bold">400</code> — Missing <code class="font-mono">input</code> text.</div>
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-rose-400 font-bold">403</code> — Disabled / disallowed language or voice.</div>
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-purple-400 font-bold">503</code> — Worker not loaded (toggle ON in Setup).</div>
+            </div>
+          </div>
+        {/if}
 
         {#if activeTopTab === 'web' && currentGroup.title === 'Project Connecting'}
           <div class="rounded-xl border border-border-subtle bg-surface p-4 space-y-2.5">

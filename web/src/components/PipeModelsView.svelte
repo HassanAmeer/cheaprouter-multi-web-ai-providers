@@ -30,7 +30,7 @@
 
   // Live test state per model key (`${providerId}::${originalModelId}`)
   let testingKey = $state<string | null>(null)
-  let testResults = $state<Record<string, { ok: boolean; response?: string; latencyMs?: number; error?: string }>>({})
+  let testResults = $state<Record<string, { ok: boolean; warning?: boolean; response?: string; latencyMs?: number; error?: string }>>({})
   let savingKey = $state<string | null>(null)
   let saveSuccessKey = $state<string | null>(null)
   let origContextWindows = $state<Record<string, number>>({})
@@ -824,6 +824,14 @@
     return (Number(item.forShowInputPrice ?? item.originalInputPrice) || 0) === 0 && (Number(item.forShowOutputPrice ?? item.originalOutputPrice) || 0) === 0
   }
 
+  function isTtsModel(item: CurationModelItem): boolean {
+    const caps = item.capabilities && typeof item.capabilities === 'object' ? item.capabilities : null
+    if (caps && (caps.tts === true || caps.billingMode === 'tts' || caps.outputUnit === 'second')) return true
+    const pid = String(item.providerId || '').toLowerCase()
+    const mid = String(item.originalModelId || '').toLowerCase()
+    return pid === 'pokka' || mid === 'spoken-tts-25' || mid === 'tts-1' || mid.includes('pokka')
+  }
+
   async function toggleFreePaid(item: CurationModelItem) {
     const currentlyFree = isItemFree(item)
     if (currentlyFree) {
@@ -955,6 +963,14 @@
 
   async function runLiveTest(item: CurationModelItem) {
     const key = `${item.providerId}::${item.originalModelId}`
+    if (isTtsModel(item)) {
+      testResults[key] = {
+        ok: false,
+        warning: true,
+        error: 'You should test in playground',
+      }
+      return
+    }
     testingKey = key
     const started = performance.now()
     try {
@@ -1344,10 +1360,12 @@
                 </span>
               </button>
 
-              <!-- Provider Pill -->
-              <span class="rounded-full border border-[#32274c] bg-[#241b38] px-2.5 py-0.5 text-[11px] font-medium text-[#a397bf]">
-                {item.providerName || item.providerId}
-              </span>
+              <!-- Provider Pill (hidden for spoken-tts-25 built-in TTS model) -->
+              {#if String(item.providerId || '').toLowerCase() !== 'pokka' && String(item.originalModelId || '').toLowerCase() !== 'spoken-tts-25'}
+                <span class="rounded-full border border-[#32274c] bg-[#241b38] px-2.5 py-0.5 text-[11px] font-medium text-[#a397bf]">
+                  {item.providerName || item.providerId}
+                </span>
+              {/if}
 
               <!-- Compact Context Window Pill -->
               <span class="rounded-full border border-[#32274c] bg-[#241b38] px-2.5 py-0.5 text-[11px] font-mono text-[#a397bf]" title="Original Context Window">
@@ -1435,10 +1453,12 @@
             <div
               class="mx-5 mb-3 pt-2 border-t border-[#271f3b] flex items-center justify-between text-xs font-mono {testRes.ok
                 ? 'text-emerald-400'
-                : 'text-red-400'}"
+                : testRes.warning
+                  ? 'text-orange-400'
+                  : 'text-red-400'}"
             >
               <div class="flex items-center gap-2 truncate">
-                <span class="material-symbols-outlined text-sm">{testRes.ok ? 'check_circle' : 'error'}</span>
+                <span class="material-symbols-outlined text-sm">{testRes.ok ? 'check_circle' : testRes.warning ? 'warning' : 'error'}</span>
                 <span class="truncate">{testRes.ok ? testRes.response : testRes.error}</span>
               </div>
               {#if testRes.latencyMs}
@@ -1589,7 +1609,7 @@
                 <div class="flex-1 min-w-0 p-5 sm:p-6 mt-3 lg:mt-0 bg-black/40 border border-[#2b2240] rounded-[12px] lg:rounded-l-none lg:border-l-0 flex flex-col justify-between gap-5">
                   <div>
                     <div class="flex items-center justify-between text-[15px] font-semibold text-white mb-4">
-                      <span>Pricing ($/1M)</span>
+                      <span>{isTtsModel(item) ? 'Pricing (Input $/1M · Output $/sec)' : 'Pricing ($/1M)'}</span>
                       {#if isItemFree(item)}
                         <span class="text-[10px] font-mono text-[#10b981]">$0 = FREE</span>
                       {:else}
@@ -1630,15 +1650,17 @@
                         />
                       </div>
 
-                      <!-- Output $/1M -->
+                      <!-- Output $/1M (or $/sec for TTS capability models) -->
                       <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
-                        <div class="text-[12.5px] text-[#9e94b5]">Output $/1M</div>
-                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.originalOutputPrice) || 0).toFixed(2)}</div>
+                        <div class="text-[12.5px] text-[#9e94b5]">{isTtsModel(item) ? 'Output $/sec' : 'Output $/1M'}</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">
+                          ${(Number(item.originalOutputPrice) || 0).toFixed(isTtsModel(item) ? 4 : 2)}
+                        </div>
                         <input
                           type="number"
-                          step="0.01"
+                          step={isTtsModel(item) ? '0.0001' : '0.01'}
                           bind:value={item.forShowOutputPrice}
-                          placeholder="0.00"
+                          placeholder={isTtsModel(item) ? '0.0000' : '0.00'}
                           class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                         />
                       </div>
@@ -1677,10 +1699,12 @@
                 <div
                   class="mt-3 pt-2.5 border-t border-[#271f3b] flex items-center justify-between text-xs font-mono {testRes.ok
                     ? 'text-emerald-400'
-                    : 'text-red-400'}"
+                    : testRes.warning
+                      ? 'text-orange-400'
+                      : 'text-red-400'}"
                 >
                   <div class="flex items-center gap-2 truncate">
-                    <span class="material-symbols-outlined text-sm">{testRes.ok ? 'check_circle' : 'error'}</span>
+                    <span class="material-symbols-outlined text-sm">{testRes.ok ? 'check_circle' : testRes.warning ? 'warning' : 'error'}</span>
                     <span class="truncate">{testRes.ok ? testRes.response : testRes.error}</span>
                   </div>
                   {#if testRes.latencyMs}

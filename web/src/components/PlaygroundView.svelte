@@ -3,6 +3,14 @@
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import { api, type APIKey, type CurationModelItem, type Plan, type ResellerUser } from '../api/client'
   import { fmtTokens } from '../lib/compactNumber'
+  import {
+    SPOKEN_TTS_LANGUAGES,
+    SPOKEN_TTS_LANGUAGE_NAMES,
+    SPOKEN_TTS_REGION_NAMES,
+    SPOKEN_TTS_NATIVE_VOICES,
+    SPOKEN_TTS_SAMPLE_TEXTS,
+    SPOKEN_TTS_STREAM_CHUNK_OPTIONS,
+  } from '../lib/spokenTtsCatalog'
 
   type DebugPerspective = 'from_user' | 'bridge' | 'to_upstream'
   type ResponsePerspective = 'from_upstream' | 'bridge' | 'to_user'
@@ -67,6 +75,8 @@
     outputTokens?: number
     cacheTokens?: number
     totalTokens?: number
+    audioUrl?: string
+    audioDurationS?: number
   }
 
   interface ConnectionItem {
@@ -91,6 +101,658 @@
   let capability = $state<
     'text' | 'code' | 'vision' | 'image' | 'audio' | 'video' | 'tts' | 'stt' | 'reasoning' | 'search' | 'embedded' | 'jailbreak'
   >('text')
+
+  // TTS & STT Playground settings (Full Studio Mode)
+  let ttsLang = $state('ur')
+  let ttsRegion = $state('')
+  let ttsVoice = $state('ur')
+  let ttsCustomVoice = $state('')
+  let ttsText = $state(SPOKEN_TTS_SAMPLE_TEXTS.ur)
+  let ttsTemp = $state(0.25)
+  let ttsPauseSec = $state(0.22)
+  let ttsParagraphPauseSec = $state(0.45)
+  let ttsSeed = $state('')
+  let ttsTrimSilence = $state(true)
+  let ttsSplitBySentence = $state(true)
+  let ttsPlaybackSpeed = $state(1.0)
+  let ttsStreamChunkTokens = $state('')
+  let ttsDropdownOpen = $state<'lang' | 'region' | 'voice' | 'chunk' | null>(null)
+  let ttsClones = $state<Array<{ id: string; name: string; lang: string; scope?: string }>>([])
+  let ttsClonesLoaded = $state(false)
+  let ttsShowPayload = $state(false)
+  let ttsAudioEl = $state<HTMLAudioElement | null>(null)
+
+  let ttsRunning = $state(false)
+  let ttsStreaming = $state(false)
+  let ttsElapsedMs = $state(0)
+  let ttsLastGenMs = $state(0)
+  let ttsError = $state('')
+  let ttsAudioUrl = $state('')
+  let ttsStats = $state<{
+    duration_s: number
+    gen_s: number
+    rt: number
+    ttfa_ms: number
+    chunks: number
+    chars_per_sec?: number
+    costUsd?: number
+    promptTokens?: number
+    sample_rate?: number
+    backend?: string
+  } | null>(null)
+  let ttsStreamStatus = $state('')
+  let ttsStreamChunks = $state<Array<{ index: number; durationMs: number; elapsedMs: number; bytes: number; text?: string }>>([])
+  let ttsStreamSegments = $state<Array<{ index: number; text: string; tokens: number; seconds: number; elapsedMs: number }>>([])
+  let ttsStreamTotalDurationMs = $state(0)
+  let ttsStreamTtfaMs = $state(0)
+  let ttsStreamDoneMs = $state(0)
+  let ttsUsageTotals = $state({ input: 0, outputSec: 0, requests: 0, costUsd: 0 })
+
+  $effect(() => {
+    if (ttsAudioEl) {
+      ttsAudioEl.playbackRate = ttsPlaybackSpeed
+    }
+  })
+
+  // STT Studio state
+  let sttFile = $state<File | null>(null)
+  let sttPreviewUrl = $state('')
+  let sttLanguage = $state('')
+  let sttFormat = $state<'json' | 'text' | 'verbose_json' | 'srt' | 'vtt'>('json')
+  let sttFormatDropdownOpen = $state(false)
+  let sttPrompt = $state('')
+  let sttTemp = $state(0)
+  let sttRunning = $state(false)
+  let sttElapsedMs = $state(0)
+  let sttLastGenMs = $state(0)
+  let sttError = $state('')
+  let sttOutputText = $state('')
+  let sttOutputRaw = $state('')
+  let sttCopied = $state(false)
+  let sttRecording = $state(false)
+  let sttRecordSec = $state(0)
+  let sttMediaRecorder: MediaRecorder | null = null
+  let sttRecordTimer: ReturnType<typeof setInterval> | null = null
+  let sttRecordChunks: Blob[] = []
+
+  const STT_FORMAT_OPTIONS: Array<{ value: 'json' | 'text' | 'verbose_json' | 'srt' | 'vtt'; label: string; desc: string }> = [
+    { value: 'json', label: 'JSON', desc: 'Standard { text }' },
+    { value: 'verbose_json', label: 'Verbose JSON', desc: 'With timestamps & segments' },
+    { value: 'text', label: 'Plain Text', desc: 'Raw transcript string' },
+    { value: 'srt', label: 'SRT Subtitles', desc: 'SubRip caption format' },
+    { value: 'vtt', label: 'WebVTT', desc: 'Web video caption format' },
+  ]
+
+  function setSttFile(f: File | null) {
+    if (sttPreviewUrl) {
+      URL.revokeObjectURL(sttPreviewUrl)
+      sttPreviewUrl = ''
+    }
+    sttFile = f
+    if (f) {
+      sttPreviewUrl = URL.createObjectURL(f)
+    }
+  }
+
+  async function toggleSttRecording() {
+    if (sttRecording && sttMediaRecorder) {
+      sttMediaRecorder.stop()
+      return
+    }
+    sttError = ''
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      sttRecordChunks = []
+      const rec = new MediaRecorder(stream)
+      sttMediaRecorder = rec
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) sttRecordChunks.push(ev.data)
+      }
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        if (sttRecordTimer) {
+          clearInterval(sttRecordTimer)
+          sttRecordTimer = null
+        }
+        sttRecording = false
+        const blob = new Blob(sttRecordChunks, { type: rec.mimeType || 'audio/webm' })
+        const ext = (rec.mimeType || '').includes('ogg') ? 'ogg' : 'webm'
+        const file = new File([blob], `recording-${Date.now()}.${ext}`, { type: blob.type })
+        setSttFile(file)
+      }
+      rec.start()
+      sttRecording = true
+      sttRecordSec = 0
+      sttRecordTimer = setInterval(() => {
+        sttRecordSec = Math.round((sttRecordSec + 0.1) * 10) / 10
+      }, 100)
+    } catch (e) {
+      sttError = e instanceof Error ? e.message : 'Microphone access denied'
+    }
+  }
+
+  function copySttOutput() {
+    if (!sttOutputText && !sttOutputRaw) return
+    void navigator.clipboard.writeText(sttOutputText || sttOutputRaw)
+    sttCopied = true
+    setTimeout(() => (sttCopied = false), 1500)
+  }
+
+  const ttsWordCount = $derived(ttsText.trim() ? ttsText.trim().split(/\s+/).length : 0)
+  const ttsEstimatedTokens = $derived(Math.ceil(ttsText.trim().length / 4))
+
+  const ttsAvailableRegions = $derived.by(() => {
+    const set = new Set<string>()
+    for (const v of SPOKEN_TTS_NATIVE_VOICES) {
+      if (v.lang === ttsLang && v.variety) set.add(v.variety)
+    }
+    return Array.from(set)
+  })
+
+  const ttsFilteredVoices = $derived.by(() => {
+    return SPOKEN_TTS_NATIVE_VOICES.filter((v) => {
+      if (v.lang !== ttsLang) return false
+      if (ttsRegion && v.variety !== ttsRegion) return false
+      return true
+    })
+  })
+
+  const ttsSelectedVoiceLabel = $derived.by(() => {
+    const custom = ttsCustomVoice.trim()
+    if (custom) return custom
+    const native = SPOKEN_TTS_NATIVE_VOICES.find((v) => v.id === ttsVoice)
+    if (native) return native.label
+    const clone = ttsClones.find((c) => c.id === ttsVoice || `clone:${c.name}` === ttsVoice)
+    if (clone) return `${clone.name} (Clone)`
+    return ttsVoice || 'Select voice'
+  })
+
+  const ttsApiModelId = $derived(
+    model.toLowerCase() === 'spoken-tts-25'
+      ? 'spoken-tts-25'
+      : model.includes('/')
+        ? model
+        : `${selectedModelMeta?.providerId || 'pokka'}/${model || 'spoken-tts-25'}`,
+  )
+
+  const ttsBuiltPayload = $derived.by(() => {
+    const parsedSeed = ttsSeed.trim() !== '' && Number.isFinite(Number(ttsSeed)) ? Math.floor(Number(ttsSeed)) : undefined
+    const effectiveVoice = ttsCustomVoice.trim() || ttsVoice.trim() || ttsLang || 'ur'
+    const isClone = effectiveVoice.startsWith('clone:')
+    return {
+      model: ttsApiModelId,
+      input: ttsText.trim(),
+      voice: effectiveVoice,
+      ...(ttsLang && !isClone ? { language: ttsLang } : {}),
+      ...(ttsRegion && !isClone ? { variety: ttsRegion } : {}),
+      temp: Number(ttsTemp),
+      pause_seconds: Number(ttsPauseSec),
+      paragraph_pause_seconds: Number(ttsParagraphPauseSec),
+      trim_silence: ttsTrimSilence,
+      split_by_sentence: ttsSplitBySentence,
+      ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
+    }
+  })
+
+  function selectTtsLang(lg: string) {
+    ttsLang = lg
+    ttsRegion = ''
+    ttsCustomVoice = ''
+    const firstVoice = SPOKEN_TTS_NATIVE_VOICES.find((v) => v.lang === lg)
+    ttsVoice = firstVoice?.id || lg
+    const sample = SPOKEN_TTS_SAMPLE_TEXTS[lg]
+    if (sample) ttsText = sample
+    ttsDropdownOpen = null
+  }
+
+  function selectTtsRegion(reg: string) {
+    ttsRegion = reg
+    ttsCustomVoice = ''
+    const firstMatch = SPOKEN_TTS_NATIVE_VOICES.find((v) => v.lang === ttsLang && (!reg || v.variety === reg))
+    if (firstMatch) ttsVoice = firstMatch.id
+    ttsDropdownOpen = null
+  }
+
+  function selectTtsVoice(voiceId: string) {
+    ttsVoice = voiceId
+    ttsCustomVoice = ''
+    ttsDropdownOpen = null
+  }
+
+  function pcmChunksToWavBlob(chunks: Int16Array[], sampleRate = 24000): Blob {
+    let totalSamples = 0
+    for (const c of chunks) totalSamples += c.length
+    const dataBytes = totalSamples * 2
+    const buf = new ArrayBuffer(44 + dataBytes)
+    const view = new DataView(buf)
+    const writeStr = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i))
+    }
+    writeStr(0, 'RIFF')
+    view.setUint32(4, 36 + dataBytes, true)
+    writeStr(8, 'WAVE')
+    writeStr(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true)
+    view.setUint16(22, 1, true)
+    view.setUint32(24, sampleRate, true)
+    view.setUint32(28, sampleRate * 2, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    writeStr(36, 'data')
+    view.setUint32(40, dataBytes, true)
+    const out = new Int16Array(buf, 44, totalSamples)
+    let offset = 0
+    for (const c of chunks) {
+      out.set(c, offset)
+      offset += c.length
+    }
+    return new Blob([buf], { type: 'audio/wav' })
+  }
+
+  async function runTtsGenerate() {
+    const text = ttsText.trim()
+    if (!text || ttsRunning || ttsStreaming) return
+    saveKey()
+    const key = apiKey.trim()
+    ttsRunning = true
+    ttsError = ''
+    ttsElapsedMs = 0
+    ttsStats = null
+    if (ttsAudioUrl && ttsAudioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(ttsAudioUrl)
+    }
+    ttsAudioUrl = ''
+    const started = performance.now()
+    const timer = setInterval(() => {
+      ttsElapsedMs = Math.round(performance.now() - started)
+    }, 100)
+    const endpointPath = '/v1/audio/speech?response_format=json'
+    const payload = ttsBuiltPayload
+    lastRequestDump = JSON.stringify(
+      {
+        method: 'POST',
+        url: typeof window !== 'undefined' ? `${window.location.origin}${endpointPath}` : endpointPath,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(key ? { Authorization: `Bearer ${key.slice(0, 8)}••••${key.slice(-4)}` } : {}),
+        },
+        body: payload,
+      },
+      null,
+      2,
+    )
+    try {
+      const res = await fetch(endpointPath, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          'X-Gateway-Debug': '1',
+          ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+          ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+        },
+        body: JSON.stringify(payload),
+      })
+      lastStatus = res.status
+      const hdrs: Array<{ name: string; value: string }> = []
+      res.headers.forEach((value, name) => hdrs.push({ name, value }))
+      lastHeadersList = hdrs.sort((a, b) => a.name.localeCompare(b.name))
+      const rawText = await res.text().catch(() => '')
+      let body: Record<string, unknown> | null = null
+      try {
+        body = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null
+      } catch {
+        body = null
+      }
+      const totalMs = Math.round(performance.now() - started)
+      ttsLastGenMs = totalMs
+      lastLatencyMs = totalMs
+      lastResponseDump = body ? JSON.stringify({ ...body, audio: body.audio ? '<base64 wav>' : undefined }, null, 2) : rawText
+      if (!res.ok || !body?.audio) {
+        const errObj = (body?.error as Record<string, unknown> | undefined) || null
+        throw new Error(String(errObj?.message || rawText || `HTTP ${res.status}`))
+      }
+      const dur = Number(body.duration_s) || 0
+      const genS = Number(body.gen_s) || totalMs / 1000
+      const costUsd = (Number(body.costMicros) || 0) / 1_000_000
+      const promptToks = Math.ceil(text.length / 4)
+      ttsAudioUrl = `data:audio/wav;base64,${String(body.audio)}`
+      ttsStats = {
+        duration_s: Number(dur.toFixed(2)),
+        gen_s: Number(genS.toFixed(2)),
+        rt: Number(body.rt) || (dur > 0 ? Number((genS / dur).toFixed(2)) : 0),
+        ttfa_ms: Math.round(Number(body.ttfa_ms) || totalMs),
+        chunks: 1,
+        chars_per_sec: genS > 0 ? Math.round(text.length / genS) : 0,
+        costUsd,
+        promptTokens: promptToks,
+        sample_rate: Number(body.sample_rate) || 24000,
+        backend: body.backend ? String(body.backend) : undefined,
+      }
+      ttsUsageTotals = {
+        input: ttsUsageTotals.input + promptToks,
+        outputSec: Math.round((ttsUsageTotals.outputSec + dur) * 10) / 10,
+        requests: ttsUsageTotals.requests + 1,
+        costUsd: ttsUsageTotals.costUsd + costUsd,
+      }
+    } catch (e) {
+      ttsError = e instanceof Error ? e.message : String(e)
+      ttsLastGenMs = Math.round(performance.now() - started)
+    } finally {
+      clearInterval(timer)
+      ttsRunning = false
+    }
+  }
+
+  async function runTtsStream() {
+    const text = ttsText.trim()
+    if (!text || ttsRunning || ttsStreaming) return
+    saveKey()
+    const key = apiKey.trim()
+    ttsStreaming = true
+    ttsError = ''
+    ttsStreamStatus = 'Connecting live stream…'
+    ttsStreamChunks = []
+    ttsStreamSegments = []
+    ttsStreamTotalDurationMs = 0
+    ttsStreamTtfaMs = 0
+    ttsStreamDoneMs = 0
+    ttsStats = null
+    if (ttsAudioUrl && ttsAudioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(ttsAudioUrl)
+    }
+    ttsAudioUrl = ''
+    const started = performance.now()
+    const endpointPath = '/v1/audio/speech'
+    const streamPayload: Record<string, unknown> = {
+      ...ttsBuiltPayload,
+      stream: true,
+      ...(ttsStreamChunkTokens ? { max_tokens_per_chunk: Number(ttsStreamChunkTokens) } : {}),
+    }
+    lastRequestDump = JSON.stringify(
+      {
+        method: 'POST',
+        url: typeof window !== 'undefined' ? `${window.location.origin}${endpointPath}` : endpointPath,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(key ? { Authorization: `Bearer ${key.slice(0, 8)}••••${key.slice(-4)}` } : {}),
+        },
+        body: streamPayload,
+      },
+      null,
+      2,
+    )
+    let audioCtx: AudioContext | null = null
+    try {
+      const res = await fetch(endpointPath, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          'X-Gateway-Debug': '1',
+          ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+          ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+        },
+        body: JSON.stringify(streamPayload),
+      })
+      lastStatus = res.status
+      const hdrs: Array<{ name: string; value: string }> = []
+      res.headers.forEach((value, name) => hdrs.push({ name, value }))
+      lastHeadersList = hdrs.sort((a, b) => a.name.localeCompare(b.name))
+      if (!res.ok || !res.body) {
+        const rawErr = await res.text().catch(() => '')
+        let parsed: Record<string, any> | null = null
+        try { parsed = rawErr ? JSON.parse(rawErr) : null } catch {}
+        lastResponseDump = parsed ? JSON.stringify(parsed, null, 2) : rawErr
+        throw new Error(String(parsed?.error?.message || rawErr || `Stream HTTP ${res.status}`))
+      }
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      audioCtx = new AudioCtx()
+      let nextPlayTime = audioCtx.currentTime
+      let sampleRate = 24000
+      let ttfaMs = 0
+      let chunkCount = 0
+      let totalDurationMs = 0
+      const allChunks: Int16Array[] = []
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        for (const raw of lines) {
+          const line = raw.trim()
+          if (!line) continue
+          let msg: any
+          try { msg = JSON.parse(line) } catch { continue }
+          if (msg.type === 'error') throw new Error(msg.error || 'Stream error')
+          if (msg.type === 'chunk' && msg.pcm16_b64) {
+            chunkCount += 1
+            sampleRate = Number(msg.sample_rate) || 24000
+            if (chunkCount === 1) {
+              ttfaMs = Number(msg.elapsed_ms) || Math.round(performance.now() - started)
+              ttsStreamTtfaMs = ttfaMs
+            }
+            const durMs = Number(msg.duration_ms) || 0
+            const elapMs = Number(msg.elapsed_ms) || 0
+            totalDurationMs += durMs
+            ttsStreamTotalDurationMs = totalDurationMs
+            const bin = atob(msg.pcm16_b64)
+            const bytes = new Uint8Array(bin.length)
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+            const i16 = new Int16Array(bytes.buffer)
+            allChunks.push(i16)
+            ttsStreamChunks = [
+              ...ttsStreamChunks,
+              {
+                index: chunkCount,
+                durationMs: durMs,
+                elapsedMs: elapMs,
+                bytes: bytes.length,
+                text: msg.text ? String(msg.text) : undefined,
+              },
+            ]
+            const f32 = new Float32Array(i16.length)
+            for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768.0
+            const audioBuf = audioCtx.createBuffer(1, f32.length, sampleRate)
+            audioBuf.copyToChannel(f32, 0)
+            const src = audioCtx.createBufferSource()
+            src.buffer = audioBuf
+            src.playbackRate.value = ttsPlaybackSpeed
+            src.connect(audioCtx.destination)
+            const startAt = Math.max(audioCtx.currentTime, nextPlayTime)
+            src.start(startAt)
+            nextPlayTime = startAt + audioBuf.duration / ttsPlaybackSpeed
+            ttsStreamStatus = `Streaming chunk #${chunkCount} · First chunk ${(ttfaMs / 1000).toFixed(2)}s / ${Math.round(ttfaMs)} ms`
+          } else if (msg.type === 'segment') {
+            const segIdx = Number(msg.index) || ttsStreamSegments.length + 1
+            const segText = String(msg.text || '')
+            ttsStreamSegments = [
+              ...ttsStreamSegments,
+              {
+                index: segIdx,
+                text: segText,
+                tokens: Number(msg.tokens) || 0,
+                seconds: Number(msg.seconds) || 0,
+                elapsedMs: Number(msg.elapsed_ms) || 0,
+              },
+            ]
+            if (segText) {
+              ttsStreamChunks = ttsStreamChunks.map((ch) =>
+                ch.index === segIdx && !ch.text ? { ...ch, text: segText } : ch,
+              )
+            }
+          } else if (msg.type === 'done') {
+            if (Array.isArray(msg.segments) && msg.segments.length > ttsStreamSegments.length) {
+              ttsStreamSegments = msg.segments.map((s: any, i: number) => ({
+                index: Number(s.index) || i + 1,
+                text: String(s.text || ''),
+                tokens: Number(s.tokens) || 0,
+                seconds: Number(s.seconds) || 0,
+                elapsedMs: Number(msg.total_ms) || 0,
+              }))
+            }
+            ttsStreamDoneMs = Number(msg.total_ms) || Math.round(performance.now() - started)
+          }
+        }
+      }
+      const totalMs = ttsStreamDoneMs || Math.round(performance.now() - started)
+      const genS = totalMs / 1000
+      const durS = totalDurationMs / 1000
+      lastLatencyMs = totalMs
+      ttsLastGenMs = totalMs
+      if (allChunks.length > 0) {
+        const blob = pcmChunksToWavBlob(allChunks, sampleRate)
+        ttsAudioUrl = URL.createObjectURL(blob)
+      }
+      const promptToks = Math.ceil(text.length / 4)
+      ttsStats = {
+        duration_s: Number(durS.toFixed(2)),
+        gen_s: Number(genS.toFixed(2)),
+        rt: durS > 0 ? Number((genS / durS).toFixed(2)) : 0,
+        ttfa_ms: Math.round(ttfaMs),
+        chunks: chunkCount,
+        chars_per_sec: genS > 0 ? Math.round(text.length / genS) : 0,
+        promptTokens: promptToks,
+        sample_rate: sampleRate,
+      }
+      ttsUsageTotals = {
+        input: ttsUsageTotals.input + promptToks,
+        outputSec: Math.round((ttsUsageTotals.outputSec + durS) * 10) / 10,
+        requests: ttsUsageTotals.requests + 1,
+        costUsd: ttsUsageTotals.costUsd,
+      }
+      lastResponseDump = JSON.stringify(
+        { stream: true, chunks: chunkCount, ttfa_ms: Math.round(ttfaMs), total_ms: totalMs, duration_s: Number(durS.toFixed(2)), sample_rate: sampleRate },
+        null,
+        2,
+      )
+      ttsStreamStatus = `Completed · ${chunkCount} chunks · ${durS.toFixed(2)}s audio in ${genS.toFixed(2)}s`
+    } catch (e) {
+      ttsError = e instanceof Error ? e.message : String(e)
+      ttsStreamStatus = ''
+    } finally {
+      ttsStreaming = false
+      if (audioCtx) {
+        setTimeout(() => {
+          void audioCtx?.close().catch(() => {})
+        }, 1200)
+      }
+    }
+  }
+
+  async function runSttTranscribe() {
+    if (!sttFile || sttRunning) return
+    saveKey()
+    const key = apiKey.trim()
+    sttRunning = true
+    sttError = ''
+    sttOutputText = ''
+    sttOutputRaw = ''
+    sttElapsedMs = 0
+    const started = performance.now()
+    const timer = setInterval(() => {
+      sttElapsedMs = Math.round(performance.now() - started)
+    }, 100)
+    const sttPath = '/v1/audio/transcriptions'
+    const fd = new FormData()
+    fd.append('model', model)
+    fd.append('file', sttFile)
+    if (sttLanguage.trim()) fd.append('language', sttLanguage.trim())
+    if (sttFormat) fd.append('response_format', sttFormat)
+    if (sttPrompt.trim()) fd.append('prompt', sttPrompt.trim())
+    if (sttTemp > 0) fd.append('temperature', String(sttTemp))
+    lastRequestDump = JSON.stringify(
+      {
+        method: 'POST',
+        url: typeof window !== 'undefined' ? `${window.location.origin}${sttPath}` : sttPath,
+        file: { name: sttFile.name, size: sttFile.size, type: sttFile.type },
+        model,
+        language: sttLanguage.trim() || 'auto',
+        response_format: sttFormat,
+        prompt: sttPrompt.trim() || undefined,
+        temperature: sttTemp || undefined,
+      },
+      null,
+      2,
+    )
+    try {
+      const res = await fetch(sttPath, {
+        method: 'POST',
+        headers: {
+          ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          'X-Gateway-Debug': '1',
+          ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+          ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+        },
+        body: fd,
+      })
+      lastStatus = res.status
+      const hdrs: Array<{ name: string; value: string }> = []
+      res.headers.forEach((value, name) => hdrs.push({ name, value }))
+      lastHeadersList = hdrs.sort((a, b) => a.name.localeCompare(b.name))
+      const rawText = await res.text().catch(() => '')
+      let parsed: Record<string, unknown> | null = null
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null
+      } catch {
+        parsed = null
+      }
+      const totalMs = Math.round(performance.now() - started)
+      sttLastGenMs = totalMs
+      lastLatencyMs = totalMs
+      sttOutputRaw = parsed ? JSON.stringify(parsed, null, 2) : rawText
+      lastResponseDump = sttOutputRaw
+      if (!res.ok) {
+        const errObj = (parsed?.error as Record<string, unknown> | undefined) || null
+        throw new Error(String(errObj?.message || rawText || `HTTP ${res.status}`))
+      }
+      sttOutputText = String(parsed?.text ?? rawText ?? '').trim()
+    } catch (e) {
+      sttError = e instanceof Error ? e.message : String(e)
+      sttLastGenMs = Math.round(performance.now() - started)
+    } finally {
+      clearInterval(timer)
+      sttRunning = false
+    }
+  }
+
+  async function loadTtsClonesIfNeeded() {
+    if (ttsClonesLoaded) return
+    ttsClonesLoaded = true
+    try {
+      const qs = scope.selectedWebsiteId !== 'all' ? `?projectId=${encodeURIComponent(scope.selectedWebsiteId)}` : ''
+      const res = await fetch(`/api/media-providers/builtin/spoken-tts-25/clones${qs}`, {
+        credentials: 'include',
+      })
+      if (!res.ok) return
+      const data = (await res.json().catch(() => null)) as { clones?: Array<Record<string, unknown>> } | null
+      if (Array.isArray(data?.clones)) {
+        ttsClones = data.clones
+          .filter((c) => c.showInDropdown !== false)
+          .map((c) => ({
+            id: String(c.id || `clone:${c.name || ''}`),
+            name: String(c.name || c.id || 'clone'),
+            lang: String(c.lang || 'all'),
+            scope: c.scope ? String(c.scope) : undefined,
+          }))
+          .filter((c) => c.name)
+      }
+    } catch {
+      // ignore clone list errors in playground
+    }
+  }
+
+  $effect(() => {
+    if (isTtsMode) {
+      void loadTtsClonesIfNeeded()
+    }
+  })
   let selectedCapabilities = $state<string[]>(['text'])
   let openMenu = $state<'user' | 'model' | null>(null)
   let rightTab = $state<'manage' | 'logs'>('manage')
@@ -469,7 +1131,11 @@
   function selectModelOption(opt: PlaygroundModelOption) {
     model = opt.id
     selectedCapabilities = opt.capabilities
-    if (opt.capabilities.length > 0) {
+    if (opt.capabilities.includes('tts')) {
+      capability = 'tts'
+    } else if (opt.capabilities.includes('stt')) {
+      capability = 'stt'
+    } else if (opt.capabilities.length > 0) {
       capability = opt.capabilities[0] as typeof capability
     }
     modelSearch = ''
@@ -712,7 +1378,18 @@
     return m.requestJson || m.errorJson || m.responseJson || ''
   }
 
-  const canSend = $derived(!!model && input.trim().length > 0 && !sending)
+  const isTtsMode = $derived(
+    capability === 'tts' ||
+      (selectedModelMeta?.providerId || '').toLowerCase() === 'pokka' ||
+      model.toLowerCase().startsWith('pokka/') ||
+      model.toLowerCase().includes('spoken-tts'),
+  )
+  const isSttMode = $derived(
+    !isTtsMode && (capability === 'stt' || /(stt|whisper|transcribe)/.test(model.toLowerCase())),
+  )
+  const canSend = $derived(
+    !!model && !sending && (isSttMode ? sttFile !== null : input.trim().length > 0),
+  )
 
   function saveKey() {
     try {
@@ -724,11 +1401,15 @@
 
   async function send() {
     const text = input.trim()
-    if (!canSend || !text) return
+    if (!canSend) return
+    if (!isSttMode && !text) return
     saveKey()
     const key = apiKey.trim()
     const history = messages.filter((m) => !m.pending && !m.error).map((m) => ({ role: m.role, content: m.content }))
-    messages = [...messages, { role: 'user', content: text }, { role: 'assistant', content: '', pending: true }]
+    const userDisplay = isSttMode
+      ? `Audio: ${sttFile?.name || 'file'}${text ? ` — ${text}` : ''}`
+      : text
+    messages = [...messages, { role: 'user', content: userDisplay }, { role: 'assistant', content: '', pending: true }]
     input = ''
     sending = true
     elapsedMs = 0
@@ -755,6 +1436,209 @@
     }
     const currentProvider =
       selectedModelMeta?.providerId || (model.includes('/') ? model.split('/')[0] : '') || 'direct'
+    const isTtsRequest = isTtsMode
+    if (isSttMode && sttFile) {
+      const sttPath = '/v1/audio/transcriptions'
+      const sttUrl = typeof window !== 'undefined' ? `${window.location.origin}${sttPath}` : sttPath
+      const fd = new FormData()
+      fd.append('model', model)
+      fd.append('file', sttFile)
+      if (sttLanguage.trim()) fd.append('language', sttLanguage.trim())
+      if (sttFormat) fd.append('response_format', sttFormat)
+      const effectivePrompt = (text || sttPrompt).trim()
+      if (effectivePrompt) fd.append('prompt', effectivePrompt)
+      const sttReqJson = JSON.stringify(
+        {
+          timestamp: new Date().toISOString(),
+          method: 'POST',
+          url: sttUrl,
+          path: sttPath,
+          model,
+          file: { name: sttFile.name, size: sttFile.size, type: sttFile.type },
+          language: sttLanguage.trim() || 'auto',
+          response_format: sttFormat,
+          prompt: effectivePrompt || undefined,
+        },
+        null,
+        2,
+      )
+      lastRequestDump = sttReqJson
+      const userIdx = messages.length - 2
+      messages = messages.map((m, idx) => (idx === userIdx ? { ...m, requestJson: sttReqJson } : m))
+      try {
+        const res = await fetch(sttPath, {
+          method: 'POST',
+          headers: {
+            ...(key ? { Authorization: `Bearer ${key}` } : {}),
+            'X-Gateway-Debug': '1',
+            ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+            ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+          },
+          body: fd,
+        })
+        lastStatus = res.status
+        const rawText = await res.text().catch(() => '')
+        let parsed: Record<string, unknown> | null = null
+        try {
+          parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null
+        } catch {
+          parsed = null
+        }
+        const totalMs = Math.round(performance.now() - started)
+        lastLatencyMs = totalMs
+        lastResponseDump = parsed ? JSON.stringify(parsed, null, 2) : rawText
+        const lastIdx = messages.length - 1
+        if (!res.ok) {
+          const errObj = (parsed?.error as Record<string, unknown> | undefined) || null
+          const errMsg = String(errObj?.message || rawText || `HTTP ${res.status}`)
+          messages = messages.map((m, idx) =>
+            idx === lastIdx
+              ? { ...m, pending: false, error: true, content: errMsg, status: res.status, latencyMs: totalMs, errorJson: lastResponseDump }
+              : m,
+          )
+        } else {
+          const outText = String(parsed?.text ?? rawText ?? '').trim() || '(empty transcription)'
+          messages = messages.map((m, idx) =>
+            idx === lastIdx
+              ? { ...m, pending: false, content: outText, status: res.status, latencyMs: totalMs, responseJson: lastResponseDump }
+              : m,
+          )
+        }
+      } catch (e) {
+        const totalMs = Math.round(performance.now() - started)
+        const lastIdx = messages.length - 1
+        messages = messages.map((m, idx) =>
+          idx === lastIdx
+            ? { ...m, pending: false, error: true, content: e instanceof Error ? e.message : String(e), latencyMs: totalMs }
+            : m,
+        )
+      } finally {
+        clearInterval(timer)
+        sending = false
+      }
+      return
+    }
+    const endpointPath = isTtsRequest ? '/v1/audio/speech?response_format=json' : '/v1/chat/completions'
+    const parsedSeed = ttsSeed.trim() !== '' && Number.isFinite(Number(ttsSeed)) ? Math.floor(Number(ttsSeed)) : undefined
+    const effectiveVoice = ttsCustomVoice.trim() || ttsVoice.trim() || ttsLang || 'ur'
+    const effectiveBody = isTtsRequest
+      ? {
+          model: model.toLowerCase() === 'spoken-tts-25'
+            ? 'spoken-tts-25'
+            : model.includes('/')
+              ? model
+              : `${currentProvider || 'pokka'}/${model}`,
+          input: text,
+          voice: effectiveVoice,
+          ...(ttsLang && !effectiveVoice.startsWith('clone:') ? { language: ttsLang } : {}),
+          ...(ttsRegion && !effectiveVoice.startsWith('clone:') ? { variety: ttsRegion } : {}),
+          temp: Number(ttsTemp) || 0.25,
+          pause_seconds: Number(ttsPauseSec) || 0.22,
+          paragraph_pause_seconds: Number(ttsParagraphPauseSec) || 0.45,
+          ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
+        }
+      : reqBody
+    const effectiveUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}${endpointPath}` : endpointPath
+
+    if (isTtsRequest) {
+      const ttsReqJson = JSON.stringify(
+        {
+          timestamp: new Date().toISOString(),
+          method: 'POST',
+          url: effectiveUrl,
+          path: endpointPath,
+          model: effectiveBody.model,
+          payload: effectiveBody,
+          headers: maskedHeaders,
+        },
+        null,
+        2,
+      )
+      lastRequestDump = ttsReqJson
+      const userIdx = messages.length - 2
+      messages = messages.map((m, idx) => (idx === userIdx ? { ...m, requestJson: ttsReqJson } : m))
+      try {
+        const res = await fetch(endpointPath, {
+          method: 'POST',
+          headers: {
+            ...reqHeaders,
+            'X-Gateway-Debug': '1',
+            ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+            ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+          },
+          body: JSON.stringify(effectiveBody),
+        })
+        lastStatus = res.status
+        const rawText = await res.text().catch(() => '')
+        let body: Record<string, unknown> | null = null
+        try {
+          body = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null
+        } catch {
+          body = null
+        }
+        const totalMs = Math.round(performance.now() - started)
+        lastLatencyMs = totalMs
+        lastResponseDump = body ? JSON.stringify(body, null, 2) : rawText
+        const lastIdx = messages.length - 1
+        if (!res.ok || !body?.audio) {
+          const errObj = (body?.error as Record<string, unknown> | undefined) || null
+          const errMsg = String(errObj?.message || rawText || `HTTP ${res.status}`)
+          messages = messages.map((m, idx) =>
+            idx === lastIdx
+              ? {
+                  ...m,
+                  pending: false,
+                  error: true,
+                  content: errMsg,
+                  status: res.status,
+                  latencyMs: totalMs,
+                  errorJson: lastResponseDump,
+                }
+              : m,
+          )
+        } else {
+          const dur = Number(body.duration_s) || 0
+          const costUsd = (Number(body.costMicros) || 0) / 1_000_000
+          const promptToks = Math.ceil(text.length / 4)
+          messages = messages.map((m, idx) =>
+            idx === lastIdx
+              ? {
+                  ...m,
+                  pending: false,
+                  content: `Audio generated (${dur.toFixed(2)}s · $${costUsd.toFixed(5)} · ${(totalMs / 1000).toFixed(2)}s)`,
+                  audioUrl: `data:audio/wav;base64,${String(body.audio)}`,
+                  audioDurationS: dur,
+                  status: res.status,
+                  latencyMs: totalMs,
+                  inputTokens: promptToks,
+                  outputTokens: Math.round(dur * 10) / 10,
+                  totalTokens: promptToks,
+                  responseJson: JSON.stringify({ ...body, audio: '<base64 wav>' }, null, 2),
+                }
+              : m,
+          )
+        }
+      } catch (e) {
+        const totalMs = Math.round(performance.now() - started)
+        const lastIdx = messages.length - 1
+        messages = messages.map((m, idx) =>
+          idx === lastIdx
+            ? {
+                ...m,
+                pending: false,
+                error: true,
+                content: e instanceof Error ? e.message : String(e),
+                latencyMs: totalMs,
+              }
+            : m,
+        )
+      } finally {
+        clearInterval(timer)
+        sending = false
+      }
+      return
+    }
 
     const fromUserRequest = {
       timestamp: new Date().toISOString(),
@@ -1084,6 +1968,694 @@
           <span>Manage / Logs</span>
         </button>
       </div>
+
+      {#if isTtsMode}
+        <!-- ══════════════ FULL TTS STUDIO WORKSPACE ══════════════ -->
+        <div class="flex min-h-0 flex-1 flex-col overflow-y-auto custom-scrollbar">
+          <!-- Studio Header -->
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-2/40 px-4 py-2.5">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-500/15 text-brand-400">
+                <span class="material-symbols-outlined text-[18px]">record_voice_over</span>
+              </span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-sm font-semibold text-text-main truncate">TTS Studio</span>
+                  <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-brand-300">
+                    {ttsApiModelId}
+                  </span>
+                </div>
+                <p class="text-[11px] text-text-muted truncate">
+                  Test as API user · <span class="font-mono">POST /v1/audio/speech</span> · {SPOKEN_TTS_LANGUAGES.length} languages · {SPOKEN_TTS_NATIVE_VOICES.length} voices{ttsClones.length > 0 ? ` · ${ttsClones.length} clones` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onclick={() => (ttsShowPayload = !ttsShowPayload)}
+              class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-text-muted hover:text-text-main hover:border-brand-500/50 transition-colors cursor-pointer"
+            >
+              <span class="material-symbols-outlined text-[14px]">data_object</span>
+              <span>{ttsShowPayload ? 'Hide API JSON' : 'View API JSON'}</span>
+            </button>
+          </div>
+
+          <div class="p-4 space-y-4">
+            <!-- Row 1: Voice Selection (Language · Region · Voice) -->
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <!-- Custom Language Dropdown -->
+              <div class="relative space-y-1">
+                <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Language</span>
+                <button
+                  type="button"
+                  onclick={() => (ttsDropdownOpen = ttsDropdownOpen === 'lang' ? null : 'lang')}
+                  class="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main hover:border-brand-500/60 transition-colors cursor-pointer"
+                >
+                  <span class="truncate font-medium">
+                    {SPOKEN_TTS_LANGUAGE_NAMES[ttsLang] || ttsLang} - <span class="font-mono text-text-muted">{ttsLang}</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[16px] text-text-muted shrink-0">
+                    {ttsDropdownOpen === 'lang' ? 'expand_less' : 'expand_more'}
+                  </span>
+                </button>
+                {#if ttsDropdownOpen === 'lang'}
+                  <div class="absolute left-0 right-0 z-40 mt-1 max-h-60 overflow-y-auto rounded-lg border border-brand-500/40 bg-surface p-1 shadow-2xl custom-scrollbar">
+                    {#each SPOKEN_TTS_LANGUAGES as lg (lg)}
+                      <button
+                        type="button"
+                        onclick={() => selectTtsLang(lg)}
+                        class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {ttsLang === lg ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                      >
+                        <span class="truncate">{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg} - <span class="font-mono opacity-75">{lg}</span></span>
+                        {#if ttsLang === lg}
+                          <span class="material-symbols-outlined text-[14px] text-brand-400">check</span>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Custom Region / Accent Dropdown -->
+              <div class="relative space-y-1">
+                <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Region / Accent</span>
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (ttsAvailableRegions.length > 0) {
+                      ttsDropdownOpen = ttsDropdownOpen === 'region' ? null : 'region'
+                    }
+                  }}
+                  disabled={ttsAvailableRegions.length === 0}
+                  class="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main hover:border-brand-500/60 disabled:opacity-55 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <span class="truncate font-medium">
+                    {ttsAvailableRegions.length === 0
+                      ? 'Default'
+                      : ttsRegion
+                        ? SPOKEN_TTS_REGION_NAMES[ttsRegion] || ttsRegion
+                        : 'All regions'}
+                  </span>
+                  <span class="material-symbols-outlined text-[16px] text-text-muted shrink-0">
+                    {ttsDropdownOpen === 'region' ? 'expand_less' : 'expand_more'}
+                  </span>
+                </button>
+                {#if ttsDropdownOpen === 'region' && ttsAvailableRegions.length > 0}
+                  <div class="absolute left-0 right-0 z-40 mt-1 max-h-52 overflow-y-auto rounded-lg border border-brand-500/40 bg-surface p-1 shadow-2xl custom-scrollbar">
+                    <button
+                      type="button"
+                      onclick={() => selectTtsRegion('')}
+                      class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {!ttsRegion ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                    >
+                      <span>All regions</span>
+                      {#if !ttsRegion}<span class="material-symbols-outlined text-[14px] text-brand-400">check</span>{/if}
+                    </button>
+                    {#each ttsAvailableRegions as reg (reg)}
+                      <button
+                        type="button"
+                        onclick={() => selectTtsRegion(reg)}
+                        class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {ttsRegion === reg ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                      >
+                        <span class="truncate">{SPOKEN_TTS_REGION_NAMES[reg] || reg}</span>
+                        {#if ttsRegion === reg}<span class="material-symbols-outlined text-[14px] text-brand-400">check</span>{/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Custom Voice Dropdown (Male/Female + Cloned Voices) -->
+              <div class="relative space-y-1">
+                <span class="block text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Voice (Native &amp; Clones)</span>
+                <button
+                  type="button"
+                  onclick={() => (ttsDropdownOpen = ttsDropdownOpen === 'voice' ? null : 'voice')}
+                  class="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2 text-left text-xs text-text-main hover:border-brand-500/60 transition-colors cursor-pointer"
+                >
+                  <span class="truncate font-medium">{ttsSelectedVoiceLabel}</span>
+                  <span class="material-symbols-outlined text-[16px] text-text-muted shrink-0">
+                    {ttsDropdownOpen === 'voice' ? 'expand_less' : 'expand_more'}
+                  </span>
+                </button>
+                {#if ttsDropdownOpen === 'voice'}
+                  <div class="absolute left-0 right-0 z-40 mt-1 max-h-64 overflow-y-auto rounded-lg border border-brand-500/40 bg-surface p-1 shadow-2xl custom-scrollbar">
+                    {#each ttsFilteredVoices as v (v.id)}
+                      <button
+                        type="button"
+                        onclick={() => selectTtsVoice(v.id)}
+                        class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {!ttsCustomVoice && ttsVoice === v.id ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                      >
+                        <span class="truncate">{v.label}</span>
+                        <span class="flex items-center gap-1 shrink-0">
+                          <span class="rounded-full px-1.5 py-0.5 text-[9px] font-semibold {v.gender === 'Male' ? 'bg-sky-500/15 text-sky-300' : 'bg-pink-500/15 text-pink-300'}">
+                            {v.gender}
+                          </span>
+                          {#if !ttsCustomVoice && ttsVoice === v.id}
+                            <span class="material-symbols-outlined text-[14px] text-brand-400">check</span>
+                          {/if}
+                        </span>
+                      </button>
+                    {/each}
+                    {#if ttsClones.length > 0}
+                      <div class="my-1.5 flex items-center gap-2 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-text-subtle">
+                        <span class="h-px flex-1 bg-border"></span>
+                        <span>Cloned Voices</span>
+                        <span class="h-px flex-1 bg-border"></span>
+                      </div>
+                      {#each ttsClones as cl (cl.id)}
+                        <button
+                          type="button"
+                          onclick={() => selectTtsVoice(cl.id)}
+                          class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer {!ttsCustomVoice && ttsVoice === cl.id ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                        >
+                          <span class="truncate font-mono">{cl.name}</span>
+                          <span class="rounded-full bg-purple-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-purple-300">Clone</span>
+                        </button>
+                      {/each}
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            </div>
+
+            <!-- Row 2: Text / Paragraph Input -->
+            <div class="space-y-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Text / Paragraph Input</span>
+                <div class="flex items-center gap-2 text-[10px] font-mono text-text-muted">
+                  <span>{ttsWordCount} words · {ttsText.length} chars · ~{ttsEstimatedTokens} tok</span>
+                  <button
+                    type="button"
+                    onclick={() => {
+                      const s = SPOKEN_TTS_SAMPLE_TEXTS[ttsLang]
+                      if (s) ttsText = s
+                    }}
+                    class="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-sans font-medium text-brand-400 hover:border-brand-500/50 cursor-pointer"
+                  >
+                    Load Sample
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (ttsText = '')}
+                    class="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-sans font-medium text-text-muted hover:text-text-main cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <textarea
+                bind:value={ttsText}
+                rows="4"
+                dir={ttsLang === 'ur' || ttsLang === 'ar' || ttsLang === 'fa' ? 'rtl' : 'ltr'}
+                placeholder="Enter text or multi-sentence paragraphs to convert into speech…"
+                class="w-full resize-y rounded-[10px] border border-border bg-surface-2 px-3.5 py-2.5 text-sm leading-relaxed text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/40"
+              ></textarea>
+            </div>
+
+            <!-- Row 3: All API Parameters Grid -->
+            <div class="rounded-[10px] border border-border-subtle bg-surface-2/40 p-3 space-y-3">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Custom Voice ID</span>
+                  <input
+                    type="text"
+                    bind:value={ttsCustomVoice}
+                    placeholder="e.g. clone:myvoice"
+                    class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
+                  />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Seed (Optional)</span>
+                  <input
+                    type="text"
+                    bind:value={ttsSeed}
+                    inputmode="numeric"
+                    placeholder="auto"
+                    class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
+                  />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Sentence Pause (s)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="3"
+                    step="0.05"
+                    bind:value={ttsPauseSec}
+                    class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/60"
+                  />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Paragraph Pause (s)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="5"
+                    step="0.05"
+                    bind:value={ttsParagraphPauseSec}
+                    class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main focus:outline-none focus:border-brand-500/60"
+                  />
+                </label>
+              </div>
+
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 items-center pt-1 border-t border-border-subtle">
+                <label class="flex flex-col gap-1">
+                  <div class="flex items-center justify-between text-[10px]">
+                    <span class="font-semibold uppercase tracking-wide text-text-subtle">Temperature</span>
+                    <span class="font-mono text-brand-300">{ttsTemp.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    bind:value={ttsTemp}
+                    class="w-full accent-brand-500 cursor-pointer"
+                  />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <div class="flex items-center justify-between text-[10px]">
+                    <span class="font-semibold uppercase tracking-wide text-text-subtle">Playback Speed</span>
+                    <span class="font-mono text-brand-300">{ttsPlaybackSpeed.toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="2"
+                    step="0.05"
+                    bind:value={ttsPlaybackSpeed}
+                    class="w-full accent-brand-500 cursor-pointer"
+                  />
+                </label>
+                <div class="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onclick={() => (ttsTrimSilence = !ttsTrimSilence)}
+                    class="inline-flex items-center gap-1.5 text-xs text-text-main cursor-pointer"
+                  >
+                    <span class="flex h-4 w-4 items-center justify-center rounded border transition-colors {ttsTrimSilence ? 'border-brand-500 bg-brand-500 text-white' : 'border-border bg-surface'}">
+                      {#if ttsTrimSilence}<span class="material-symbols-outlined text-[12px]">check</span>{/if}
+                    </span>
+                    <span>Trim Silence</span>
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (ttsSplitBySentence = !ttsSplitBySentence)}
+                    class="inline-flex items-center gap-1.5 text-xs text-text-main cursor-pointer"
+                  >
+                    <span class="flex h-4 w-4 items-center justify-center rounded border transition-colors {ttsSplitBySentence ? 'border-brand-500 bg-brand-500 text-white' : 'border-border bg-surface'}">
+                      {#if ttsSplitBySentence}<span class="material-symbols-outlined text-[12px]">check</span>{/if}
+                    </span>
+                    <span>Split Sentences</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Row 4: Action Buttons (Generate Speech + Stream Chunk Size + Stream Live) -->
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_210px_1fr] items-end">
+              <button
+                type="button"
+                onclick={() => void runTtsGenerate()}
+                disabled={ttsRunning || ttsStreaming || !ttsText.trim() || !model}
+                class="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-45 cursor-pointer"
+              >
+                <span class="material-symbols-outlined text-[18px]">{ttsRunning ? 'hourglass_top' : 'volume_up'}</span>
+                <span>
+                  {#if ttsRunning}
+                    Generating… {(ttsElapsedMs / 1000).toFixed(1)}s
+                  {:else if ttsLastGenMs > 0}
+                    Generate Speech · Last {(ttsLastGenMs / 1000).toFixed(2)}s
+                  {:else}
+                    Generate Speech (WAV)
+                  {/if}
+                </span>
+              </button>
+
+              <!-- Custom Stream Chunk Size Dropdown -->
+              <div class="relative space-y-1">
+                <span class="block text-[9px] font-semibold uppercase tracking-wide text-text-subtle">Stream Chunk Size</span>
+                <button
+                  type="button"
+                  onclick={() => (ttsDropdownOpen = ttsDropdownOpen === 'chunk' ? null : 'chunk')}
+                  class="flex h-10 w-full items-center justify-between gap-1.5 rounded-[10px] border border-border bg-surface-2 px-3 text-left text-xs text-text-main hover:border-brand-500/60 transition-colors cursor-pointer"
+                >
+                  <span class="truncate">
+                    {SPOKEN_TTS_STREAM_CHUNK_OPTIONS.find((o) => o.value === ttsStreamChunkTokens)?.label || 'Auto'}
+                  </span>
+                  <span class="material-symbols-outlined text-[16px] text-text-muted shrink-0">expand_more</span>
+                </button>
+                {#if ttsDropdownOpen === 'chunk'}
+                  <div class="absolute left-0 right-0 bottom-11 z-40 rounded-lg border border-brand-500/40 bg-surface p-1 shadow-2xl">
+                    {#each SPOKEN_TTS_STREAM_CHUNK_OPTIONS as opt (opt.value)}
+                      <button
+                        type="button"
+                        onclick={() => {
+                          ttsStreamChunkTokens = opt.value
+                          ttsDropdownOpen = null
+                        }}
+                        class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs cursor-pointer {ttsStreamChunkTokens === opt.value ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                      >
+                        <span>{opt.label}</span>
+                        {#if ttsStreamChunkTokens === opt.value}
+                          <span class="material-symbols-outlined text-[14px] text-brand-400">check</span>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
+              <button
+                type="button"
+                onclick={() => void runTtsStream()}
+                disabled={ttsRunning || ttsStreaming || !ttsText.trim() || !model}
+                class="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] border border-emerald-500/50 bg-emerald-500/15 px-4 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-45 cursor-pointer"
+              >
+                <span class="material-symbols-outlined text-[18px]">{ttsStreaming ? 'graphic_eq' : 'sensors'}</span>
+                <span>{ttsStreaming ? 'Streaming Live…' : 'Stream Live (NDJSON)'}</span>
+              </button>
+            </div>
+
+            {#if ttsError}
+              <div class="flex items-start gap-2 rounded-[10px] border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+                <span class="break-words">{ttsError}</span>
+              </div>
+            {/if}
+
+            <!-- Audio Output Player (shown above Live Stream Monitor) -->
+            {#if ttsAudioUrl}
+              <div class="rounded-[10px] border border-border bg-surface-2/60 p-3 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 text-xs font-semibold text-text-main">
+                    <span class="material-symbols-outlined text-[16px] text-emerald-400">check_circle</span>
+                    <span>Generated Audio Output</span>
+                    <span class="font-mono text-[10px] text-text-muted">({ttsPlaybackSpeed.toFixed(2)}x playback)</span>
+                  </div>
+                  <a
+                    href={ttsAudioUrl}
+                    download={`${ttsApiModelId}-${ttsLang}.wav`}
+                    class="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text-main hover:border-brand-500/50 transition-colors"
+                  >
+                    <span class="material-symbols-outlined text-[14px]">download</span>
+                    <span>Download WAV</span>
+                  </a>
+                </div>
+                <audio bind:this={ttsAudioEl} controls src={ttsAudioUrl} class="w-full h-9"></audio>
+                {#if ttsStats}
+                  <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-5 font-mono text-[10px]">
+                    <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+                      <div class="text-[9px] text-text-subtle uppercase">Audio Len</div>
+                      <div class="font-semibold text-text-main">{ttsStats.duration_s}s</div>
+                    </div>
+                    <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+                      <div class="text-[9px] text-text-subtle uppercase">Gen Time</div>
+                      <div class="font-semibold text-emerald-400">{ttsStats.gen_s}s</div>
+                    </div>
+                    <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+                      <div class="text-[9px] text-text-subtle uppercase">RT Factor</div>
+                      <div class="font-semibold text-text-main">{ttsStats.rt}x</div>
+                    </div>
+                    <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+                      <div class="text-[9px] text-text-subtle uppercase">First Chunk</div>
+                      <div class="font-semibold text-text-main">{(ttsStats.ttfa_ms / 1000).toFixed(2)}s</div>
+                    </div>
+                    <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
+                      <div class="text-[9px] text-text-subtle uppercase">Est. Cost</div>
+                      <div class="font-semibold text-brand-300">{ttsStats.costUsd !== undefined ? `$${ttsStats.costUsd.toFixed(5)}` : '—'}</div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+
+            <!-- Live Stream Monitor -->
+            {#if ttsStreaming || ttsStreamChunks.length > 0 || ttsStreamStatus}
+              <div class="rounded-[10px] border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2 font-semibold text-emerald-300">
+                    <span class="h-2 w-2 rounded-full {ttsStreaming ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'}"></span>
+                    <span>Live Stream Monitor</span>
+                  </div>
+                  <span class="font-mono text-[10px] text-text-muted">{ttsStreamStatus}</span>
+                </div>
+                <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-4 font-mono text-[10px]">
+                  <div class="rounded border border-border-subtle bg-surface px-2 py-1">
+                    <div class="text-[9px] text-text-subtle">CHUNKS</div>
+                    <div class="font-semibold text-text-main">{ttsStreamChunks.length}</div>
+                  </div>
+                  <div class="rounded border border-border-subtle bg-surface px-2 py-1">
+                    <div class="text-[9px] text-text-subtle">FIRST CHUNK</div>
+                    <div class="font-semibold text-emerald-400">
+                      {ttsStreamTtfaMs > 0 ? `${(ttsStreamTtfaMs / 1000).toFixed(2)}s / ${Math.round(ttsStreamTtfaMs)} ms` : '—'}
+                    </div>
+                  </div>
+                  <div class="rounded border border-border-subtle bg-surface px-2 py-1">
+                    <div class="text-[9px] text-text-subtle">STREAMED AUDIO</div>
+                    <div class="font-semibold text-text-main">{(ttsStreamTotalDurationMs / 1000).toFixed(2)}s</div>
+                  </div>
+                  <div class="rounded border border-border-subtle bg-surface px-2 py-1">
+                    <div class="text-[9px] text-text-subtle">WORDS</div>
+                    <div class="font-semibold text-text-main">{ttsWordCount}</div>
+                  </div>
+                </div>
+                {#if ttsStreamChunks.length > 0}
+                  <div class="max-h-36 overflow-y-auto space-y-1 rounded-md border border-border-subtle bg-surface p-2 font-mono text-[10px] custom-scrollbar">
+                    {#each ttsStreamChunks as ch (ch.index)}
+                      <div class="flex items-start justify-between gap-2 border-b border-border-subtle/40 pb-1 last:border-0 last:pb-0">
+                        <span class="text-emerald-400 shrink-0">Chunk #{ch.index}</span>
+                        <span class="text-text-main truncate flex-1">{ch.text ? `— ${ch.text}` : ''}</span>
+                        <span class="text-text-muted shrink-0">{(ch.durationMs / 1000).toFixed(2)}s · {(ch.bytes / 1024).toFixed(1)} KB</span>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+
+            <!-- Collapsible Exact API Payload Preview -->
+            {#if ttsShowPayload}
+              <div class="rounded-[10px] border border-border bg-surface-2/60 p-3 space-y-1.5">
+                <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <span>Exact API Payload (POST /v1/audio/speech)</span>
+                  <button
+                    type="button"
+                    onclick={() => void navigator.clipboard.writeText(JSON.stringify(ttsBuiltPayload, null, 2))}
+                    class="text-brand-400 hover:underline cursor-pointer"
+                  >
+                    Copy JSON
+                  </button>
+                </div>
+                <pre class="max-h-48 overflow-auto font-mono text-[11px] leading-relaxed text-text-main custom-scrollbar">{JSON.stringify(ttsBuiltPayload, null, 2)}</pre>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {:else if isSttMode}
+        <!-- ══════════════ FULL STT STUDIO WORKSPACE ══════════════ -->
+        <div class="flex min-h-0 flex-1 flex-col overflow-y-auto custom-scrollbar">
+          <!-- Studio Header -->
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-2/40 px-4 py-2.5">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-500/15 text-brand-400">
+                <span class="material-symbols-outlined text-[18px]">mic</span>
+              </span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-sm font-semibold text-text-main truncate">STT Studio</span>
+                  <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-brand-300">
+                    {model}
+                  </span>
+                </div>
+                <p class="text-[11px] text-text-muted truncate">
+                  Test as API user · <span class="font-mono">POST /v1/audio/transcriptions</span> · Upload or Record audio
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-4 space-y-4">
+            <!-- Audio Upload / Record Dropzone -->
+            <div class="rounded-[12px] border border-dashed border-brand-500/40 bg-brand-500/5 p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <label class="inline-flex items-center gap-1.5 rounded-lg bg-brand-500/20 px-3 py-1.5 text-xs font-semibold text-brand-300 hover:bg-brand-500/30 cursor-pointer transition-colors">
+                    <span class="material-symbols-outlined text-[16px]">upload_file</span>
+                    <span>{sttFile ? 'Change Audio File' : 'Upload Audio File'}</span>
+                    <input
+                      type="file"
+                      accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+                      class="hidden"
+                      onchange={(e) => {
+                        const files = (e.currentTarget as HTMLInputElement).files
+                        setSttFile(files && files[0] ? files[0] : null)
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onclick={() => void toggleSttRecording()}
+                    class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer {sttRecording
+                      ? 'border-red-500 bg-red-500/20 text-red-300'
+                      : 'border-border bg-surface text-text-main hover:border-brand-500/50'}"
+                  >
+                    <span class="material-symbols-outlined text-[16px] {sttRecording ? 'animate-pulse' : ''}">{sttRecording ? 'stop_circle' : 'mic'}</span>
+                    <span>{sttRecording ? `Stop (${sttRecordSec.toFixed(1)}s)` : 'Record Mic'}</span>
+                  </button>
+                </div>
+                {#if sttFile}
+                  <button
+                    type="button"
+                    onclick={() => setSttFile(null)}
+                    class="text-xs text-text-muted hover:text-red-400 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                {/if}
+              </div>
+
+              {#if sttFile}
+                <div class="space-y-2">
+                  <div class="flex items-center gap-2 text-xs font-mono text-text-main">
+                    <span class="material-symbols-outlined text-[16px] text-brand-400">audio_file</span>
+                    <span class="truncate">{sttFile.name}</span>
+                    <span class="text-text-muted shrink-0">({(sttFile.size / 1024).toFixed(1)} KB)</span>
+                  </div>
+                  {#if sttPreviewUrl}
+                    <audio controls src={sttPreviewUrl} class="w-full h-9"></audio>
+                  {/if}
+                </div>
+              {:else}
+                <p class="text-[11px] text-text-muted">Supported formats: WAV, MP3, M4A, OGG, WebM, FLAC</p>
+              {/if}
+            </div>
+
+            <!-- STT Settings Grid -->
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-[10px] border border-border-subtle bg-surface-2/40 p-3">
+              <label class="flex flex-col gap-1">
+                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Language (Optional)</span>
+                <input
+                  type="text"
+                  bind:value={sttLanguage}
+                  placeholder="auto (en, ur, hi, ar…)"
+                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
+                />
+              </label>
+
+              <!-- Custom Response Format Dropdown -->
+              <div class="relative flex flex-col gap-1">
+                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Response Format</span>
+                <button
+                  type="button"
+                  onclick={() => (sttFormatDropdownOpen = !sttFormatDropdownOpen)}
+                  class="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-left text-xs text-text-main hover:border-brand-500/60 cursor-pointer"
+                >
+                  <span class="font-medium truncate">
+                    {STT_FORMAT_OPTIONS.find((o) => o.value === sttFormat)?.label || sttFormat}
+                  </span>
+                  <span class="material-symbols-outlined text-[16px] text-text-muted">expand_more</span>
+                </button>
+                {#if sttFormatDropdownOpen}
+                  <div class="absolute left-0 right-0 top-14 z-40 rounded-lg border border-brand-500/40 bg-surface p-1 shadow-2xl">
+                    {#each STT_FORMAT_OPTIONS as opt (opt.value)}
+                      <button
+                        type="button"
+                        onclick={() => {
+                          sttFormat = opt.value
+                          sttFormatDropdownOpen = false
+                        }}
+                        class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs cursor-pointer {sttFormat === opt.value ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                      >
+                        <div>
+                          <div>{opt.label}</div>
+                          <div class="text-[10px] text-text-subtle font-normal">{opt.desc}</div>
+                        </div>
+                        {#if sttFormat === opt.value}
+                          <span class="material-symbols-outlined text-[14px] text-brand-400">check</span>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
+              <label class="flex flex-col gap-1">
+                <div class="flex items-center justify-between text-[10px]">
+                  <span class="font-semibold uppercase tracking-wide text-text-subtle">Temperature</span>
+                  <span class="font-mono text-brand-300">{sttTemp.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  bind:value={sttTemp}
+                  class="mt-1.5 w-full accent-brand-500 cursor-pointer"
+                />
+              </label>
+
+              <label class="flex flex-col gap-1 sm:col-span-3">
+                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Prompt / Vocabulary Hint (Optional)</span>
+                <input
+                  type="text"
+                  bind:value={sttPrompt}
+                  placeholder="Optional domain terms, names, or expected language context…"
+                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
+                />
+              </label>
+            </div>
+
+            <!-- Transcribe Button -->
+            <button
+              type="button"
+              onclick={() => void runSttTranscribe()}
+              disabled={sttRunning || !sttFile || !model}
+              class="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-45 cursor-pointer"
+            >
+              <span class="material-symbols-outlined text-[18px]">{sttRunning ? 'hourglass_top' : 'subtitles'}</span>
+              <span>
+                {#if sttRunning}
+                  Transcribing… {(sttElapsedMs / 1000).toFixed(1)}s
+                {:else if sttLastGenMs > 0}
+                  Transcribe Audio · Last {(sttLastGenMs / 1000).toFixed(2)}s
+                {:else}
+                  Transcribe Audio
+                {/if}
+              </span>
+            </button>
+
+            {#if sttError}
+              <div class="flex items-start gap-2 rounded-[10px] border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+                <span class="break-words">{sttError}</span>
+              </div>
+            {/if}
+
+            <!-- Transcription Output -->
+            {#if sttOutputText || sttOutputRaw}
+              <div class="rounded-[10px] border border-border bg-surface-2/60 p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 text-xs font-semibold text-text-main">
+                    <span class="material-symbols-outlined text-[16px] text-emerald-400">check_circle</span>
+                    <span>Transcription Result</span>
+                    <span class="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted">{sttFormat}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onclick={copySttOutput}
+                    class="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text-main hover:border-brand-500/50 cursor-pointer"
+                  >
+                    <span class="material-symbols-outlined text-[14px]">{sttCopied ? 'check' : 'content_copy'}</span>
+                    <span>{sttCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 text-sm leading-relaxed text-text-main custom-scrollbar">{sttFormat === 'json' || sttFormat === 'text' ? (sttOutputText || sttOutputRaw) : sttOutputRaw}</pre>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {:else}
       <div class="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2.5 custom-scrollbar">
         {#if messages.length === 0}
           <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
@@ -1101,7 +2673,7 @@
                   : message.error
                     ? 'border border-red-500/30 bg-red-500/10 text-red-300'
                     : 'bg-surface-2 text-text-main'}"
-              >{#if message.pending}<span class="animate-pulse text-text-muted">Thinking… {(elapsedMs / 1000).toFixed(1)}s</span>{:else}{message.content}{/if}</div>
+              >{#if message.pending}<span class="animate-pulse text-text-muted">Thinking… {(elapsedMs / 1000).toFixed(1)}s</span>{:else}{message.content}{#if message.audioUrl}<audio controls src={message.audioUrl} class="mt-2 w-full min-w-[260px] h-9"></audio>{/if}{/if}</div>
               {#if message.role === 'user' && message.requestJson}
                 <div class="mt-1 flex items-center gap-2 px-1">
                   <button
@@ -1337,13 +2909,47 @@
           {/each}
         {/if}
       </div>
-      <div class="border-t border-border-subtle p-2">
+      <div class="border-t border-border-subtle p-2 space-y-2">
+        {#if isSttMode}
+          <div class="flex flex-wrap items-center gap-2 rounded-[10px] border border-dashed border-brand-500/40 bg-brand-500/5 px-3 py-2 text-xs">
+            <label class="inline-flex items-center gap-1.5 rounded-lg bg-brand-500/15 px-2.5 py-1 font-semibold text-brand-400 hover:bg-brand-500/25 cursor-pointer transition-colors">
+              <span class="material-symbols-outlined text-[15px]">upload_file</span>
+              <span>{sttFile ? 'Change Audio' : 'Upload Audio File'}</span>
+              <input
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+                class="hidden"
+                onchange={(e) => {
+                  const files = (e.currentTarget as HTMLInputElement).files
+                  sttFile = files && files[0] ? files[0] : null
+                }}
+              />
+            </label>
+            {#if sttFile}
+              <span class="truncate font-mono text-[11px] text-text-main">{sttFile.name}</span>
+              <span class="text-[10px] text-text-muted">({(sttFile.size / 1024).toFixed(1)} KB)</span>
+              <button
+                type="button"
+                onclick={() => (sttFile = null)}
+                class="ml-auto text-[10px] text-text-muted hover:text-red-400 cursor-pointer"
+              >
+                Remove
+              </button>
+            {:else}
+              <span class="text-[11px] text-text-muted">WAV, MP3, M4A, OGG, WebM, FLAC</span>
+            {/if}
+          </div>
+        {/if}
         <div class="flex items-end gap-1.5">
           <textarea
             bind:value={input}
             onkeydown={onKeydown}
             rows="2"
-            placeholder="Type a prompt… (Enter to send, Shift+Enter for a new line)"
+            placeholder={isTtsMode
+              ? 'Type text to convert to speech… (Enter to generate)'
+              : isSttMode
+                ? 'Optional prompt/hint for transcription…'
+                : 'Type a prompt… (Enter to send, Shift+Enter for a new line)'}
             class="max-h-48 min-h-[2.75rem] flex-1 resize-y rounded-[10px] border border-border bg-surface-2 px-3 py-2 text-sm text-text-main placeholder:text-text-subtle focus:outline-none focus:ring-1 focus:ring-brand-500/20"
           ></textarea>
           <button
@@ -1352,11 +2958,12 @@
             disabled={!canSend}
             class="inline-flex h-11 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-40 cursor-pointer"
           >
-            {sending ? 'Sending…' : 'Send'}
-            <span class="material-symbols-outlined text-[18px]">send</span>
+            {sending ? (isTtsMode ? 'Generating…' : isSttMode ? 'Transcribing…' : 'Sending…') : (isTtsMode ? 'Generate' : isSttMode ? 'Transcribe' : 'Send')}
+            <span class="material-symbols-outlined text-[18px]">{isTtsMode ? 'volume_up' : isSttMode ? 'mic' : 'send'}</span>
           </button>
         </div>
       </div>
+      {/if}
     </div>
   </div>
 
@@ -1593,9 +3200,11 @@
                   >
                     <div class="min-w-0">
                       <div class="truncate font-medium">{m.name}</div>
-                      <div class="truncate text-[10px] text-text-subtle font-code">
-                        {m.id}{m.contextWindow > 0 ? ` · ${fmtTokens(m.contextWindow)}` : ''}
-                      </div>
+                      {#if m.id !== m.name || m.contextWindow > 0}
+                        <div class="truncate text-[10px] text-text-subtle font-code">
+                          {m.id !== m.name ? m.id : ''}{m.id !== m.name && m.contextWindow > 0 ? ' · ' : ''}{m.contextWindow > 0 ? fmtTokens(m.contextWindow) : ''}
+                        </div>
+                      {/if}
                     </div>
                     {#if model === m.id}<span class="material-symbols-outlined text-[15px] shrink-0">check</span>{/if}
                   </button>
@@ -1632,6 +3241,19 @@
       </div>
     </div>
 
+    <!-- Active Studio Mode Indicator (full controls are in main workspace) -->
+    {#if isTtsMode}
+      <div class="flex items-center gap-2 rounded-[10px] border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[11px] text-brand-300">
+        <span class="material-symbols-outlined text-[16px] shrink-0">record_voice_over</span>
+        <span>TTS Studio active — all voice, language, pause, speed &amp; streaming controls are open on the left.</span>
+      </div>
+    {:else if isSttMode}
+      <div class="flex items-center gap-2 rounded-[10px] border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[11px] text-brand-300">
+        <span class="material-symbols-outlined text-[16px] shrink-0">mic</span>
+        <span>STT Studio active — upload/record, format, language &amp; prompt controls are open on the left.</span>
+      </div>
+    {/if}
+
     <!-- Session Usage Summary -->
     <div class="rounded-[10px] border border-border-subtle bg-surface-2/60 p-2 space-y-1.5">
       <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
@@ -1643,19 +3265,19 @@
       <div class="grid grid-cols-2 gap-1 font-code text-[11px]">
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
           <div class="text-[9px] text-text-subtle uppercase">Input</div>
-          <div class="font-semibold text-text-main">{sessionUsage.input.toLocaleString()}</div>
+          <div class="font-semibold text-text-main">{(isTtsMode ? ttsUsageTotals.input : sessionUsage.input).toLocaleString()}</div>
         </div>
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">Output</div>
-          <div class="font-semibold text-text-main">{sessionUsage.output.toLocaleString()}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Output (s)' : 'Output'}</div>
+          <div class="font-semibold text-text-main">{(isTtsMode ? ttsUsageTotals.outputSec : sessionUsage.output).toLocaleString()}{isTtsMode ? 's' : ''}</div>
         </div>
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">Cache</div>
-          <div class="font-semibold text-emerald-400">{sessionUsage.cache.toLocaleString()}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Requests' : 'Cache'}</div>
+          <div class="font-semibold text-emerald-400">{(isTtsMode ? ttsUsageTotals.requests : sessionUsage.cache).toLocaleString()}</div>
         </div>
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">Total</div>
-          <div class="font-semibold text-brand-400">{sessionUsage.total.toLocaleString()}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Est. Cost' : 'Total'}</div>
+          <div class="font-semibold text-brand-400">{isTtsMode ? `$${ttsUsageTotals.costUsd.toFixed(5)}` : sessionUsage.total.toLocaleString()}</div>
         </div>
       </div>
       <div class="flex items-center justify-between border-t border-border-subtle pt-1.5 font-code text-[10px] text-text-muted">

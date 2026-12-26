@@ -213,6 +213,46 @@ db.exec(`
     updatedAt TEXT
   );
 
+  INSERT OR IGNORE INTO pipe_models (
+    refidfromprojmodel, projectId, providerId, providerName,
+    originalModelId, originalModelName, forShowModelId, forShowModelName,
+    originalContextWindow, originalInputPrice, originalCachePrice, originalOutputPrice,
+    forShowInputPrice, forShowCachePrice, forShowOutputPrice,
+    offerMsg, capabilities, isActive, isFree, updatedAt
+  ) VALUES (
+    'pokka::spoken-tts-25', NULL, 'pokka', '',
+    'spoken-tts-25', 'spoken-tts-25', 'spoken-tts-25', 'spoken-tts-25',
+    0, 15, 0, 0.002,
+    '15', '0', '0.002',
+    'Built-in local TTS & voice cloning. Input = $/1M tokens, Output = $/sec audio.',
+    '{"tts":true,"billingMode":"tts","outputUnit":"second","builtin":true}',
+    1, 0, datetime('now')
+  );
+
+  UPDATE pipe_models
+  SET
+    refidfromprojmodel = 'pokka::spoken-tts-25',
+    providerName = '',
+    originalModelId = 'spoken-tts-25',
+    originalModelName = 'spoken-tts-25',
+    forShowModelId = 'spoken-tts-25',
+    forShowModelName = 'spoken-tts-25',
+    offerMsg = 'Built-in local TTS & voice cloning. Input = $/1M tokens, Output = $/sec audio.',
+    updatedAt = datetime('now')
+  WHERE refidfromprojmodel = 'pokka::tts-1'
+    AND NOT EXISTS (SELECT 1 FROM pipe_models WHERE refidfromprojmodel = 'pokka::spoken-tts-25');
+
+  UPDATE pipe_models
+  SET
+    providerName = '',
+    forShowModelId = 'spoken-tts-25',
+    forShowModelName = 'spoken-tts-25',
+    originalModelName = 'spoken-tts-25',
+    updatedAt = datetime('now')
+  WHERE refidfromprojmodel = 'pokka::spoken-tts-25';
+
+  DELETE FROM pipe_models WHERE refidfromprojmodel = 'pokka::tts-1';
+
   CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,
     projectId TEXT REFERENCES projects(id),
@@ -1807,6 +1847,7 @@ function normalizeAssignedModels(raw: unknown): Array<Record<string, unknown>> {
       modelId,
       modelName,
       maxQueueReq: Number(m.maxQueueReq ?? m.queueReq ?? 0),
+      ...(m.maxOutputSec !== undefined ? { maxOutputSec: Math.max(0, Number(m.maxOutputSec) || 0) } : {}),
     }
   })
 }
@@ -5956,7 +5997,13 @@ Bun.serve({
         'X-Model': resolvedModelId || requestedModel,
       }
 
-      if (!baseUrl) {
+      const isBuiltinPokkaSpeech =
+        pathname === '/v1/audio/speech' &&
+        (String(resolvedProviderId || '').toLowerCase() === 'pokka' ||
+          String(requestedModel || '').toLowerCase().startsWith('pokka/') ||
+          String(requestedModel || '').toLowerCase() === 'spoken-tts-25')
+
+      if (!baseUrl && !isBuiltinPokkaSpeech) {
         const respHdrs = isPlaygroundDebug
           ? { ...verifyHeaders, 'X-Status': 'no_upstream_baseurl' }
           : { ...publicHeaders, 'X-Status': 'no_upstream_baseurl' }
@@ -6558,7 +6605,8 @@ Bun.serve({
       if (
         pathname === '/v1/audio/speech' &&
         (String(resolvedProviderId || '').toLowerCase() === 'pokka' ||
-          String(requestedModel || '').toLowerCase().startsWith('pokka/'))
+          String(requestedModel || '').toLowerCase().startsWith('pokka/') ||
+          String(requestedModel || '').toLowerCase() === 'spoken-tts-25')
       ) {
         const text = String((body as Record<string, any>).input || (body as Record<string, any>).text || '').trim()
         if (!text) {
@@ -6575,8 +6623,28 @@ Bun.serve({
         const respFmt = String(
           url.searchParams.get('response_format') || (body as Record<string, any>).response_format || 'wav',
         ).toLowerCase()
-              const projId = String(verifyHeaders['X-Project-Id'] || projectId || '').trim() || null
-        // Enforce allowed voices & API capability toggles when configured
+        const projId = String(verifyHeaders['X-Project-Id'] || projectId || '').trim() || null
+
+        // Look up Pipe Models row for Pokka pricing & active/free control
+        let pipeRow: Record<string, unknown> | null = null
+        try {
+          pipeRow =
+            (db
+              .query(
+                "SELECT * FROM pipe_models WHERE lower(providerId) = 'pokka' AND (lower(originalModelId) = lower(?) OR lower(forShowModelId) = lower(?) OR lower(originalModelId) = 'spoken-tts-25') ORDER BY CASE WHEN lower(originalModelId) = lower(?) THEN 0 ELSE 1 END LIMIT 1",
+              )
+              .get(requestedModel, requestedModel, requestedModel) as Record<string, unknown> | null) || null
+        } catch {
+          pipeRow = null
+        }
+        if (pipeRow && Number(pipeRow.isActive) === 0) {
+          return json(
+            { error: { message: 'spoken-tts-25 model is disabled in Pipe Models.', type: 'invalid_request_error' } },
+            403,
+          )
+        }
+
+        // Enforce allowed voices, languages, clone API visibility & capability toggles
         const caps = cfg.apiCapabilities || {
           allowClones: true,
           allowTempOverride: true,
@@ -6584,13 +6652,181 @@ Bun.serve({
           allowPauseOverride: true,
           allowStreaming: true,
         }
+        if (
+          Array.isArray(cfg.allowedLanguages) &&
+          cfg.allowedLanguages.length > 0 &&
+          spec.lang &&
+          !cfg.allowedLanguages.includes(spec.lang)
+        ) {
+          return json(
+            { error: { message: `Language "${spec.lang}" is not enabled for Pokka API calls.`, type: 'invalid_request_error' } },
+            403,
+          )
+        }
         const effectiveVoice = spec.voice
-        if (effectiveVoice && effectiveVoice.startsWith('clone:') && !caps.allowClones) {
-          return json({ error: { message: 'Cloned voices are disabled for API calls.', type: 'invalid_request_error' } }, 403)
+        if (effectiveVoice && effectiveVoice.startsWith('clone:')) {
+          if (!caps.allowClones) {
+            return json({ error: { message: 'Cloned voices are disabled for API calls.', type: 'invalid_request_error' } }, 403)
+          }
+          const cloneName = effectiveVoice.slice('clone:'.length).trim()
+          const diskClones = listClonesFromDisk(projId)
+          const matchedClone = diskClones.find((c) => c.name === cloneName)
+          if (matchedClone && !matchedClone.showInDropdown) {
+            return json(
+              { error: { message: `Cloned voice "${cloneName}" is hidden from API calls (Show in API list is OFF).`, type: 'invalid_request_error' } },
+              403,
+            )
+          }
         }
         if (Array.isArray(cfg.allowedVoices) && cfg.allowedVoices.length > 0 && effectiveVoice) {
           if (!cfg.allowedVoices.includes(effectiveVoice)) {
             return json({ error: { message: `Voice "${effectiveVoice}" is not enabled for API calls.`, type: 'invalid_request_error' } }, 403)
+          }
+        }
+
+        const computeTtsCostMicros = (textLen: number, durationSec: number): number => {
+          const promptToks = Math.ceil(textLen / 4)
+          const parseNum = (v: unknown): number => {
+            const n = Number(v)
+            return Number.isFinite(n) && n >= 0 ? n : NaN
+          }
+          if (!pipeRow) return estimatePokkaCostMicros(textLen)
+          if (Number(pipeRow.isFree) === 1) return 0
+          const inCustom = parseNum(pipeRow.forShowInputPrice)
+          const inOrig = parseNum(pipeRow.originalInputPrice)
+          const outCustom = parseNum(pipeRow.forShowOutputPrice)
+          const outOrig = parseNum(pipeRow.originalOutputPrice)
+          const inputPricePer1M = !Number.isNaN(inCustom) ? inCustom : !Number.isNaN(inOrig) ? inOrig : 0
+          const outputPricePerSec = !Number.isNaN(outCustom) ? outCustom : !Number.isNaN(outOrig) ? outOrig : 0
+          const inputUsd = (promptToks / 1_000_000) * inputPricePer1M
+          const outputUsd = durationSec * outputPricePerSec
+          return Math.round((inputUsd + outputUsd) * 1_000_000)
+        }
+        const recordTtsUsage = (durationSec: number, latencyMsVal: number, costMicrosVal: number) => {
+          const promptToks = Math.ceil(text.length / 4)
+          const publicModelName =
+            !requestedModel ||
+            requestedModel.toLowerCase().startsWith('pokka/') ||
+            requestedModel.toLowerCase() === 'spoken-tts-25'
+              ? 'spoken-tts-25'
+              : requestedModel
+          try {
+            db.prepare(
+              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              userRow?.id ? String(userRow.id) : null,
+              keyRow?.id ? String(keyRow.id) : null,
+              'built-in',
+              publicModelName,
+              promptToks,
+              Math.round(Math.max(0, durationSec) * 10) / 10,
+              0,
+              0,
+              costMicrosVal,
+              latencyMsVal,
+              200,
+              String(matchedCombo?.name || '') || null,
+              new Date().toISOString(),
+            )
+          } catch {
+            // non-fatal usage logging error
+          }
+        }
+
+        // Handle live NDJSON chunk streaming when `stream: true` is requested
+        if ((body as Record<string, any>).stream === true) {
+          if (!caps.allowStreaming) {
+            return json(
+              { error: { message: 'Live streaming is disabled for Pokka API calls.', type: 'invalid_request_error' } },
+              403,
+            )
+          }
+          try {
+            const upstream = await fetch(`http://${cfg.host || '127.0.0.1'}:${cfg.port || 8787}/api/stream`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(projId ? { 'X-Project-Id': projId } : {}),
+              },
+              body: JSON.stringify({
+                text,
+                lang: spec.lang,
+                voice: spec.voice,
+                variety: (body as Record<string, any>).variety || null,
+                temp: caps.allowTempOverride ? ((body as Record<string, any>).temp ?? cfg.temp) : cfg.temp,
+                seed: caps.allowSeedOverride ? ((body as Record<string, any>).seed ?? cfg.seed) : cfg.seed,
+                pause_seconds: caps.allowPauseOverride ? ((body as Record<string, any>).pause_seconds ?? cfg.pauseSeconds) : cfg.pauseSeconds,
+                paragraph_pause_seconds: caps.allowPauseOverride
+                  ? ((body as Record<string, any>).paragraph_pause_seconds ?? cfg.paragraphPauseSeconds)
+                  : cfg.paragraphPauseSeconds,
+                trim_silence: (body as Record<string, any>).trim_silence ?? cfg.trimSilence,
+                split_by_sentence: (body as Record<string, any>).split_by_sentence ?? cfg.splitBySentence,
+                max_chunk_chars: (body as Record<string, any>).max_chunk_chars ?? undefined,
+                project_id: projId,
+              }),
+            })
+            if (!upstream.ok || !upstream.body) {
+              const errTxt = await upstream.text().catch(() => 'Pokka stream failed')
+              return json({ error: { message: errTxt || 'Pokka stream failed', type: 'pokka_error' } }, upstream.status >= 400 ? upstream.status : 502)
+            }
+            const decoder = new TextDecoder()
+            let lineBuf = ''
+            let streamedDurSec = 0
+            const usageTap = new TransformStream<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                controller.enqueue(chunk)
+                lineBuf += decoder.decode(chunk, { stream: true })
+                const lines = lineBuf.split('\n')
+                lineBuf = lines.pop() || ''
+                for (const raw of lines) {
+                  const trimmed = raw.trim()
+                  if (!trimmed) continue
+                  try {
+                    const evt = JSON.parse(trimmed) as { type?: string; duration_ms?: number }
+                    if (evt.type === 'chunk' && Number(evt.duration_ms) > 0) {
+                      streamedDurSec += Number(evt.duration_ms) / 1000
+                    }
+                  } catch {
+                    // ignore partial/non-JSON lines
+                  }
+                }
+              },
+              flush() {
+                if (lineBuf.trim()) {
+                  try {
+                    const evt = JSON.parse(lineBuf.trim()) as { type?: string; duration_ms?: number }
+                    if (evt.type === 'chunk' && Number(evt.duration_ms) > 0) {
+                      streamedDurSec += Number(evt.duration_ms) / 1000
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+                const latencyMsVal = Date.now() - started
+                const costMicrosVal = computeTtsCostMicros(text.length, streamedDurSec)
+                recordTtsUsage(streamedDurSec, latencyMsVal, costMicrosVal)
+              },
+            })
+            return new Response(upstream.body.pipeThrough(usageTap), {
+              status: 200,
+              headers: {
+                ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
+                'Content-Type': upstream.headers.get('content-type') || 'application/x-ndjson; charset=utf-8',
+                'Cache-Control': 'no-cache',
+                'X-Provider': 'built-in',
+              },
+            })
+          } catch (err) {
+            return json(
+              {
+                error: {
+                  message: `Pokka built-in worker is not loaded. Start it in Media Providers → TTS → Pokka. (${err instanceof Error ? err.message : String(err)})`,
+                  type: 'pokka_unavailable',
+                },
+              },
+              503,
+            )
           }
         }
 
@@ -6623,36 +6859,16 @@ Bun.serve({
             )
           }
 
-          const costMicros = estimatePokkaCostMicros(text.length)
-          try {
-            db.prepare(
-              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            ).run(
-              `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              userRow?.id ? String(userRow.id) : null,
-              keyRow?.id ? String(keyRow.id) : null,
-              'pokka',
-              requestedModel || `pokka/${spec.lang}`,
-              Math.ceil(text.length / 4),
-              0,
-              0,
-              0,
-              costMicros,
-              latencyMs,
-              200,
-              String(matchedCombo?.name || '') || null,
-              new Date().toISOString(),
-            )
-          } catch {
-            // non-fatal usage logging error
-          }
+          const durationSeconds = Math.max(0, Number(pData.duration_s) || 0)
+          const costMicros = computeTtsCostMicros(text.length, durationSeconds)
+          recordTtsUsage(durationSeconds, latencyMs, costMicros)
 
           publicHeaders['X-Latency-Ms'] = String(latencyMs)
           publicHeaders['X-Status'] = 'ok'
-          publicHeaders['X-Provider'] = 'pokka'
+          publicHeaders['X-Provider'] = 'built-in'
           verifyHeaders['X-Latency-Ms'] = String(latencyMs)
           verifyHeaders['X-Status'] = 'ok'
-          verifyHeaders['X-Provider'] = 'pokka'
+          verifyHeaders['X-Provider'] = 'built-in'
 
           if (respFmt === 'json') {
             return json(
@@ -7094,6 +7310,69 @@ Bun.serve({
     // the same API-key, plan-expiry and provider-connection checks as the
     // main proxy, then forward the upstream response without buffering it.
     if (pathname === '/v1/audio/voices' && method === 'GET') {
+      const reqProvider = String(url.searchParams.get('provider') || '').trim().toLowerCase()
+      const reqModel = String(url.searchParams.get('model') || '').trim().toLowerCase()
+      if (
+        reqProvider === 'pokka' ||
+        reqProvider === 'spoken-tts-25' ||
+        reqProvider === 'spoken-tts' ||
+        reqModel === 'spoken-tts-25' ||
+        reqModel === 'spoken-tts' ||
+        reqModel.startsWith('spoken-tts-25/')
+      ) {
+        const cfg = loadPokkaConfig()
+        const projId = String(req.headers.get('x-project-id') || url.searchParams.get('project_id') || '').trim() || null
+        const allowClones = cfg.apiCapabilities?.allowClones !== false
+        const diskClones = allowClones ? listClonesFromDisk(projId).filter((c) => c.showInDropdown) : []
+        const allowedLangs = Array.isArray(cfg.allowedLanguages) && cfg.allowedLanguages.length > 0 ? new Set(cfg.allowedLanguages) : null
+        const allowedVoices = Array.isArray(cfg.allowedVoices) && cfg.allowedVoices.length > 0 ? new Set(cfg.allowedVoices) : null
+        let builtinVoices: Array<{ id: string; name: string; lang: string; model: string; type: string }> = []
+        try {
+          const { status: vSt, data: vData } = await proxyPokkaJson('/api/voices', { timeoutMs: 2500 })
+          if (vSt === 200 && vData && typeof vData === 'object') {
+            const rawList = Array.isArray((vData as Record<string, unknown>).voices)
+              ? ((vData as Record<string, unknown>).voices as Array<Record<string, unknown>>)
+              : []
+            builtinVoices = rawList
+              .map((v) => ({
+                id: String(v.id || v.voice || ''),
+                name: String(v.label || v.name || v.id || ''),
+                lang: String(v.lang || ''),
+                model: 'spoken-tts-25',
+                type: 'builtin',
+              }))
+              .filter((v) => v.id)
+          }
+        } catch {
+          // Worker unloaded: fall back to static language lanes
+        }
+        if (builtinVoices.length === 0) {
+          builtinVoices = ['ur', 'en', 'hi', 'ar', 'zh', 'es', 'fr', 'de', 'ja', 'ko', 'ru', 'tr', 'fa'].map((code) => ({
+            id: code,
+            name: `spoken-tts-25 (${code})`,
+            lang: code,
+            model: 'spoken-tts-25',
+            type: 'builtin',
+          }))
+        }
+        builtinVoices = builtinVoices.filter(
+          (v) => (!allowedLangs || allowedLangs.has(v.lang)) && (!allowedVoices || allowedVoices.has(v.id)),
+        )
+        const cloneVoices = diskClones
+          .filter((c) => !allowedVoices || allowedVoices.has(c.id))
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            lang: c.lang,
+            scope: c.scope,
+            model: 'spoken-tts-25',
+            type: 'clone',
+          }))
+        return json({
+          model: 'spoken-tts-25',
+          voices: [...builtinVoices, ...cloneVoices],
+        })
+      }
       return proxyUpstreamPassthrough(req, '/audio/voices', method)
     }
     if (pathname === '/v1/audio/sound-generation' && method === 'POST') {
@@ -8632,8 +8911,13 @@ Bun.serve({
     }
 
     // ── Built-in Pokka TTS management routes ────────────────────────────
-    if (pathname.startsWith('/api/media-providers/builtin/pokka')) {
-      const sub = pathname.slice('/api/media-providers/builtin/pokka'.length)
+    if (
+      pathname.startsWith('/api/media-providers/builtin/spoken-tts-25') ||
+      pathname.startsWith('/api/media-providers/builtin/pokka')
+    ) {
+      const sub = pathname.startsWith('/api/media-providers/builtin/spoken-tts-25')
+        ? pathname.slice('/api/media-providers/builtin/spoken-tts-25'.length)
+        : pathname.slice('/api/media-providers/builtin/pokka'.length)
       const projectId =
         String(url.searchParams.get('projectId') || url.searchParams.get('project_id') || req.headers.get('x-project-id') || '').trim() ||
         null
@@ -10827,6 +11111,31 @@ Bun.serve({
     }
 
     // Dedicated SQLite `combos` table CRUD (single source of truth)
+    try {
+      db.exec('ALTER TABLE combos ADD COLUMN isActive INTEGER NOT NULL DEFAULT 1')
+    } catch {
+      // column already exists
+    }
+    try {
+      db.exec('UPDATE combos SET projectId = NULL WHERE projectId IS NOT NULL AND projectId NOT IN (SELECT id FROM projects)')
+    } catch {
+      // ignore if projects table missing
+    }
+    const resolveValidComboProjectId = (raw: unknown): string | null => {
+      const candidate = raw !== undefined && raw !== null ? String(raw).trim() : ''
+      if (!candidate) return null
+      const exists = db.query('SELECT 1 FROM projects WHERE id = ? LIMIT 1').get(candidate)
+      return exists ? candidate : null
+    }
+    const normalizeComboActive = (v: unknown, fallback = true): boolean => {
+      if (v === undefined || v === null) return fallback
+      if (typeof v === 'boolean') return v
+      if (typeof v === 'number') return v !== 0
+      const s = String(v).trim().toLowerCase()
+      if (s === 'false' || s === '0' || s === 'off' || s === 'disabled') return false
+      if (s === 'true' || s === '1' || s === 'on' || s === 'enabled') return true
+      return fallback
+    }
     const serializeComboRow = (row: Record<string, unknown>) => ({
       id: String(row.refidfromprojmodel ?? row.id ?? ''),
       refidfromprojmodel: String(row.refidfromprojmodel ?? row.id ?? ''),
@@ -10835,6 +11144,7 @@ Bun.serve({
       strategy: String(row.strategy || 'round-robin'),
       models: safeJsonParse<unknown[]>(row.models, Array.isArray(row.models) ? (row.models as unknown[]) : []),
       projectId: row.projectId ? String(row.projectId) : null,
+      isActive: normalizeComboActive(row.isActive, true),
       createdAt: String(row.createdAt || ''),
       updatedAt: String(row.updatedAt || ''),
     })
@@ -10853,14 +11163,16 @@ Bun.serve({
       const kind = String(body.kind || 'chat').trim()
       const strategy = String(body.strategy || 'round-robin').trim()
       const models = Array.isArray(body.models) ? body.models : safeJsonParse<unknown[]>(body.models, [])
-      const projectIdRaw = body.projectId ?? body.websiteId ?? null
-      const projectId = projectIdRaw ? String(projectIdRaw).trim() : null
+      const projectId = resolveValidComboProjectId(body.projectId ?? body.websiteId ?? null)
+      const isActive = normalizeComboActive(body.isActive, true) ? 1 : 0
       db.prepare(`
-        INSERT OR REPLACE INTO combos (refidfromprojmodel, name, kind, strategy, models, createdAt, updatedAt, projectId)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, name, kind, strategy, JSON.stringify(models), now, now, projectId)
+        INSERT OR REPLACE INTO combos (refidfromprojmodel, name, kind, strategy, models, createdAt, updatedAt, projectId, isActive)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, name, kind, strategy, JSON.stringify(models), now, now, projectId, isActive)
       const created = db.query('SELECT * FROM combos WHERE refidfromprojmodel = ?').get(id) as Record<string, unknown> | null
-      const combo = created ? serializeComboRow(created) : { id, name, kind, strategy, models, projectId, createdAt: now, updatedAt: now }
+      const combo = created
+        ? serializeComboRow(created)
+        : { id, name, kind, strategy, models, projectId, isActive: isActive === 1, createdAt: now, updatedAt: now }
       return json({ ...combo, combo }, 201)
     }
     if (
@@ -10893,14 +11205,21 @@ Bun.serve({
             : safeJsonParse<unknown[]>(existing.models, [])
         const projectId =
           body.projectId !== undefined || body.websiteId !== undefined
-            ? (body.projectId ?? body.websiteId ? String(body.projectId ?? body.websiteId).trim() : null)
-            : (existing.projectId ? String(existing.projectId) : null)
+            ? resolveValidComboProjectId(body.projectId ?? body.websiteId)
+            : resolveValidComboProjectId(existing.projectId)
+        const isActiveBool = normalizeComboActive(
+          body.isActive,
+          normalizeComboActive(existing.isActive, true),
+        )
+        const isActiveInt = isActiveBool ? 1 : 0
         db.prepare(`
-          UPDATE combos SET name = ?, kind = ?, strategy = ?, models = ?, updatedAt = ?, projectId = ?
+          UPDATE combos SET name = ?, kind = ?, strategy = ?, models = ?, updatedAt = ?, projectId = ?, isActive = ?
           WHERE refidfromprojmodel = ?
-        `).run(name, kind, strategy, JSON.stringify(models), now, projectId, comboId)
+        `).run(name, kind, strategy, JSON.stringify(models), now, projectId, isActiveInt, comboId)
         const updated = db.query('SELECT * FROM combos WHERE refidfromprojmodel = ?').get(comboId) as Record<string, unknown> | null
-        const combo = updated ? serializeComboRow(updated) : { id: comboId, refidfromprojmodel: comboId, name, kind, strategy, models, projectId, updatedAt: now }
+        const combo = updated
+          ? serializeComboRow(updated)
+          : { id: comboId, refidfromprojmodel: comboId, name, kind, strategy, models, projectId, isActive: isActiveBool, updatedAt: now }
         return json({ ...combo, combo })
       }
       if (method === 'DELETE') {
@@ -13501,9 +13820,14 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         const caTok = Number(r.cachedTokens || 0)
         const sTok = Number(r.savedTokens || 0)
         const cost = Number(r.costMicros || 0) / 1_000_000
-        const prov = String(r.provider || 'direct')
-        const mod = String(r.model || 'unknown')
-        const modKey = mod.includes('/') ? mod : `${prov}/${mod}`
+        const rawProv = String(r.provider || 'direct')
+        const rawMod = String(r.model || 'unknown')
+        const isBuiltinTts =
+          rawProv.toLowerCase() === 'pokka' ||
+          rawMod.toLowerCase() === 'spoken-tts-25' ||
+          rawMod.toLowerCase().startsWith('pokka/')
+        const prov = isBuiltinTts ? 'built-in' : rawProv
+        const modKey = isBuiltinTts ? 'spoken-tts-25' : rawMod.includes('/') ? rawMod : `${prov}/${rawMod}`
         const kId = String(r.apiKeyId || 'manual')
 
         totalRequests++
@@ -13901,9 +14225,14 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
         const cTok = Number(row.completionTokens || 0)
         const caTok = Number(row.cachedTokens || 0)
         const cost = Number(row.costMicros || 0) / 1_000_000
-        const prov = String(row.provider || 'direct')
-        const mod = String(row.model || 'unknown')
-        const modKey = mod.includes('/') ? mod : `${prov}/${mod}`
+        const rawProv = String(row.provider || 'direct')
+        const rawMod = String(row.model || 'unknown')
+        const isBuiltinTts =
+          rawProv.toLowerCase() === 'pokka' ||
+          rawMod.toLowerCase() === 'spoken-tts-25' ||
+          rawMod.toLowerCase().startsWith('pokka/')
+        const prov = isBuiltinTts ? 'built-in' : rawProv
+        const modKey = isBuiltinTts ? 'spoken-tts-25' : rawMod.includes('/') ? rawMod : `${prov}/${rawMod}`
         totalRequests++
         if (isErr) totalErrors++
         promptTokens += pTok

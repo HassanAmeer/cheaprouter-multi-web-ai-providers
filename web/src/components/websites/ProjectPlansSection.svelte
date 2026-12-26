@@ -79,8 +79,20 @@
     selected: boolean
     rpmLimit: string
     maxQueueReq: string
+    maxOutputSec: string
     tokensM: string
     period: PlanPeriod
+  }
+
+  function isTtsPlanModel(targetOrId: string, label?: string): boolean {
+    const s = `${targetOrId || ''} ${label || ''}`.toLowerCase()
+    return (
+      s.includes('spoken-tts-25') ||
+      s.includes('spoken-tts') ||
+      s.includes('pokka') ||
+      s.includes('tts-1') ||
+      /\btts\b/.test(s)
+    )
   }
 
   let formAnnouncement = $state('')
@@ -543,6 +555,7 @@
           selected: true,
           rpmLimit: existing?.rpmLimit ?? '',
           maxQueueReq: existing?.maxQueueReq ?? '',
+          maxOutputSec: existing?.maxOutputSec ?? '',
           tokensM: existing?.tokensM ?? '',
           period: existing?.period ?? formPeriod,
         },
@@ -555,6 +568,7 @@
       selected: true,
       rpmLimit: '',
       maxQueueReq: '',
+      maxOutputSec: '',
       tokensM: '',
       period: formPeriod,
     }
@@ -572,6 +586,7 @@
         selected: true,
         rpmLimit: existing?.rpmLimit ?? '',
         maxQueueReq: existing?.maxQueueReq ?? '',
+        maxOutputSec: existing?.maxOutputSec ?? '',
         tokensM: existing?.tokensM ?? '',
         period: existing?.period ?? formPeriod,
       }
@@ -696,6 +711,7 @@
         selected: true,
         rpmLimit: r.rpmLimit && r.rpmLimit > 0 ? String(r.rpmLimit) : '',
         maxQueueReq: r.maxQueueReq && r.maxQueueReq > 0 ? String(r.maxQueueReq) : '',
+        maxOutputSec: r.maxOutputSec && r.maxOutputSec > 0 ? String(r.maxOutputSec) : '',
         tokensM: r.tokenLimit && r.tokenLimit > 0 ? String(Number((r.tokenLimit / 1_000_000).toFixed(2))) : '',
         period: r.period ?? plan.period ?? 'monthly',
       }
@@ -708,6 +724,7 @@
           selected: true,
           rpmLimit: '',
           maxQueueReq: '',
+      maxOutputSec: '',
           tokensM: '',
           period: plan.period ?? 'monthly',
         }
@@ -736,12 +753,15 @@
         const matched = findPipeModel(model)
         const mTokens = Number(v.tokensM) || 0
         const ruleMaxQueueReq = v.maxQueueReq !== '' ? Math.max(0, Math.floor(Number(v.maxQueueReq) || 0)) : 0
+        const ruleMaxOutputSec = v.maxOutputSec !== '' ? Math.max(0, Number(v.maxOutputSec) || 0) : 0
+        const isTts = isTtsPlanModel(matched?.key || model, matched?.label || model)
         return {
           refidfrompipemodel: matched?.key || model,
           modelId: matched?.modelId || model,
           modelName: matched?.label || model,
           rpmLimit: Math.max(0, Math.floor(Number(v.rpmLimit) || 0)),
-          maxQueueReq: ruleMaxQueueReq,
+          maxQueueReq: isTts ? 0 : ruleMaxQueueReq,
+          ...(isTts ? { maxOutputSec: ruleMaxOutputSec } : {}),
           tokenLimit: mTokens > 0 ? Math.floor(mTokens * 1_000_000) : 0,
           period: formPeriod,
         }
@@ -1062,7 +1082,11 @@
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span class="text-text-main truncate" title={ruleRef}>{displayModel}</span>
                     <span class="text-text-muted shrink-0">
-                      {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {r.maxQueueReq && r.maxQueueReq > 0 ? `Q:${r.maxQueueReq}` : 'Unlim Q'} · {formatTokens(r.tokenLimit)}
+                      {#if isTtsPlanModel(ruleRef, r.modelName || '')}
+                        {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {r.maxOutputSec && r.maxOutputSec > 0 ? `${r.maxOutputSec}s out` : 'Unlim out'}
+                      {:else}
+                        {r.rpmLimit && r.rpmLimit > 0 ? `${r.rpmLimit} RPM` : 'Unlim RPM'} · {r.maxQueueReq && r.maxQueueReq > 0 ? `Q:${r.maxQueueReq}` : 'Unlim Q'} · {formatTokens(r.tokenLimit)}
+                      {/if}
                     </span>
                   </div>
                 {/each}
@@ -1718,9 +1742,10 @@
                 </label>
 
                 {#if isSelected}
+                  {@const isTtsModel = isTtsPlanModel(m.modelTarget, m.label)}
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-border/60 pl-6">
                     <label class="flex flex-col gap-0.5">
-                      <span class="text-[10px] text-text-subtle">Tokens M (0 = Unlim)</span>
+                      <span class="text-[10px] text-text-subtle">{isTtsModel ? 'Input Tokens M (0 = Unlim)' : 'Tokens M (0 = Unlim)'}</span>
                       <input
                         value={sel?.tokensM ?? ''}
                         oninput={(e) =>
@@ -1741,17 +1766,31 @@
                         class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
                       />
                     </label>
-                    <label class="flex flex-col gap-0.5">
-                      <span class="text-[10px] text-text-subtle">Max Queue Req (0 = Unlim)</span>
-                      <input
-                        value={sel?.maxQueueReq ?? ''}
-                        oninput={(e) =>
-                          updateModelLimit(m.modelTarget, { maxQueueReq: (e.currentTarget as HTMLInputElement).value })}
-                        inputmode="numeric"
-                        placeholder="0 (Unlim)"
-                        class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
-                      />
-                    </label>
+                    {#if isTtsModel}
+                      <label class="flex flex-col gap-0.5">
+                        <span class="text-[10px] text-text-subtle">Max Output Sec (0 = Unlim)</span>
+                        <input
+                          value={sel?.maxOutputSec ?? ''}
+                          oninput={(e) =>
+                            updateModelLimit(m.modelTarget, { maxOutputSec: (e.currentTarget as HTMLInputElement).value })}
+                          inputmode="decimal"
+                          placeholder="0 (Unlim)"
+                          class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
+                        />
+                      </label>
+                    {:else}
+                      <label class="flex flex-col gap-0.5">
+                        <span class="text-[10px] text-text-subtle">Max Queue Req (0 = Unlim)</span>
+                        <input
+                          value={sel?.maxQueueReq ?? ''}
+                          oninput={(e) =>
+                            updateModelLimit(m.modelTarget, { maxQueueReq: (e.currentTarget as HTMLInputElement).value })}
+                          inputmode="numeric"
+                          placeholder="0 (Unlim)"
+                          class="rounded-md border border-border bg-surface px-2 py-1 text-xs font-mono text-text-main"
+                        />
+                      </label>
+                    {/if}
                   </div>
                 {/if}
               </div>

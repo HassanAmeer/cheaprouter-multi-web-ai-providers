@@ -795,7 +795,7 @@ export function parsePokkaModelSpec(requestedModel: string, bodyVoice?: string, 
       } else if (p0.length === 2 || p0.length === 3) {
         lang = p0
         voice = p0
-      } else if (p0 !== 'bgub' && p0 !== 'pokka' && p0 !== 'tts-1') {
+      } else if (p0 !== 'bgub' && p0 !== 'pokka' && p0 !== 'tts-1' && p0 !== 'spoken-tts-25') {
         voice = p0
       }
     }
