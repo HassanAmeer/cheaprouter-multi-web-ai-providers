@@ -126,3 +126,172 @@ if (watchVideoBtn) {
 }
 
 fetchModels();
+
+/* =========================
+   LIVE USER DEALS + PLAN CAROUSEL
+   ========================= */
+const GIFT_ICON_SVG = `<svg class="deal-type-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <rect x="3" y="10" width="18" height="11" rx="2" fill="#dc2626"/>
+  <rect x="2" y="7" width="20" height="4" rx="1.2" fill="#ef4444"/>
+  <rect x="10.5" y="7" width="3" height="14" fill="#22c55e"/>
+  <path d="M12 7C10.5 3.5 7 3.5 7.5 6C7.8 7 10.2 7 12 7Z" fill="#22c55e"/>
+  <path d="M12 7C13.5 3.5 17 3.5 16.5 6C16.2 7 13.8 7 12 7Z" fill="#22c55e"/>
+</svg>`;
+
+const DEAL_ICON_SVG = `<svg class="deal-type-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v2a2 2 0 1 0 0 4v1a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 15.5v-1a2 2 0 1 0 0-4v-2Z" fill="#f59e0b"/>
+  <path d="M9 9.5v5M15 9.5l-3 5" stroke="#1c090d" stroke-width="1.8" stroke-linecap="round"/>
+</svg>`;
+
+const DEAL_PLANS = ["Plan D", "Plan A", "Plan B", "Plan C", "Flash Drop"];
+const DEAL_MODELS = ["DeepSeek V4.1", "Claude Sonnet", "GPT-4o", "Kimi K2", "Qwen 3 Coder"];
+const DEAL_TOKENS = ["5M Tokens", "12M Tokens", "25M Tokens", "40M Tokens", "80M Tokens", "120M Tokens"];
+
+const PLAN_CARDS = [
+  {
+    tag: "Plan D · Featured",
+    name: "Plan D — Token Drop",
+    tokens: "80M tokens / deal",
+    chips: ["DeepSeek V4.1", "Claude", "Kimi K2"],
+    perks: ["Auto gift eligibility", "Priority smart failover", "Live token telemetry"],
+  },
+  {
+    tag: "Plan A · Starter",
+    name: "Plan A — Explorer",
+    tokens: "10M tokens / deal",
+    chips: ["DeepSeek", "Kimi"],
+    perks: ["Instant API key", "Standard rate limits", "Promo deal eligible"],
+  },
+  {
+    tag: "Plan B · Pro",
+    name: "Plan B — Router Pro",
+    tokens: "120M tokens / deal",
+    chips: ["GPT-4o", "Claude", "Qwen 3"],
+    perks: ["Multi-provider routing", "Low-latency lane", "Dedicated quota pool"],
+  },
+  {
+    tag: "Plan C · Team",
+    name: "Plan C — Orchestrator",
+    tokens: "250M tokens / deal",
+    chips: ["All Providers", "SLA"],
+    perks: ["Unlimited team keys", "Private routing mesh", "24/7 priority support"],
+  },
+];
+
+let nextUserId = 1041;
+const dealRows = [];
+
+function createRandomDealRow(ageLabel = "Just now") {
+  const isGift = Math.random() > 0.45;
+  return {
+    id: nextUserId++,
+    kind: isGift ? "gift" : "deal",
+    plan: DEAL_PLANS[Math.floor(Math.random() * DEAL_PLANS.length)],
+    model: DEAL_MODELS[Math.floor(Math.random() * DEAL_MODELS.length)],
+    tokens: DEAL_TOKENS[Math.floor(Math.random() * DEAL_TOKENS.length)],
+    time: ageLabel,
+  };
+}
+
+function renderDealsTable() {
+  const tbody = document.getElementById("dealsTableBody");
+  if (!tbody) return;
+  tbody.innerHTML = dealRows
+    .map((r, i) => {
+      const timeText = i === 0 ? "Just now" : `${i * 2}s ago`;
+      const typeHtml =
+        r.kind === "gift"
+          ? `<span class="deal-type-pill deal-type-gift">${GIFT_ICON_SVG}<span>Gift</span></span>`
+          : `<span class="deal-type-pill deal-type-deal">${DEAL_ICON_SVG}<span>Deal</span></span>`;
+      const statusHtml =
+        r.kind === "gift"
+          ? `<span class="deal-won-pill">Won ✓</span>`
+          : `<span class="deal-active-pill">Claimed</span>`;
+      return `
+        <tr>
+          <td class="deal-uid">#${r.id}</td>
+          <td>${typeHtml}</td>
+          <td><span class="deal-plan-tag">${r.plan}</span></td>
+          <td>${r.model}</td>
+          <td class="num deal-tokens">${r.tokens}</td>
+          <td class="num">${statusHtml}</td>
+          <td class="num deal-time">${timeText}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+for (let i = 0; i < 7; i++) dealRows.unshift(createRandomDealRow(`${i * 2}s ago`));
+renderDealsTable();
+
+setInterval(() => {
+  dealRows.unshift(createRandomDealRow("Just now"));
+  if (dealRows.length > 8) dealRows.pop();
+  renderDealsTable();
+}, 2200);
+
+const planTrack = document.getElementById("planCarouselTrack");
+const planDots = document.getElementById("planDots");
+let activeSlide = 0;
+
+if (planTrack && planDots) {
+  planTrack.innerHTML = PLAN_CARDS.map(
+    (p) => `
+      <div class="plan-slide">
+        <div>
+          <span class="plan-tag">${p.tag}</span>
+          <h3 class="plan-name" style="margin-top:12px;">${p.name}</h3>
+          <div class="plan-tokens" style="margin-top:4px;">${p.tokens}</div>
+          <div class="plan-chips">
+            ${p.chips.map((c) => `<span class="plan-chip">${c}</span>`).join("")}
+          </div>
+          <ul class="plan-perks" style="margin-top:14px;">
+            ${p.perks.map((item) => `<li>${item}</li>`).join("")}
+          </ul>
+        </div>
+        <a href="#features" class="plan-cta">Claim Deal</a>
+      </div>
+    `
+  ).join("");
+
+  planDots.innerHTML = PLAN_CARDS.map(
+    (_, i) =>
+      `<button type="button" class="carousel-dot ${i === 0 ? "is-active" : ""}" data-slide="${i}" aria-label="Slide ${i + 1}"></button>`
+  ).join("");
+
+  const goToSlide = (idx) => {
+    activeSlide = (idx + PLAN_CARDS.length) % PLAN_CARDS.length;
+    planTrack.style.transform = `translateX(-${activeSlide * 100}%)`;
+    planDots.querySelectorAll(".carousel-dot").forEach((d, i) => {
+      d.classList.toggle("is-active", i === activeSlide);
+    });
+  };
+
+  planDots.querySelectorAll(".carousel-dot").forEach((dot) => {
+    dot.addEventListener("click", () => goToSlide(Number(dot.dataset.slide || 0)));
+  });
+
+  setInterval(() => goToSlide(activeSlide + 1), 3500);
+}
+
+/* Localhost Auto-Reload */
+if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+  const watchFiles = ["./index.html", "./styles.css", "./script.js"];
+  const mtimes = new Map();
+  setInterval(async () => {
+    for (const file of watchFiles) {
+      try {
+        const res = await fetch(`${file}?_=${Date.now()}`, { method: "HEAD", cache: "no-store" });
+        const lm = res.headers.get("Last-Modified") || res.headers.get("ETag") || "";
+        if (!lm) continue;
+        if (!mtimes.has(file)) {
+          mtimes.set(file, lm);
+        } else if (mtimes.get(file) !== lm) {
+          location.reload();
+          return;
+        }
+      } catch {}
+    }
+  }, 1200);
+}

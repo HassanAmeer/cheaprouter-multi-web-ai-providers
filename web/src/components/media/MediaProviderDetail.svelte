@@ -14,6 +14,7 @@
   import NoAuthProxyCard from './NoAuthProxyCard.svelte'
   import TtsExampleCard from './TtsExampleCard.svelte'
   import SttExampleCard from './SttExampleCard.svelte'
+  import PokkaBuiltinPanel from './PokkaBuiltinPanel.svelte'
 
   interface Props {
     provider: ProviderCatalogItem
@@ -665,7 +666,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-3">
           <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight text-text-main">{provider.name}</h1>
-          {#if provider.notice?.apiKeyUrl || provider.website}
+          {#if (provider.notice?.apiKeyUrl || provider.website) && provider.id !== 'pokka'}
             <a
               href={provider.notice?.apiKeyUrl || provider.website}
               target="_blank"
@@ -679,18 +680,20 @@
           <!-- Media tabs never mount the Providers view, so without a toggle
                here the masking applied elsewhere is unreachable from the
                seven tabs that mount this component. -->
-          <button
-            type="button"
-            onclick={() => emailPrivacy.toggle()}
-            aria-pressed={$emailPrivacy}
-            class="ml-auto flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors cursor-pointer {$emailPrivacy
-              ? 'border-brand-500/40 bg-brand-500/10 text-brand-500 font-medium'
-              : 'border-border-subtle bg-surface text-text-muted hover:text-text-main hover:bg-surface-2'}"
-            title={$emailPrivacy ? 'Show full email' : 'Mask / hide email'}
-          >
-            <span class="material-symbols-outlined text-[16px]">{$emailPrivacy ? 'visibility_off' : 'visibility'}</span>
-            <span class="hidden sm:inline">{$emailPrivacy ? 'Email Masked' : 'Mask Email'}</span>
-          </button>
+          {#if provider.id !== 'pokka'}
+            <button
+              type="button"
+              onclick={() => emailPrivacy.toggle()}
+              aria-pressed={$emailPrivacy}
+              class="ml-auto flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors cursor-pointer {$emailPrivacy
+                ? 'border-brand-500/40 bg-brand-500/10 text-brand-500 font-medium'
+                : 'border-border-subtle bg-surface text-text-muted hover:text-text-main hover:bg-surface-2'}"
+              title={$emailPrivacy ? 'Show full email' : 'Mask / hide email'}
+            >
+              <span class="material-symbols-outlined text-[16px]">{$emailPrivacy ? 'visibility_off' : 'visibility'}</span>
+              <span class="hidden sm:inline">{$emailPrivacy ? 'Email Masked' : 'Mask Email'}</span>
+            </button>
+          {/if}
         </div>
         <div class="flex items-center gap-1.5 mt-1 flex-wrap">
           {#each provider.serviceKinds || [] as sk}
@@ -704,7 +707,7 @@
   </div>
 
   <!-- 2. Notice Banner (Free tier / sign up) -->
-  {#if provider.notice?.text}
+  {#if provider.notice?.text && provider.id !== 'pokka'}
     <div class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center">
       <span class="material-symbols-outlined text-[16px] text-blue-500 shrink-0">info</span>
       <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-600 dark:text-blue-400">{provider.notice.text}</p>
@@ -722,9 +725,12 @@
   {/if}
 
   <!-- 3. Connections Card / NoAuthProxyCard -->
-  {#if provider.noAuth}
+  {#if provider.id === 'pokka' && kind === 'tts'}
+    <PokkaBuiltinPanel />
+  {/if}
+  {#if provider.noAuth && provider.id !== 'pokka'}
     <NoAuthProxyCard providerId={provider.id} />
-  {:else}
+  {:else if provider.id !== 'pokka'}
     <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <h2 class="text-lg font-semibold text-text-main">Connections</h2>
@@ -907,7 +913,7 @@
   {/if}
 
   <!-- 5. Config Card -->
-  {#if configRows.length > 0 || provider.notice?.text}
+  {#if (configRows.length > 0 || provider.notice?.text) && provider.id !== 'pokka'}
     <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
       <div class="flex items-center justify-between mb-3">
         <h2 class="text-lg font-semibold text-text-main">{kindTitle} Config</h2>
@@ -954,8 +960,10 @@
   {/if}
 
   <!-- 6. Example Playground Card -->
-  {#if kind === 'tts'}
+  {#if kind === 'tts' && provider.id !== 'pokka'}
     <TtsExampleCard providerId={provider.id} {apiKeys} {connections} />
+  {:else if kind === 'tts' && provider.id === 'pokka'}
+    <!-- Pokka uses its built-in panel + RightSheet for editing and testing -->
   {:else if kind === 'stt'}
     <SttExampleCard providerId={provider.id} {apiKeys} {connections} />
   {:else}

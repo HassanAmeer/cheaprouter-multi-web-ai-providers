@@ -18,7 +18,7 @@ export interface ProviderRegion {
 export interface ProviderCatalogItem {
   id: string
   name: string
-  category: 'oauth' | 'free' | 'freeTier' | 'apikey' | 'webCookie' | 'custom'
+  category: 'builtin' | 'oauth' | 'free' | 'freeTier' | 'apikey' | 'webCookie' | 'custom'
   alias?: string
   color?: string
   icon?: string
@@ -83,6 +83,7 @@ export interface ProviderCatalog {
 }
 
 export const PROVIDER_CATEGORIES = [
+  { id: 'builtin', label: 'Built-in Providers' },
   { id: 'custom', label: 'Compatible Endpoints' },
   { id: 'oauth', label: 'OAuth Providers' },
   { id: 'free', label: 'Free Providers (No Key)' },

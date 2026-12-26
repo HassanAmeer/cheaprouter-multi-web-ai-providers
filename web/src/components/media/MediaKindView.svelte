@@ -74,6 +74,8 @@
   )
 
   let allProviders = $derived([...providers, ...customProviders])
+  let builtinProviders = $derived(providers.filter((p) => p.category === 'builtin'))
+  let standardProviders = $derived(providers.filter((p) => p.category !== 'builtin'))
 
   async function handleToggleProvider(providerId: string, newActive: boolean) {
     const list = connections.filter((c) => c.provider === providerId)
@@ -186,38 +188,75 @@
         No providers support <strong>{kindConfig?.title || kind}</strong> yet.
       </div>
     {:else}
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-        {#each providers as provider (provider.id)}
-          <MediaProviderCard
-            {provider}
-            {kind}
-            {connections}
-            onToggle={handleToggleProvider}
-            onSelect={() => {
-              if (onSelectProvider) {
-                onSelectProvider(kind, provider.id)
-              } else {
-                selectedProvider = provider
-              }
-            }}
-          />
-        {/each}
-        {#each customProviders as provider (provider.id)}
-          <MediaProviderCard
-            {provider}
-            {kind}
-            {connections}
-            isCustom
-            onToggle={handleToggleProvider}
-            onSelect={() => {
-              if (onSelectProvider) {
-                onSelectProvider(kind, provider.id)
-              } else {
-                selectedProvider = provider
-              }
-            }}
-          />
-        {/each}
+      {#if builtinProviders.length > 0}
+        <div class="flex flex-col gap-2.5">
+          <div class="flex items-center gap-2">
+            <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-text-main uppercase tracking-wider">
+              <span class="material-symbols-outlined text-sm text-primary">memory</span>
+              Built-in
+            </span>
+            <Badge tone="primary" size="sm">{builtinProviders.length}</Badge>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {#each builtinProviders as provider (provider.id)}
+              <MediaProviderCard
+                {provider}
+                {kind}
+                {connections}
+                onToggle={handleToggleProvider}
+                onSelect={() => {
+                  if (onSelectProvider) {
+                    onSelectProvider(kind, provider.id)
+                  } else {
+                    selectedProvider = provider
+                  }
+                }}
+              />
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      <div class="flex flex-col gap-2.5">
+        {#if builtinProviders.length > 0 && standardProviders.length + customProviders.length > 0}
+          <div class="flex items-center gap-2">
+            <h2 class="text-xs font-semibold text-text-muted uppercase tracking-wider">Other Providers</h2>
+            <Badge variant="default" size="sm">{standardProviders.length + customProviders.length}</Badge>
+          </div>
+        {/if}
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {#each standardProviders as provider (provider.id)}
+            <MediaProviderCard
+              {provider}
+              {kind}
+              {connections}
+              onToggle={handleToggleProvider}
+              onSelect={() => {
+                if (onSelectProvider) {
+                  onSelectProvider(kind, provider.id)
+                } else {
+                  selectedProvider = provider
+                }
+              }}
+            />
+          {/each}
+          {#each customProviders as provider (provider.id)}
+            <MediaProviderCard
+              {provider}
+              {kind}
+              {connections}
+              isCustom
+              onToggle={handleToggleProvider}
+              onSelect={() => {
+                if (onSelectProvider) {
+                  onSelectProvider(kind, provider.id)
+                } else {
+                  selectedProvider = provider
+                }
+              }}
+            />
+          {/each}
+        </div>
       </div>
     {/if}
 

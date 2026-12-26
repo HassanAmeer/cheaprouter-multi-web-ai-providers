@@ -1,6 +1,34 @@
 {
   "sections": [
     {
+      "key": "builtin",
+      "label": "Built-in Providers",
+      "count": 1,
+      "providers": [
+        {
+          "id": "pokka",
+          "name": "Pokka 1.0 (Built-in)",
+          "category": "builtin",
+          "authType": "none",
+          "alias": "pokka",
+          "color": "#E64A20",
+          "icon": "graphic_eq",
+          "noAuth": true,
+          "mediaPriority": 1,
+          "serviceKinds": [
+            "tts"
+          ],
+          "website": "https://github.com/bgub/pokka",
+          "ttsConfig": {
+            "mode": "built-in-local",
+            "defaultModel": "bgub/pokka",
+            "baseUrl": "http://127.0.0.1:8787",
+            "freeTier": "Built-in local TTS & voice cloning (25 languages, zero API cost)"
+          }
+        }
+      ]
+    },
+    {
       "key": "custom",
       "label": "Compatible Endpoints",
       "count": 2,
@@ -7992,6 +8020,7 @@
     "music": "Music"
   },
   "categories": [
+    "builtin",
     "custom",
     "oauth",
     "freeTier",

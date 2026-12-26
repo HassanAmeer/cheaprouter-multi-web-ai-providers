@@ -12,6 +12,7 @@
     label: string
     hint?: string
     disabled?: boolean
+    divider?: string
   }
 
   interface Props {
@@ -154,6 +155,13 @@
       class="fixed z-[110] w-max max-h-72 overflow-y-auto custom-scrollbar rounded-xl border border-border/80 bg-surface/95 backdrop-blur-xl p-1 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.65)]"
     >
       {#each options as opt (opt.value)}
+        {#if opt.divider}
+          <div class="my-1.5 flex items-center gap-2 px-2 select-none" role="presentation">
+            <span class="h-px flex-1 bg-border/80"></span>
+            <span class="text-[9px] font-medium uppercase tracking-wider text-text-muted shrink-0">{opt.divider}</span>
+            <span class="h-px flex-1 bg-border/80"></span>
+          </div>
+        {/if}
         {@const active = value === opt.value}
         <button
           type="button"

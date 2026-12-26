@@ -15,6 +15,16 @@ export interface TTSProviderConfig {
 }
 
 export const TTS_PROVIDER_CONFIG: Record<string, TTSProviderConfig> = {
+  'pokka': {
+    hasLanguageDropdown: false,
+    hasModelSelector: false,
+    hasBrowseButton: true,
+    hasVoiceIdInput: true,
+    hasLanguageHint: true,
+    voiceSource: 'api-language',
+    apiEndpoint: '/api/media-providers/tts/pokka/voices',
+    defaultVoiceId: 'ur',
+  },
   'google-tts': {
     hasLanguageDropdown: false,
     hasModelSelector: false,

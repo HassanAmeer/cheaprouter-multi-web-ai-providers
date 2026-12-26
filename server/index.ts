@@ -12,6 +12,22 @@ import { PROVIDER_BASE_URLS } from './providerBaseUrls'
 // the provider catalog even when web/src is not part of the deployment.
 import bundledProviderCatalog from './providerCatalogData.json'
 import {
+  deleteCloneFromDisk,
+  estimatePokkaCostMicros,
+  getCloneAudioPath,
+  getPokkaLogs,
+  getPokkaStatus,
+  listClonesFromDisk,
+  loadPokkaConfig,
+  parsePokkaModelSpec,
+  proxyPokkaJson,
+  savePokkaConfig,
+  startPokkaWorker,
+  stopPokkaWorker,
+  triggerPokkaInstall,
+  updateCloneMetaOnDisk,
+} from './pokkaBuiltin'
+import {
   addSession,
   corsHeaders,
   legacySessions,
@@ -6538,6 +6554,147 @@ Bun.serve({
         }
       }
 
+      // ── Built-in Pokka TTS direct execution (/v1/audio/speech) ─────────
+      if (
+        pathname === '/v1/audio/speech' &&
+        (String(resolvedProviderId || '').toLowerCase() === 'pokka' ||
+          String(requestedModel || '').toLowerCase().startsWith('pokka/'))
+      ) {
+        const text = String((body as Record<string, any>).input || (body as Record<string, any>).text || '').trim()
+        if (!text) {
+          return json({ error: { message: 'input text is required', type: 'invalid_request_error' } }, 400)
+        }
+        const cfg = loadPokkaConfig()
+        const spec = parsePokkaModelSpec(
+          requestedModel,
+          (body as Record<string, any>).voice ? String((body as Record<string, any>).voice) : undefined,
+          (body as Record<string, any>).language || (body as Record<string, any>).lang
+            ? String((body as Record<string, any>).language || (body as Record<string, any>).lang)
+            : undefined,
+        )
+        const respFmt = String(
+          url.searchParams.get('response_format') || (body as Record<string, any>).response_format || 'wav',
+        ).toLowerCase()
+              const projId = String(verifyHeaders['X-Project-Id'] || projectId || '').trim() || null
+        // Enforce allowed voices & API capability toggles when configured
+        const caps = cfg.apiCapabilities || {
+          allowClones: true,
+          allowTempOverride: true,
+          allowSeedOverride: true,
+          allowPauseOverride: true,
+          allowStreaming: true,
+        }
+        const effectiveVoice = spec.voice
+        if (effectiveVoice && effectiveVoice.startsWith('clone:') && !caps.allowClones) {
+          return json({ error: { message: 'Cloned voices are disabled for API calls.', type: 'invalid_request_error' } }, 403)
+        }
+        if (Array.isArray(cfg.allowedVoices) && cfg.allowedVoices.length > 0 && effectiveVoice) {
+          if (!cfg.allowedVoices.includes(effectiveVoice)) {
+            return json({ error: { message: `Voice "${effectiveVoice}" is not enabled for API calls.`, type: 'invalid_request_error' } }, 403)
+          }
+        }
+
+        try {
+          const { status: pStatus, data: pData } = await proxyPokkaJson('/api/generate', {
+            method: 'POST',
+            projectId: projId,
+            timeoutMs: 120_000,
+            body: {
+              text,
+              lang: spec.lang,
+              voice: spec.voice,
+              variety: (body as Record<string, any>).variety || null,
+              temp: caps.allowTempOverride ? ((body as Record<string, any>).temp ?? cfg.temp) : cfg.temp,
+              seed: caps.allowSeedOverride ? ((body as Record<string, any>).seed ?? cfg.seed) : cfg.seed,
+              pause_seconds: caps.allowPauseOverride ? ((body as Record<string, any>).pause_seconds ?? cfg.pauseSeconds) : cfg.pauseSeconds,
+              paragraph_pause_seconds: caps.allowPauseOverride
+                ? ((body as Record<string, any>).paragraph_pause_seconds ?? cfg.paragraphPauseSeconds)
+                : cfg.paragraphPauseSeconds,
+              trim_silence: (body as Record<string, any>).trim_silence ?? cfg.trimSilence,
+              split_by_sentence: (body as Record<string, any>).split_by_sentence ?? cfg.splitBySentence,
+              project_id: projId,
+            },
+          })
+          const latencyMs = Date.now() - started
+          if (pStatus < 200 || pStatus >= 300 || !pData?.audio_b64) {
+            return json(
+              { error: { message: pData?.error || 'Pokka TTS generation failed', type: 'pokka_error' } },
+              pStatus >= 400 ? pStatus : 502,
+            )
+          }
+
+          const costMicros = estimatePokkaCostMicros(text.length)
+          try {
+            db.prepare(
+              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              userRow?.id ? String(userRow.id) : null,
+              keyRow?.id ? String(keyRow.id) : null,
+              'pokka',
+              requestedModel || `pokka/${spec.lang}`,
+              Math.ceil(text.length / 4),
+              0,
+              0,
+              0,
+              costMicros,
+              latencyMs,
+              200,
+              String(matchedCombo?.name || '') || null,
+              new Date().toISOString(),
+            )
+          } catch {
+            // non-fatal usage logging error
+          }
+
+          publicHeaders['X-Latency-Ms'] = String(latencyMs)
+          publicHeaders['X-Status'] = 'ok'
+          publicHeaders['X-Provider'] = 'pokka'
+          verifyHeaders['X-Latency-Ms'] = String(latencyMs)
+          verifyHeaders['X-Status'] = 'ok'
+          verifyHeaders['X-Provider'] = 'pokka'
+
+          if (respFmt === 'json') {
+            return json(
+              {
+                format: 'wav',
+                audio: pData.audio_b64,
+                sample_rate: pData.sample_rate || 24000,
+                duration_s: pData.duration_s,
+                gen_s: pData.gen_s,
+                rt: pData.rt,
+                ttfa_ms: pData.ttfa_ms,
+                backend: pData.backend,
+                projectId: projId,
+                costMicros,
+              },
+              200,
+              isPlaygroundDebug ? verifyHeaders : publicHeaders,
+            )
+          }
+
+          const wavBuf = Buffer.from(String(pData.audio_b64), 'base64')
+          return new Response(wavBuf, {
+            status: 200,
+            headers: {
+              ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
+              'Content-Type': 'audio/wav',
+              'Content-Length': String(wavBuf.byteLength),
+            },
+          })
+        } catch (err) {
+          return json(
+            {
+              error: {
+                message: `Pokka built-in worker is not loaded. Start it in Media Providers → TTS → Pokka. (${err instanceof Error ? err.message : String(err)})`,
+                type: 'pokka_unavailable',
+              },
+            },
+            503,
+          )
+        }
+      }
+
       const concurrencyReleases: Array<() => void> = []
       const nodeLimits =
         node?.limits && typeof node.limits === 'object'
@@ -8474,6 +8631,175 @@ Bun.serve({
       }
     }
 
+    // ── Built-in Pokka TTS management routes ────────────────────────────
+    if (pathname.startsWith('/api/media-providers/builtin/pokka')) {
+      const sub = pathname.slice('/api/media-providers/builtin/pokka'.length)
+      const projectId =
+        String(url.searchParams.get('projectId') || url.searchParams.get('project_id') || req.headers.get('x-project-id') || '').trim() ||
+        null
+
+      if (sub === '/status' && method === 'GET') {
+        return json(await getPokkaStatus(projectId))
+      }
+      if (sub === '/logs' && method === 'GET') {
+        return json(getPokkaLogs())
+      }
+      if (sub === '/config' && method === 'GET') {
+        return json({ ok: true, config: loadPokkaConfig() })
+      }
+      if (sub === '/config' && (method === 'POST' || method === 'PUT')) {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        const next = savePokkaConfig(body)
+        // Best-effort sync to running worker
+        proxyPokkaJson('/api/config', { method: 'POST', body: next, timeoutMs: 3000 }).catch(() => {})
+        return json({ ok: true, config: next })
+      }
+      if (sub === '/install' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(await triggerPokkaInstall(body.downloadWeights !== false))
+      }
+      if (sub === '/load' && method === 'POST') {
+        return json(await startPokkaWorker())
+      }
+      if (sub === '/unload' && method === 'POST') {
+        return json(await stopPokkaWorker())
+      }
+      if (sub === '/meta' && method === 'GET') {
+        try {
+          const { status: st, data } = await proxyPokkaJson('/api/meta', { projectId, timeoutMs: 5000 })
+          return json(data, st)
+        } catch (err) {
+          return json({ error: `Pokka worker not running: ${err instanceof Error ? err.message : String(err)}` }, 503)
+        }
+      }
+      if (sub === '/clones' && method === 'GET') {
+        try {
+          const { status: st, data } = await proxyPokkaJson('/api/clone/list', { projectId, timeoutMs: 3000 })
+          if (st >= 200 && st < 300) return json(data)
+        } catch {
+          // fallback to disk
+        }
+        const clones = listClonesFromDisk(projectId)
+        return json({ ok: true, projectId, clones, cloned_voices: clones.map((c) => c.name) })
+      }
+      if (sub === '/clone/save' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        const pid = String(body.projectId || body.project_id || projectId || '').trim() || null
+        try {
+          const { status: st, data } = await proxyPokkaJson('/api/clone/save', {
+            method: 'POST',
+            body: { ...body, project_id: pid },
+            projectId: pid,
+            timeoutMs: 60_000,
+          })
+          return json(data, st)
+        } catch (err) {
+          return json({ error: `Load Pokka model first to encode voice clone: ${err instanceof Error ? err.message : String(err)}` }, 503)
+        }
+      }
+      if (sub === '/clone/audio' && method === 'GET') {
+        const name = url.searchParams.get('name') || ''
+        const scope = url.searchParams.get('scope') || undefined
+        const pid = String(url.searchParams.get('projectId') || url.searchParams.get('project_id') || projectId || '').trim() || null
+        const wavPath = getCloneAudioPath(name, pid, scope)
+        if (!wavPath) {
+          return json({ error: 'Cloned audio file not found.' }, 404)
+        }
+        const buf = readFileSync(wavPath)
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            'Content-Type': 'audio/wav',
+            'Content-Length': String(buf.byteLength),
+            'Cache-Control': 'no-cache',
+          },
+        })
+      }
+      if (sub === '/clone/update' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        const pid = String(body.projectId || body.project_id || projectId || '').trim() || null
+        const ok = updateCloneMetaOnDisk(String(body.name || ''), {
+          projectId: pid,
+          scope: body.scope ? String(body.scope) : undefined,
+          lang: body.lang ? String(body.lang) : undefined,
+          showInDropdown: body.showInDropdown,
+        })
+        const clones = listClonesFromDisk(pid)
+        return json({ ok, clones, cloned_voices: clones.map((c) => c.name) })
+      }
+      if (sub === '/clone/delete' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        const pid = String(body.projectId || body.project_id || projectId || '').trim() || null
+        try {
+          const { status: st, data } = await proxyPokkaJson('/api/clone/delete', {
+            method: 'POST',
+            body: { ...body, project_id: pid },
+            projectId: pid,
+            timeoutMs: 5000,
+          })
+          if (st >= 200 && st < 300) return json(data)
+        } catch {
+          // delete from disk if worker stopped
+        }
+        const deleted = deleteCloneFromDisk(String(body.name || ''), pid, body.scope ? String(body.scope) : undefined)
+        const clones = listClonesFromDisk(pid)
+        return json({ ok: true, deleted, clones, cloned_voices: clones.map((c) => c.name) })
+      }
+      if (sub === '/test' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        const pid = String(body.projectId || body.project_id || projectId || '').trim() || null
+        try {
+          const { status: st, data } = await proxyPokkaJson('/api/generate', {
+            method: 'POST',
+            body: { ...body, project_id: pid },
+            projectId: pid,
+            timeoutMs: 120_000,
+          })
+          return json(data, st)
+        } catch (err) {
+          return json({ error: `Pokka worker not loaded: ${err instanceof Error ? err.message : String(err)}` }, 503)
+        }
+      }
+      if (sub === '/proxy/stream' && method === 'POST') {
+        const cfg = loadPokkaConfig()
+        const reqBody = await req.json().catch(() => ({}))
+        try {
+          const upstream = await fetch(`http://${cfg.host || '127.0.0.1'}:${cfg.port || 8787}/api/stream`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(projectId ? { 'X-Project-Id': projectId } : {}),
+            },
+            body: JSON.stringify(reqBody),
+          })
+          return new Response(upstream.body, {
+            status: upstream.status,
+            headers: {
+              'Content-Type': upstream.headers.get('content-type') || 'application/x-ndjson; charset=utf-8',
+              'Cache-Control': 'no-cache',
+            },
+          })
+        } catch {
+          return json({ error: 'Pokka worker not loaded.' }, 503)
+        }
+      }
+      if (sub.startsWith('/proxy/')) {
+        const targetSub = '/api/' + sub.slice('/proxy/'.length)
+        const reqBody = method === 'POST' ? await req.json().catch(() => ({})) : undefined
+        try {
+          const { status: st, data } = await proxyPokkaJson(targetSub + (url.search || ''), {
+            method,
+            body: reqBody,
+            projectId,
+            timeoutMs: 120_000,
+          })
+          return json(data, st)
+        } catch (err) {
+          return json({ error: `Pokka worker not loaded. Load Pokka in Media Providers → TTS first.` }, 503)
+        }
+      }
+    }
+
     // ── Media provider catalogs ─────────────────────────────────────────
     // The dashboard's TTS example card browses voices through this route.
     // Provider-specific paths (/tts/<provider>/voices) are accepted too so a
@@ -8483,6 +8809,49 @@ Bun.serve({
       const provider = ttsVoicesMatch
         ? decodeURIComponent(ttsVoicesMatch[1])
         : String(url.searchParams.get('provider') || 'edge-tts')
+      if (provider === 'pokka') {
+        try {
+          const projectId = String(url.searchParams.get('projectId') || url.searchParams.get('project_id') || req.headers.get('x-project-id') || '').trim() || null
+          const { status: ps, data } = await proxyPokkaJson('/api/meta', { projectId, timeoutMs: 3000 })
+          if (ps >= 200 && ps < 300) {
+            const voiceByLang: Record<string, { code: string; name: string; voices: Array<{ id: string; name: string }> }> = {}
+            const clones = Array.isArray(data.cloned_voices) ? data.cloned_voices : []
+            if (clones.length > 0) {
+              voiceByLang['cloned'] = {
+                code: 'cloned',
+                name: 'My Cloned Voices',
+                voices: clones.map((c: string) => ({ id: `clone:${c}`, name: `★ ${c} (Cloned)` })),
+              }
+            }
+            for (const v of Array.isArray(data.voice_details) ? data.voice_details : []) {
+              const code = String(v.lang || 'all')
+              if (!voiceByLang[code]) voiceByLang[code] = { code, name: code.toUpperCase(), voices: [] }
+              voiceByLang[code].voices.push({ id: String(v.id), name: `${v.name || v.id}${v.gender ? ` (${v.gender})` : ''}` })
+            }
+            return json({
+              provider: 'pokka',
+              languages: Object.values(voiceByLang),
+              byLang: voiceByLang,
+            })
+          }
+        } catch {
+          // fallback to disk clones
+        }
+        const diskClones = listClonesFromDisk(url.searchParams.get('projectId'))
+        const byLangFallback: Record<string, { code: string; name: string; voices: Array<{ id: string; name: string }> }> = {
+          ur: { code: 'ur', name: 'UR (Urdu)', voices: [{ id: 'ur', name: 'ur — Urdu (Female)' }] },
+          en: { code: 'en', name: 'EN (English)', voices: [{ id: 'en-gb-m2', name: 'en-gb-m2 — English GB' }] },
+          hi: { code: 'hi', name: 'HI (Hindi)', voices: [{ id: 'hi', name: 'hi — Hindi' }, { id: 'hi-m', name: 'hi-m — Hindi (Male)' }] },
+        }
+        if (diskClones.length > 0) {
+          byLangFallback['cloned'] = {
+            code: 'cloned',
+            name: 'My Cloned Voices',
+            voices: diskClones.map((c) => ({ id: c.id, name: `★ ${c.name} (${c.scope})` })),
+          }
+        }
+        return json({ provider: 'pokka', languages: Object.values(byLangFallback), byLang: byLangFallback })
+      }
       if (provider !== 'edge-tts' && provider !== 'local-device') {
         // Ask the configured upstream for its real voice list instead of
         // pretending every provider but edge-tts is unsupported.

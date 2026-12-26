@@ -95,103 +95,53 @@
         </div>
       </div>
 
-      <!-- Live Token Deal & Orchestration Overlay -->
-      <div class="router-stage" aria-label="AI Token Deal Routing & Orchestration">
-        <svg class="router-lines" viewBox="0 0 920 260" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="streamCyan" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.2" />
-              <stop offset="50%" stop-color="#67e8f9" stop-opacity="0.95" />
-              <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0.8" />
-            </linearGradient>
-            <linearGradient id="streamGreen" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.8" />
-              <stop offset="100%" stop-color="#34d399" stop-opacity="0.95" />
-            </linearGradient>
-          </defs>
-          <!-- Provider -> Hub -->
-          <path class="stream-path" d="M210 52 C310 52, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
-          <path class="stream-path delay-1" d="M210 112 C310 112, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
-          <path class="stream-path delay-2" d="M210 172 C310 172, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
-          <path class="stream-path delay-3" d="M210 232 C310 232, 330 130, 415 130" stroke="url(#streamCyan)" stroke-width="2" />
-          <!-- Hub -> Green Orchestrator -->
-          <path class="stream-path stream-green" d="M518 130 C590 130, 625 96, 688 96" stroke="url(#streamGreen)" stroke-width="2.4" />
-          <!-- Orchestrator Hierarchy -->
-          <path class="tree-path" d="M778 132 L778 164 M706 164 L850 164 M706 164 L706 188 M778 164 L778 188 M850 164 L850 188" stroke="rgba(52,211,153,0.6)" stroke-width="1.6" stroke-linecap="round" />
-        </svg>
-
-        <!-- Provider Token Deal Cards -->
-        <div class="provider-col">
-          <div class="provider-card">
-            <span class="prov-badge prov-openai">◎</span>
-            <div class="prov-meta">
-              <strong>ChatGPT</strong>
-              <span>12.4M tokens</span>
-            </div>
-            <span class="deal-pill is-live">Deal Live</span>
-          </div>
-
-          <div class="provider-card">
-            <span class="prov-badge prov-deepseek">◈</span>
-            <div class="prov-meta">
-              <strong>DeepSeek</strong>
-              <span>28.1M tokens</span>
-            </div>
-            <span class="deal-pill is-routing">Routing</span>
-          </div>
-
-          <div class="provider-card">
-            <span class="prov-badge prov-kimi">✦</span>
-            <div class="prov-meta">
-              <strong>Kimi</strong>
-              <span>9.6M tokens</span>
-            </div>
-            <span class="deal-pill is-synced">Synced</span>
-          </div>
-
-          <div class="provider-card">
-            <span class="prov-badge prov-claude">✻</span>
-            <div class="prov-meta">
-              <strong>Claude</strong>
-              <span>18.0M tokens</span>
-            </div>
-            <span class="deal-pill is-live">Active</span>
-          </div>
-        </div>
-
-        <!-- Central Token Router Hub -->
-        <div class="router-hub">
-          <div class="hub-ring"></div>
-          <div class="hub-core">
-            <span class="hub-kicker">ROUTER</span>
-            <strong>68.1M</strong>
-            <span class="hub-sub">Deal</span>
-          </div>
-        </div>
-
-        <!-- Right Side: Green Orchestrator Bot + Hierarchy Tree -->
-        <div class="orchestrator-col">
-          <div class="orchestrator-bot-card">
-            <img src="assets/build.webp" alt="Green Orchestrator Agent" class="green-bot-img" />
-            <div class="bot-label">
-              <span class="bot-dot"></span>
-              <strong>Orchestrator</strong>
-            </div>
-          </div>
-
-          <div class="hierarchy-row">
-            <span class="tree-node">Route</span>
-            <span class="tree-node">Split</span>
-            <span class="tree-node">Verify</span>
-          </div>
-        </div>
-      </div>
+      <div class="hero-scene-spacer" aria-hidden="true"></div>
     </section>
 
-    <!-- Section 2: All models -->
+    <!-- Section 2: User Deals + Plans Carousel + All models -->
     <section class="workflow-section" id="features">
       <div class="workflow-inner">
-        <h2 class="workflow-title">All models</h2>
+        <div class="deals-carousel-grid" aria-label="Live user deals and plans">
+          <!-- Left 70%: Live User Deals Table -->
+          <div class="deals-card">
+            <div class="deals-card-head">
+              <div>
+                <strong>Live Token Deals &amp; Winners</strong>
+                <span class="deals-sub">Real-time gifts won, promo deals &amp; token allocations</span>
+              </div>
+              <span class="deals-live-badge"><span class="live-dot"></span>Live Feed</span>
+            </div>
+            <div class="deals-table-scroll">
+              <table class="deals-table">
+                <thead>
+                  <tr>
+                    <th>USER ID</th>
+                    <th>TYPE</th>
+                    <th>PLAN</th>
+                    <th>MODEL</th>
+                    <th class="num">TOKENS</th>
+                    <th class="num">STATUS</th>
+                    <th class="num">TIME</th>
+                  </tr>
+                </thead>
+                <tbody id="dealsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Right 30%: Auto-sliding Plan Cards Carousel -->
+          <div class="plans-carousel-card">
+            <div class="deals-card-head">
+              <strong>Featured Plans</strong>
+              <div class="carousel-dots" id="planDots" aria-label="Plan slides"></div>
+            </div>
+            <div class="carousel-viewport">
+              <div class="carousel-track" id="planCarouselTrack"></div>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="workflow-title tp-models-heading">All models</h2>
 
         <div class="agent-tabs full-width-tabs" role="tablist" aria-label="Model provider filters">
           <button class="agent-tab is-active" role="tab" aria-selected="true" data-provider="all">

@@ -1,0 +1,26 @@
+{
+  "model": "bgub/pokka",
+  "variant": "pokka",
+  "host": "127.0.0.1",
+  "port": 8787,
+  "defaultLang": "ur",
+  "defaultVoice": "ur",
+  "temp": 0.25,
+  "seed": 470,
+  "pauseSeconds": 0.22,
+  "paragraphPauseSeconds": 0.45,
+  "trimSilence": true,
+  "splitBySentence": true,
+  "maxRefSeconds": 5,
+  "pricePer1kCharsUsd": 0.015,
+  "externalDemoPath": "/home/hasan/Documents/reactjs/cloud1/pokka-test/index.html",
+  "parallelWorkers": 2,
+  "allowedVoices": [],
+  "apiCapabilities": {
+    "allowClones": true,
+    "allowTempOverride": true,
+    "allowSeedOverride": true,
+    "allowPauseOverride": true,
+    "allowStreaming": true
+  }
+}

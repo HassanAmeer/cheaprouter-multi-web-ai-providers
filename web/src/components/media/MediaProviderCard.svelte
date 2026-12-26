@@ -91,6 +91,9 @@
         <div class="min-w-0">
           <h3 class="font-semibold text-sm text-text-main truncate">{provider.name}</h3>
           <div class="flex items-center gap-2 mt-0.5 flex-wrap">
+            {#if provider.category === 'builtin'}
+              <Badge tone="primary" size="sm">Built-in</Badge>
+            {/if}
             {#if isCustom}
               <Badge variant="default" size="sm">Custom</Badge>
             {/if}

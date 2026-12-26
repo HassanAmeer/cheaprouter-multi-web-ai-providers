@@ -68,7 +68,7 @@ button {
   right: 0;
   top: 0;
   bottom: 0;
-  background-image: url("assets/mission.webp");
+  background-image: url("assets/hero-custom.jpg");
   background-size: 100% auto;
   background-position: center bottom;
   background-repeat: no-repeat;
@@ -714,6 +714,333 @@ button {
   padding: 36px 18px !important;
 }
 
+/* 70/30 Split: Live User Deals Table + Auto-Sliding Plan Carousel */
+.deals-carousel-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
+  gap: 20px;
+  margin-bottom: 56px;
+  text-align: left;
+}
+
+.deals-card,
+.plans-carousel-card {
+  background: rgba(18, 8, 10, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  overflow: hidden;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+}
+
+.deals-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.deals-card-head strong {
+  font-size: 0.92rem;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.deals-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: #e5a3a9;
+  margin-top: 2px;
+}
+
+.deals-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #86efac;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+}
+
+.deals-table-scroll {
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.deals-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  color: #f3f4f6;
+}
+
+.deals-table th,
+.deals-table td {
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.deals-table th {
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  color: #e5a3a9;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.deals-table .num {
+  text-align: right;
+}
+
+.deal-uid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.deal-tokens {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.deals-table tbody tr {
+  animation: dealRowIn 0.35s ease;
+}
+
+@keyframes dealRowIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+    background: rgba(245, 197, 66, 0.12);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    background: transparent;
+  }
+}
+
+.deal-type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.deal-type-gift {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+}
+
+.deal-type-deal {
+  background: rgba(245, 197, 66, 0.16);
+  color: #fde68a;
+  border: 1px solid rgba(245, 197, 66, 0.38);
+}
+
+.deal-type-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.deal-plan-tag {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.deal-time {
+  font-size: 0.7rem;
+  color: #d4a3a7;
+}
+
+.deal-won-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+.deal-active-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.plan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.plan-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e5e5e5;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+/* Auto-sliding Plan Cards Carousel */
+.carousel-dots {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.carousel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: width 0.2s ease, background 0.2s ease;
+}
+
+.carousel-dot.is-active {
+  width: 18px;
+  border-radius: 999px;
+  background: #f5c542;
+}
+
+.carousel-viewport {
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  align-items: stretch;
+}
+
+.carousel-track {
+  display: flex;
+  width: 100%;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plan-slide {
+  flex: 0 0 100%;
+  padding: 22px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.plan-tag {
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(245, 197, 66, 0.18);
+  color: #facc15;
+  border: 1px solid rgba(245, 197, 66, 0.35);
+}
+
+.plan-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.02em;
+}
+
+.plan-tokens {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92rem;
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.plan-perks {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 0.78rem;
+  color: #e5e5e5;
+}
+
+.plan-perks li::before {
+  content: "✓ ";
+  color: #22c55e;
+  font-weight: 700;
+}
+
+.plan-cta {
+  margin-top: 4px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #1c090d;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.plan-cta:hover {
+  transform: translateY(-1px);
+  opacity: 0.92;
+}
+
+.tp-models-heading {
+  margin-top: 8px;
+}
+
+@media (max-width: 960px) {
+  .deals-carousel-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Full-width Category Buttons + Clean Standalone Models Table */
 .full-width-tabs {
   width: 100%;
@@ -726,26 +1053,26 @@ button {
   width: 100%;
   max-width: 100%;
   margin-top: 18px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(17, 17, 20, 0.12);
+  background: rgba(18, 8, 10, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 18px;
   overflow: hidden;
   backdrop-filter: blur(8px);
-  box-shadow: 0 18px 40px rgba(42, 24, 6, 0.1);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
   text-align: left;
 }
 
 .clean-models-status {
   padding: 12px 20px;
   font-size: 0.8rem;
-  color: #3f342a;
-  background: rgba(255, 255, 255, 0.5);
-  border-bottom: 1px solid rgba(17, 17, 20, 0.08);
+  color: #fca5a5;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .clean-models-status code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #111114;
+  color: #fde68a;
   font-weight: 600;
 }
 
@@ -758,14 +1085,14 @@ button {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.88rem;
-  color: #111114;
+  color: #f5f5f5;
 }
 
 .clean-models-table th,
 .clean-models-table td {
   padding: 14px 20px;
   text-align: left;
-  border-bottom: 1px solid rgba(17, 17, 20, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .clean-models-table th {
@@ -773,8 +1100,8 @@ button {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #52463a;
-  background: rgba(17, 17, 20, 0.03);
+  color: #e5a3a9;
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .clean-models-table tbody tr:last-child td {
@@ -782,12 +1109,12 @@ button {
 }
 
 .clean-models-table tbody tr:hover {
-  background: rgba(17, 17, 20, 0.03);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .clean-empty {
   text-align: center !important;
-  color: #5c4e41;
+  color: #d4a3a7;
   padding: 36px 20px !important;
 }
 
@@ -805,9 +1132,9 @@ button {
    SECTION 2: FOUR AGENTS. ONE FIX.
    ========================= */
 .workflow-section {
-  background-color: var(--peach);
-  color: var(--ink);
-  padding: 88px 24px 88px;
+  background: linear-gradient(180deg, #1f0806 0%, #2b0c09 28%, #0e0302 62%, #000000 100%);
+  color: #f5f5f5;
+  padding: 64px 24px 88px;
   display: flex;
   justify-content: center;
   min-height: 420px;
@@ -827,7 +1154,7 @@ button {
   font-weight: 700;
   letter-spacing: -0.04em;
   line-height: 1.08;
-  color: #0f0f11;
+  color: #ffffff;
 }
 
 .workflow-subtitle {
@@ -856,18 +1183,20 @@ button {
   border-radius: 999px;
   font-size: 0.9rem;
   font-weight: 600;
-  color: #181410;
+  color: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   transition: background 0.18s ease, color 0.18s ease, transform 0.15s ease;
 }
 
 .agent-tab:hover {
-  background: rgba(17, 17, 20, 0.08);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .agent-tab.is-active {
-  background: #141416;
-  color: #ffffff;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+  background: #ffffff;
+  color: #18070a;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
 }
 
 .tab-mascot {

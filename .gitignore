@@ -102,3 +102,8 @@ stitch-screenshots/
 /web/index.html.*
 /web/manifest.*
 /web/sw.js*
+
+# Python bytecode & local runtime voice clones
+__pycache__/
+*.pyc
+providers/media-providers/built-in/pokka/cloned_voices/
