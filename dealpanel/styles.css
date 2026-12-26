@@ -68,10 +68,11 @@ button {
   right: 0;
   top: 0;
   bottom: 0;
-  background-image: url("assets/hero-custom.jpg");
+  background-image: url("assets/hero-hd.jpg");
   background-size: 100% auto;
   background-position: center bottom;
   background-repeat: no-repeat;
+  image-rendering: -webkit-optimize-contrast;
   z-index: 0;
 }
 

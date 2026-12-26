@@ -1365,6 +1365,86 @@
         },
       ],
     },
+    {
+      title: 'Built-in TTS',
+      icon: 'record_voice_over',
+      intro:
+        'Manage and test the built-in spoken-tts-25 neural TTS engine across Admin Dashboard, User Dashboard, and Landing Side.',
+      endpoints: [
+        {
+          method: 'POST',
+          path: '/v1/audio/speech',
+          label: 'Generate WAV audio (TTS)',
+          description:
+            'Admin & User. Synthesizes raw audio/wav bytes using spoken-tts-25. Respects allowed languages, voices, clones, and Pipe Models billing.',
+          sample: `curl -X POST "${base}/v1/audio/speech" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"spoken-tts-25","input":"Assalamu alaikum! Ye spoken-tts-25 TTS test hai.","voice":"ur","temp":0.25,"pause_seconds":0.22,"paragraph_pause_seconds":0.45}'`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/speech?response_format=json',
+          label: 'Base64 WAV + billing metrics (TTS)',
+          description:
+            'Admin & User. Returns JSON with base64 audio, duration_s, gen_s, rt, ttfa_ms, and exact costMicros.',
+          sample: `curl -X POST "${base}/v1/audio/speech?response_format=json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"spoken-tts-25","input":"Hello from spoken-tts-25!","voice":"en","temp":0.25}'`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/speech',
+          label: 'Live streaming audio (stream: true)',
+          description:
+            'Admin & User. Streams NDJSON PCM audio chunks in real time and automatically logs exact duration & cost when completed.',
+          sample: `curl -N -X POST "${base}/v1/audio/speech" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"spoken-tts-25","input":"Assalamu alaikum! Streaming TTS test.","voice":"ur","stream":true}'`,
+        },
+        {
+          method: 'GET',
+          path: '/v1/audio/voices?model=spoken-tts-25',
+          label: 'List voices & API clones',
+          description:
+            'Admin, User & Landing. Returns allowed built-in voices plus project clones marked Show in API list.',
+          sample: `curl "${base}/v1/audio/voices?model=spoken-tts-25" \\\n  -H "Authorization: Bearer ${key}"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/spoken-tts-25/clone/audio',
+          label: 'Preview saved clone WAV',
+          description:
+            'Admin, User & Landing. Serves a saved clone WAV file directly from disk.',
+          sample: `curl "${base}/api/media-providers/builtin/spoken-tts-25/clone/audio?name=myvoice&scope=global" --output preview.wav`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/spoken-tts-25/clones?projectId={project_id}',
+          label: 'List project voice clones (Admin)',
+          description:
+            'Admin only. Lists all saved global and project-scoped voice clones.',
+          sample: `curl "${base}/api/media-providers/builtin/spoken-tts-25/clones?projectId=PROJECT_ID"`,
+        },
+        {
+          method: 'POST',
+          path: '/api/media-providers/builtin/spoken-tts-25/clone/update',
+          label: 'Update clone visibility / lang (Admin)',
+          description:
+            'Admin only. Toggle whether a saved voice clone appears in the public API list (showInDropdown) or update its language.',
+          sample: `curl -X POST "${base}/api/media-providers/builtin/spoken-tts-25/clone/update" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"myvoice","scope":"global","lang":"ur","showInDropdown":true}'`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/spoken-tts-25/status',
+          label: 'TTS worker status & RAM (Admin)',
+          description:
+            'Admin only. Returns live worker health, loaded state, parallel workers, and exact RAM consumption.',
+          sample: `curl "${base}/api/media-providers/builtin/spoken-tts-25/status"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/spoken-tts-25/config',
+          label: 'TTS API config & allowed rules (Admin)',
+          description:
+            'Admin only. Returns allowed languages, allowed voices, override toggles, and default generation parameters.',
+          sample: `curl "${base}/api/media-providers/builtin/spoken-tts-25/config"`,
+        },
+      ],
+    },
   ])
 
   const activeGroups = $derived(activeTopTab === 'endpoints' ? groups : webApiGroups)
@@ -1587,7 +1667,9 @@
         p.startsWith('/panel/models') ||
         (ep.method === 'GET' && p === '/panel/plans') ||
         p.startsWith('/panel/create-user') ||
-        p.startsWith('/panel/plans/redeem-coupon')
+        p.startsWith('/panel/plans/redeem-coupon') ||
+        p.startsWith('/v1/audio/voices') ||
+        p.startsWith('/api/media-providers/builtin/spoken-tts-25/clone/audio')
       )
     }
     return (
@@ -1599,7 +1681,10 @@
       p.startsWith('/panel/add-custom-providers') ||
       p.startsWith('/panel/plans/redeem-coupon') ||
       p.startsWith('/panel/models') ||
-      (ep.method === 'GET' && p === '/panel/plans')
+      (ep.method === 'GET' && p === '/panel/plans') ||
+      p.startsWith('/v1/audio/speech') ||
+      p.startsWith('/v1/audio/voices') ||
+      p.startsWith('/api/media-providers/builtin/spoken-tts-25/clone/audio')
     )
   }
   $effect(() => {

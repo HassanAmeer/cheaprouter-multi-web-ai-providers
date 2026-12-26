@@ -107,3 +107,6 @@ stitch-screenshots/
 __pycache__/
 *.pyc
 providers/media-providers/built-in/pokka/cloned_voices/
+
+# Sub-app Vite build output
+all-webs/*/web/dist/
