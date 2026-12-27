@@ -10,6 +10,78 @@
     SPOKEN_TTS_SAMPLE_TEXTS,
     SPOKEN_TTS_STREAM_CHUNK_OPTIONS,
   } from './lib/spokenTtsCatalog'
+  import { apiFetch, getStoredToken, setStoredToken, type UserProfile } from './lib/api'
+  import ContactSheet from './components/ContactSheet.svelte'
+  import AuthPage from './components/AuthPage.svelte'
+  import Logo from './components/Logo.svelte'
+  import UserDashboard from './components/UserDashboard.svelte'
+  import AdminDashboard from './components/AdminDashboard.svelte'
+
+  // ── Auth, Dashboards & Right-Side Contact Sheet ─────────────────
+  let currentUser = $state<UserProfile | null>(null)
+  let appView = $state<'home' | 'auth' | 'dashboard' | 'admin'>('home')
+  let authMode = $state<'login' | 'register'>('login')
+  let contactSheetOpen = $state(false)
+
+  function openAuth(mode: 'login' | 'register' = 'login') {
+    authMode = mode
+    appView = 'auth'
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    try { history.replaceState(null, '', mode === 'register' ? '#signup' : '#login') } catch {}
+  }
+
+  function openView(next: 'home' | 'auth' | 'dashboard' | 'admin') {
+    if (next === 'dashboard' && !currentUser) {
+      openAuth('login')
+      return
+    }
+    if (next === 'admin' && currentUser?.role !== 'admin') {
+      openAuth('login')
+      return
+    }
+    appView = next
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    try {
+      const targetHash = next === 'home' ? '#' : `#${next}`
+      if (window.location.hash !== targetHash) history.replaceState(null, '', targetHash)
+    } catch {}
+  }
+
+  async function handleLogout() {
+    try { await apiFetch('/api/auth/logout', { method: 'POST' }) } catch {}
+    setStoredToken('')
+    currentUser = null
+    appView = 'home'
+    try { history.replaceState(null, '', '#') } catch {}
+  }
+
+  function handleAuthenticated(u: UserProfile) {
+    currentUser = u
+    appView = u.role === 'admin' ? 'admin' : 'dashboard'
+    try { history.replaceState(null, '', `#${appView}`) } catch {}
+  }
+
+  onMount(async () => {
+    const hash = window.location.hash
+    if (hash === '#login' || hash === '#auth') {
+      authMode = 'login'
+      appView = 'auth'
+    } else if (hash === '#signup' || hash === '#register') {
+      authMode = 'register'
+      appView = 'auth'
+    }
+    const token = getStoredToken()
+    if (token) {
+      try {
+        const res = await apiFetch<{ user: UserProfile }>('/api/auth/me')
+        currentUser = res.user
+        if (hash === '#admin' && res.user.role === 'admin') appView = 'admin'
+        else if (hash === '#dashboard') appView = 'dashboard'
+      } catch {
+        setStoredToken('')
+      }
+    }
+  })
 
   interface ClonedVoiceItem {
     id: string
@@ -1068,6 +1140,30 @@ ${selectedApiEndpoint.snippet}`
 </script>
 
 <div class="tts-gradient-page min-h-screen text-rose-50" data-theme={theme}>
+{#if appView === 'auth'}
+  <AuthPage
+    {theme}
+    initialMode={authMode}
+    onAuthenticated={handleAuthenticated}
+    onBackHome={() => openView('home')}
+  />
+{:else if appView === 'dashboard' && currentUser}
+  <UserDashboard
+    user={currentUser}
+    {theme}
+    onUserUpdate={(u) => (currentUser = u)}
+    onLogout={handleLogout}
+    onBackHome={() => openView('home')}
+    onOpenContact={() => (contactSheetOpen = true)}
+  />
+{:else if appView === 'admin' && currentUser?.role === 'admin'}
+  <AdminDashboard
+    admin={currentUser}
+    {theme}
+    onLogout={handleLogout}
+    onBackHome={() => openView('home')}
+  />
+{:else}
   <!-- ══════════ FULL-BLEED HERO + SEAMLESS NAVBAR (Zoes Style) ══════════ -->
   <section id="top" class="tts-hero w-full">
     <div class="tts-hero-grid" aria-hidden="true"></div>
@@ -1076,21 +1172,22 @@ ${selectedApiEndpoint.snippet}`
     <!-- Seamless Floating Navbar (zero separate bar, blends straight into hero gradient) -->
     <header class="absolute top-0 inset-x-0 z-20 w-full bg-transparent">
       <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-5">
-        <a href="#top" class="flex items-center gap-2.5 text-base font-bold tracking-tight text-white">
-          <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/20 border border-rose-400/35 text-rose-300">
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-              <path d="M4 12v0M8 8v8M12 4v16M16 8v8M20 12v0" />
-            </svg>
-          </span>
-          <span>Spoken<span class="text-rose-400">TTS</span></span>
+        <a href="#top" class="flex items-center">
+          <Logo size="md" {theme} />
         </a>
-        <nav class="hidden items-center gap-7 text-sm font-medium text-white/75 md:flex">
-          <a href="#studio" class="hover:text-rose-300 transition-colors">Studio</a>
-          <a href="#cloning" class="hover:text-rose-300 transition-colors">Voice Cloning</a>
-          <a href="#features" class="hover:text-rose-300 transition-colors">Features</a>
-          <a href="#creators" class="hover:text-rose-300 transition-colors">Creators</a>
+        <nav class="hidden items-center gap-5 text-sm font-medium text-white/80 md:flex">
+          <a href="#api" class="hover:text-rose-300 transition-colors">API Docs</a>
+          <a href="#step-generate" onclick={() => { sttLangOpen = false }} class="hover:text-rose-300 transition-colors">STT</a>
+          <a href="#step-generate" class="hover:text-rose-300 transition-colors">TTS</a>
+          <a href="#cloning" class="hover:text-rose-300 transition-colors">Clone</a>
+          <a href="#step-generate" onclick={(e) => { e.preventDefault(); handleBottomTab('stream') }} class="hover:text-rose-300 transition-colors">Stream</a>
+          <button
+            type="button"
+            onclick={() => (contactSheetOpen = true)}
+            class="cursor-pointer hover:text-rose-300 transition-colors"
+          >Contact</button>
         </nav>
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-2">
           <button
             type="button"
             onclick={toggleTheme}
@@ -1102,21 +1199,42 @@ ${selectedApiEndpoint.snippet}`
                 <circle cx="12" cy="12" r="4"></circle>
                 <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
               </svg>
-              <span>Light</span>
+              <span class="hidden sm:inline">Light</span>
             {:else}
               <svg class="h-3.5 w-3.5 text-rose-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
               </svg>
-              <span>Dark</span>
+              <span class="hidden sm:inline">Dark</span>
             {/if}
           </button>
-          <a
-            href="#studio"
-            class="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-4 py-1.5 text-xs font-semibold text-white backdrop-blur-sm hover:border-rose-300/50 hover:bg-rose-500/15 transition-colors"
-          >
-            <span class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
-            <span>100% Free</span>
-          </a>
+
+          {#if currentUser}
+            <button
+              type="button"
+              onclick={() => openView('dashboard')}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-3.5 py-1.5 text-xs font-semibold text-white backdrop-blur-sm hover:bg-rose-500/35 transition-colors"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+              <span>Dashboard</span>
+            </button>
+            {#if currentUser.role === 'admin'}
+              <button
+                type="button"
+                onclick={() => openView('admin')}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-3.5 py-1.5 text-xs font-semibold text-amber-100 backdrop-blur-sm hover:bg-amber-500/35 transition-colors"
+              >
+                <span>Admin</span>
+              </button>
+            {/if}
+          {:else}
+            <button
+              type="button"
+              onclick={() => openAuth('login')}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-rose-500 px-4 py-1.5 text-xs font-bold text-white shadow-[0_6px_18px_rgba(225,29,72,0.35)] hover:bg-rose-400 transition-colors"
+            >
+              <span>Sign In</span>
+            </button>
+          {/if}
         </div>
       </div>
     </header>
@@ -3195,85 +3313,149 @@ ${selectedApiEndpoint.snippet}`
       <div class="api-edge-blur pointer-events-none absolute inset-x-0 bottom-0 top-[28%] z-20" aria-hidden="true"></div>
       <div class="api-edge-fade pointer-events-none absolute inset-x-0 bottom-0 top-[18%] z-20" aria-hidden="true"></div>
 
-      <!-- LARGE BACKGROUND VECTOR SCENE: Phone (Left) + Laptop (Right) + Electrified Root Wires -->
+      <!-- LARGE BACKGROUND VECTOR SCENE: Devices (Mobile + Laptop Left) + AI (Right) + Lava Connections -->
       <svg class="api-vault-bg pointer-events-none absolute inset-x-0 bottom-0 z-30 h-[285px] w-full" viewBox="0 0 1120 285" preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true">
-        <!-- ── LARGE TRANSLUCENT MOBILE PHONE VECTOR (Left background, no box) ── -->
-        <g class="api-bg-device" transform="translate(88 48) rotate(-6 62 104)" stroke="currentColor">
-          <!-- Phone chassis wireframe -->
-          <rect x="0" y="0" width="124" height="208" rx="22" stroke-width="2" opacity="0.52" fill="currentColor" fill-opacity="0.04" />
-          <!-- Inner screen -->
-          <rect x="10" y="20" width="104" height="164" rx="12" stroke-width="1.2" opacity="0.38" fill="currentColor" fill-opacity="0.03" />
-          <!-- Speaker notch & home indicator -->
-          <line x1="44" y1="11" x2="80" y2="11" stroke-width="2.4" stroke-linecap="round" opacity="0.45" />
-          <line x1="42" y1="196" x2="82" y2="196" stroke-width="2" stroke-linecap="round" opacity="0.4" />
-          <!-- Animated Voice Waveform INSIDE Phone Screen -->
-          <g stroke-width="3.2" stroke-linecap="round" opacity="0.72">
-            <line class="api-mini-wave" x1="28" y1="88" x2="28" y2="116" style="animation-delay:0s" />
-            <line class="api-mini-wave" x1="41" y1="68" x2="41" y2="136" style="animation-delay:0.18s" />
-            <line class="api-mini-wave" x1="54" y1="54" x2="54" y2="150" style="animation-delay:0.35s" />
-            <line class="api-mini-wave" x1="67" y1="74" x2="67" y2="130" style="animation-delay:0.12s" />
-            <line class="api-mini-wave" x1="80" y1="60" x2="80" y2="144" style="animation-delay:0.44s" />
-            <line class="api-mini-wave" x1="93" y1="84" x2="93" y2="120" style="animation-delay:0.26s" />
+        <!-- ── LEFT GROUP: LAPTOP + MOBILE PHONE VECTORS ("Use in devices") ── -->
+        <g class="api-bg-device" stroke="currentColor">
+          <!-- Laptop wireframe (back-left) -->
+          <g transform="translate(52 72) rotate(-3 95 62)">
+            <rect x="14" y="0" width="162" height="104" rx="11" stroke-width="1.8" opacity="0.5" fill="currentColor" fill-opacity="0.04" />
+            <rect x="22" y="10" width="146" height="84" rx="6" stroke-width="1.1" opacity="0.34" fill="currentColor" fill-opacity="0.03" />
+            <circle cx="95" cy="5.5" r="1.8" fill="currentColor" opacity="0.48" />
+            <path d="M0 109 L190 109 L177 123 L13 123 Z" stroke-width="1.8" stroke-linejoin="round" opacity="0.5" fill="currentColor" fill-opacity="0.05" />
+            <line x1="76" y1="115" x2="114" y2="115" stroke-width="1.8" stroke-linecap="round" opacity="0.45" />
+            <!-- Voice waveform inside laptop screen -->
+            <g stroke-width="2.8" stroke-linecap="round" opacity="0.72">
+              <line class="api-mini-wave" x1="48" y1="42" x2="48" y2="62" style="animation-delay:0.1s" />
+              <line class="api-mini-wave" x1="62" y1="30" x2="62" y2="74" style="animation-delay:0.32s" />
+              <line class="api-mini-wave" x1="76" y1="38" x2="76" y2="66" style="animation-delay:0s" />
+              <line class="api-mini-wave" x1="90" y1="24" x2="90" y2="80" style="animation-delay:0.45s" />
+              <line class="api-mini-wave" x1="104" y1="36" x2="104" y2="68" style="animation-delay:0.2s" />
+              <line class="api-mini-wave" x1="118" y1="28" x2="118" y2="76" style="animation-delay:0.55s" />
+              <line class="api-mini-wave" x1="132" y1="40" x2="132" y2="64" style="animation-delay:0.15s" />
+              <line class="api-mini-wave" x1="146" y1="45" x2="146" y2="59" style="animation-delay:0.38s" />
+            </g>
           </g>
-          <!-- Signal rings pulsing off phone -->
-          <circle cx="62" cy="102" r="46" stroke-width="1" stroke-dasharray="4 8" opacity="0.28" class="api-orbit-slow" />
+
+          <!-- Smartphone wireframe (front-right of laptop) -->
+          <g transform="translate(208 104) rotate(5 42 70)">
+            <rect x="0" y="0" width="84" height="140" rx="16" stroke-width="1.9" opacity="0.62" fill="#18050b" fill-opacity="0.78" />
+            <rect x="7" y="14" width="70" height="110" rx="9" stroke-width="1.1" opacity="0.38" fill="currentColor" fill-opacity="0.04" />
+            <line x1="30" y1="7.5" x2="54" y2="7.5" stroke-width="2" stroke-linecap="round" opacity="0.48" />
+            <line x1="28" y1="131" x2="56" y2="131" stroke-width="1.8" stroke-linecap="round" opacity="0.42" />
+            <!-- Voice waveform inside phone screen -->
+            <g stroke-width="2.6" stroke-linecap="round" opacity="0.82">
+              <line class="api-mini-wave" x1="20" y1="60" x2="20" y2="78" style="animation-delay:0s" />
+              <line class="api-mini-wave" x1="31" y1="46" x2="31" y2="92" style="animation-delay:0.2s" />
+              <line class="api-mini-wave" x1="42" y1="38" x2="42" y2="100" style="animation-delay:0.36s" />
+              <line class="api-mini-wave" x1="53" y1="50" x2="53" y2="88" style="animation-delay:0.14s" />
+              <line class="api-mini-wave" x1="64" y1="62" x2="64" y2="76" style="animation-delay:0.44s" />
+            </g>
+          </g>
+
+          <!-- Subtle label below left device pair -->
+          <text x="172" y="264" text-anchor="middle" fill="currentColor" stroke="none" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" font-weight="600" letter-spacing="1.8" opacity="0.72">USE IN DEVICES</text>
         </g>
 
-        <!-- ── LARGE TRANSLUCENT LAPTOP VECTOR (Right background, no box) ── -->
-        <g class="api-bg-device" transform="translate(808 66) rotate(4 118 82)" stroke="currentColor">
-          <!-- Laptop lid / screen frame -->
-          <rect x="18" y="0" width="204" height="132" rx="14" stroke-width="2" opacity="0.52" fill="currentColor" fill-opacity="0.04" />
-          <!-- Inner display -->
-          <rect x="28" y="12" width="184" height="106" rx="7" stroke-width="1.2" opacity="0.36" fill="currentColor" fill-opacity="0.03" />
-          <!-- Webcam dot -->
-          <circle cx="120" cy="6.5" r="2" fill="currentColor" opacity="0.5" />
-          <!-- Keyboard base trapezoid -->
-          <path d="M0 138 L240 138 L224 156 L16 156 Z" stroke-width="2" stroke-linejoin="round" opacity="0.52" fill="currentColor" fill-opacity="0.05" />
-          <line x1="96" y1="145" x2="144" y2="145" stroke-width="2" stroke-linecap="round" opacity="0.45" />
-          <!-- Animated Voice Clone Waveform & Bars INSIDE Laptop Screen -->
-          <g stroke-width="3.4" stroke-linecap="round" opacity="0.72">
-            <line class="api-mini-wave" x1="56" y1="54" x2="56" y2="76" style="animation-delay:0.1s" />
-            <line class="api-mini-wave" x1="72" y1="40" x2="72" y2="90" style="animation-delay:0.32s" />
-            <line class="api-mini-wave" x1="88" y1="48" x2="88" y2="82" style="animation-delay:0s" />
-            <line class="api-mini-wave" x1="104" y1="30" x2="104" y2="100" style="animation-delay:0.45s" />
-            <line class="api-mini-wave" x1="120" y1="44" x2="120" y2="86" style="animation-delay:0.2s" />
-            <line class="api-mini-wave" x1="136" y1="34" x2="136" y2="96" style="animation-delay:0.55s" />
-            <line class="api-mini-wave" x1="152" y1="48" x2="152" y2="82" style="animation-delay:0.15s" />
-            <line class="api-mini-wave" x1="168" y1="42" x2="168" y2="88" style="animation-delay:0.38s" />
-            <line class="api-mini-wave" x1="184" y1="56" x2="184" y2="74" style="animation-delay:0.25s" />
+        <!-- ── RIGHT GROUP: AI ROBOT WITH RADIATING NODES ("Use in AI") ── -->
+        <g class="api-bg-device" transform="translate(815 44)" stroke="currentColor">
+          <!-- Neural node spokes radiating directly from the AI robot (no hexagon) -->
+          <g stroke-width="1.45" stroke-linecap="round" opacity="0.48">
+            <!-- Cardinal nodes -->
+            <line x1="115" y1="54" x2="115" y2="28" />
+            <line x1="115" y1="158" x2="115" y2="180" />
+            <line x1="72" y1="108" x2="25" y2="108" />
+            <line x1="158" y1="108" x2="192" y2="108" />
+            <!-- Diagonal circuit-style neural branches -->
+            <polyline points="82,78 66,62 52,62" fill="none" />
+            <polyline points="148,78 164,62 178,62" fill="none" />
+            <polyline points="82,138 66,154 52,154" fill="none" />
+            <polyline points="148,138 164,154 178,154" fill="none" />
+            <!-- Secondary fine side branches -->
+            <polyline points="74,94 56,84 44,84" fill="none" opacity="0.7" />
+            <polyline points="156,94 174,84 186,84" fill="none" opacity="0.7" />
+            <polyline points="74,124 56,134 44,134" fill="none" opacity="0.7" />
+            <polyline points="156,124 174,134 186,134" fill="none" opacity="0.7" />
           </g>
+
+          <!-- Outer glowing satellite AI nodes -->
+          <circle cx="115" cy="28" r="4.6" fill="currentColor" stroke="none" class="api-node-pulse" />
+          <circle cx="192" cy="108" r="4.6" fill="currentColor" stroke="none" class="api-node-pulse-delay" />
+          <circle cx="115" cy="180" r="4.6" fill="currentColor" stroke="none" class="api-node-pulse" />
+          <circle cx="52" cy="62" r="3.6" fill="currentColor" stroke="none" class="api-node-pulse-delay" />
+          <circle cx="178" cy="62" r="3.6" fill="currentColor" stroke="none" class="api-node-pulse" />
+          <circle cx="52" cy="154" r="3.6" fill="currentColor" stroke="none" class="api-node-pulse" />
+          <circle cx="178" cy="154" r="3.6" fill="currentColor" stroke="none" class="api-node-pulse-delay" />
+          <circle cx="44" cy="84" r="2.6" fill="currentColor" stroke="none" class="api-node-pulse" />
+          <circle cx="186" cy="84" r="2.6" fill="currentColor" stroke="none" class="api-node-pulse-delay" />
+          <circle cx="44" cy="134" r="2.6" fill="currentColor" stroke="none" class="api-node-pulse-delay" />
+          <circle cx="186" cy="134" r="2.6" fill="currentColor" stroke="none" class="api-node-pulse" />
+
+          <!-- Proper AI Robot Figure -->
+          <g class="api-aura-breathe">
+            <!-- Top Antenna & Beacon -->
+            <line x1="115" y1="73" x2="115" y2="59" stroke-width="2.4" stroke-linecap="round" />
+            <circle cx="115" cy="56" r="4.2" fill="currentColor" fill-opacity="0.9" stroke-width="1.2" class="api-node-pulse" />
+
+            <!-- Side Ear / Audio Sensor Pods -->
+            <rect x="74" y="92" width="8" height="22" rx="4" fill="currentColor" fill-opacity="0.22" stroke-width="1.8" />
+            <line x1="78" y1="98" x2="78" y2="108" stroke-width="1.4" stroke-linecap="round" opacity="0.85" />
+            <rect x="148" y="92" width="8" height="22" rx="4" fill="currentColor" fill-opacity="0.22" stroke-width="1.8" />
+            <line x1="152" y1="98" x2="152" y2="108" stroke-width="1.4" stroke-linecap="round" opacity="0.85" />
+
+            <!-- Sculpted Robot Head -->
+            <rect x="82" y="73" width="66" height="52" rx="18" fill="currentColor" fill-opacity="0.14" stroke-width="2.2" />
+            <!-- Forehead seam / highlight -->
+            <path d="M98 78 Q115 74 132 78" fill="none" stroke-width="1.4" stroke-linecap="round" opacity="0.55" />
+
+            <!-- Dark Glass Visor Screen -->
+            <rect x="90" y="83" width="50" height="26" rx="10" fill="#0d0306" fill-opacity="0.78" stroke-width="1.5" opacity="0.95" />
+
+            <!-- Expressive Glowing Robot Eyes -->
+            <rect x="100" y="91" width="10" height="10" rx="5" fill="currentColor" stroke="none" class="api-node-pulse" />
+            <circle cx="103.5" cy="94.5" r="1.8" fill="#ffffff" stroke="none" opacity="0.9" />
+            <rect x="120" y="91" width="10" height="10" rx="5" fill="currentColor" stroke="none" class="api-node-pulse" />
+            <circle cx="123.5" cy="94.5" r="1.8" fill="#ffffff" stroke="none" opacity="0.9" />
+
+            <!-- Friendly Speaking Smile / Audio Waveform Mouth -->
+            <path d="M104 115.5 Q115 121 126 115.5" fill="none" stroke-width="2.2" stroke-linecap="round" opacity="0.9" />
+
+            <!-- Robot Neck -->
+            <rect x="106" y="125" width="18" height="7" rx="2.5" fill="currentColor" fill-opacity="0.24" stroke-width="1.6" />
+
+            <!-- Robot Shoulders / Torso Collar -->
+            <path d="M84 152 C84 137 94 132 115 132 C136 132 146 137 146 152 L146 156 C146 158.5 144 160 141.5 160 L88.5 160 C86 160 84 158.5 84 156 Z" fill="currentColor" fill-opacity="0.14" stroke-width="2.1" stroke-linejoin="round" />
+            <!-- Chest AI Core Emblem -->
+            <rect x="103" y="140" width="24" height="14" rx="5" fill="#0d0306" fill-opacity="0.65" stroke-width="1.3" opacity="0.9" />
+            <text x="115" y="150.5" text-anchor="middle" fill="currentColor" stroke="none" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" font-weight="800" letter-spacing="0.8">AI</text>
+          </g>
+          <text x="115" y="220" text-anchor="middle" fill="currentColor" stroke="none" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" font-weight="600" letter-spacing="1.8" opacity="0.72">USE IN AI</text>
         </g>
 
-        <!-- ── CLEAN SINGLE CONNECTIONS: Globe -> Phone (Left) & Globe -> Laptop (Right) ── -->
+        <!-- ── CLEAN SINGLE CONNECTIONS: Globe -> Devices (Left) & Globe -> AI (Right) ── -->
         <g stroke="currentColor" stroke-linecap="round">
-          <!-- Single clean glowing line: Globe -> Phone -->
-          <path d="M522 104 C422 110, 336 148, 212 150" stroke-width="2" opacity="0.4" />
-          <path d="M522 104 C422 110, 336 148, 212 150" stroke-width="2.2" stroke-dasharray="8 8" class="api-root-flow" />
-          <circle cx="212" cy="150" r="4.2" fill="currentColor" class="api-node-pulse" />
+          <!-- Single clean glowing line: Globe -> Devices (Phone & Laptop) -->
+          <path d="M522 104 C432 110, 368 148, 294 152" stroke-width="2" opacity="0.4" />
+          <path d="M522 104 C432 110, 368 148, 294 152" stroke-width="2.2" stroke-dasharray="8 8" class="api-root-flow" />
+          <circle cx="294" cy="152" r="4.2" fill="currentColor" class="api-node-pulse" />
 
-          <!-- Single clean glowing line: Globe -> Laptop -->
-          <path d="M598 104 C698 110, 764 148, 828 148" stroke-width="2" opacity="0.4" />
-          <path d="M598 104 C698 110, 764 148, 828 148" stroke-width="2.2" stroke-dasharray="8 8" class="api-root-flow-rev" />
-          <circle cx="828" cy="148" r="4.2" fill="currentColor" class="api-node-pulse-delay" />
+          <!-- Single clean glowing line: Globe -> AI Core -->
+          <path d="M598 104 C692 110, 762 148, 840 152" stroke-width="2" opacity="0.4" />
+          <path d="M598 104 C692 110, 762 148, 840 152" stroke-width="2.2" stroke-dasharray="8 8" class="api-root-flow-rev" />
+          <circle cx="840" cy="152" r="4.2" fill="currentColor" class="api-node-pulse-delay" />
         </g>
 
         <!-- Clean lava-crack lead-outs exiting past left & right card borders -->
         <g stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" opacity="0.72">
-          <path d="M90 152 L54 144 L28 164 L0 158" stroke-width="1.8" stroke-dasharray="10 10" class="api-root-flow" />
-          <path d="M1032 152 L1068 144 L1094 164 L1120 158" stroke-width="1.8" stroke-dasharray="10 10" class="api-root-flow-rev" />
+          <path d="M52 152 L28 144 L12 164 L0 158" stroke-width="1.8" stroke-dasharray="10 10" class="api-root-flow" />
+          <path d="M1018 152 L1058 144 L1092 164 L1120 158" stroke-width="1.8" stroke-dasharray="10 10" class="api-root-flow-rev" />
         </g>
       </svg>
 
       <!-- CENTERED HUB FLOATING OVER THE BACKGROUND VECTOR SCENE (NO SIDE BOXES!) -->
       <div class="absolute inset-x-0 bottom-0 z-40 flex flex-col items-center justify-end px-6 pb-8 text-center sm:pb-10">
         <div class="relative flex items-center justify-center">
-          <!-- Outer rotating orbit ring -->
-          <svg class="api-lock-halo pointer-events-none absolute h-28 w-28" viewBox="0 0 112 112" fill="none" aria-hidden="true">
-            <circle cx="56" cy="56" r="50" stroke="currentColor" stroke-width="1.2" stroke-dasharray="9 9" class="api-orbit-slow" />
-            <circle cx="56" cy="56" r="39" stroke="currentColor" stroke-width="1" opacity="0.48" class="api-aura-breathe" />
-          </svg>
-
-          <!-- Glowing Globe Sphere with Lock Badge Overlaid -->
+          <!-- Static Globe Sphere -->
           <div class="api-globe-hub relative z-10 flex h-16 w-16 items-center justify-center rounded-full">
             <svg class="api-globe-svg h-11 w-11" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
               <circle cx="24" cy="24" r="19" opacity="0.92" />
@@ -3282,12 +3464,6 @@ ${selectedApiEndpoint.snippet}`
               <path d="M8 14.5 C15 17.5, 33 17.5, 40 14.5" opacity="0.6" />
               <path d="M8 33.5 C15 30.5, 33 30.5, 40 33.5" opacity="0.6" />
             </svg>
-            <span class="api-globe-lock absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full">
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-              </svg>
-            </span>
           </div>
         </div>
 
@@ -3718,27 +3894,27 @@ ${selectedApiEndpoint.snippet}`
     <!-- Floating Trigger Button -->
     <button
       type="button"
-      onclick={() => (supportOpen = !supportOpen)}
+      onclick={() => (contactSheetOpen = true)}
       class="support-fab relative flex h-13 w-13 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 active:scale-95"
-      aria-label={supportOpen ? 'Close Contact Support' : 'Open Contact Support'}
+      aria-label="Open Contact Support"
       title="Contact Support"
     >
       <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
       <span class="relative z-10 flex items-center justify-center">
-        {#if supportOpen}
-          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12" />
-          </svg>
-        {:else}
-          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          </svg>
-        {/if}
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
       </span>
-      {#if !supportOpen}
-        <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
-      {/if}
+      <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
     </button>
   </div>
   </div>
+{/if}
+
+<ContactSheet
+  bind:open={contactSheetOpen}
+  user={currentUser}
+  {theme}
+  onRequireLogin={() => openAuth('login')}
+/>
 </div>

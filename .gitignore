@@ -103,10 +103,13 @@ stitch-screenshots/
 /web/manifest.*
 /web/sw.js*
 
-# Python bytecode & local runtime voice clones
+# Python bytecode & local runtime voice clones / built-in model weights & binaries
 __pycache__/
 *.pyc
 providers/media-providers/built-in/pokka/cloned_voices/
+providers/media-providers/built-in/tinyasr/bin/
+providers/media-providers/built-in/tinyasr/models/
+providers/media-providers/built-in/tinyasr/src-repo/
 
 # Sub-app Vite build output
 all-webs/*/web/dist/

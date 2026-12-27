@@ -3,7 +3,7 @@
     {
       "key": "builtin",
       "label": "Built-in Providers",
-      "count": 1,
+      "count": 2,
       "providers": [
         {
           "id": "pokka",
@@ -24,6 +24,26 @@
             "defaultModel": "bgub/pokka",
             "baseUrl": "http://127.0.0.1:8787",
             "freeTier": "Built-in local TTS & voice cloning (25 languages, zero API cost)"
+          }
+        },
+        {
+          "id": "tinyasr",
+          "name": "TinyASR (Built-in)",
+          "category": "builtin",
+          "authType": "none",
+          "alias": "tinyasr",
+          "color": "#0EA5E9",
+          "icon": "mic",
+          "noAuth": true,
+          "mediaPriority": 1,
+          "serviceKinds": [
+            "stt"
+          ],
+          "website": "https://github.com/dkaraush/tinyasr",
+          "sttConfig": {
+            "mode": "built-in-local",
+            "defaultModel": "tinyasr-local",
+            "freeTier": "Built-in local INT4 STT (75 languages, ~30–38 MiB/pack, ~45 MB RAM)"
           }
         }
       ]

@@ -28,6 +28,19 @@ import {
   updateCloneMetaOnDisk,
 } from './pokkaBuiltin'
 import {
+  deleteTinyasrAsset,
+  downloadTinyasrAsset,
+  getTinyasrLogs,
+  getTinyasrStatus,
+  loadTinyasrConfig,
+  loadTinyasrRuntime,
+  saveTinyasrConfig,
+  toggleTinyasrModelLoaded,
+  transcribeWithTinyasr,
+  triggerTinyasrInstall,
+  unloadTinyasrRuntime,
+} from './tinyasrBuiltin'
+import {
   addSession,
   corsHeaders,
   legacySessions,
@@ -252,6 +265,22 @@ db.exec(`
   WHERE refidfromprojmodel = 'pokka::spoken-tts-25';
 
   DELETE FROM pipe_models WHERE refidfromprojmodel = 'pokka::tts-1';
+
+  INSERT OR IGNORE INTO pipe_models (
+    refidfromprojmodel, projectId, providerId, providerName,
+    originalModelId, originalModelName, forShowModelId, forShowModelName,
+    originalContextWindow, originalInputPrice, originalCachePrice, originalOutputPrice,
+    forShowInputPrice, forShowCachePrice, forShowOutputPrice,
+    offerMsg, capabilities, isActive, isFree, updatedAt
+  ) VALUES (
+    'tinyasr::tinyasr-local', NULL, 'tinyasr', '',
+    'tinyasr-local', 'tinyasr-local', 'tinyasr-local', 'tinyasr-local',
+    0, 0, 0, 0.001,
+    '0', '0', '0.001',
+    'Built-in local INT4 STT (75 languages, ~45 MB RAM/pack). Output = $/sec audio.',
+    '{"stt":true,"billingMode":"stt","outputUnit":"second","builtin":true}',
+    1, 0, datetime('now')
+  );
 
   CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,
@@ -6003,6 +6032,160 @@ Bun.serve({
           String(requestedModel || '').toLowerCase().startsWith('pokka/') ||
           String(requestedModel || '').toLowerCase() === 'spoken-tts-25')
 
+      const tinyasrAlias = String(loadTinyasrConfig().modelAlias || 'tinyasr-local').toLowerCase()
+      const isBuiltinTinyasrStt =
+        pathname === '/v1/audio/transcriptions' &&
+        (String(resolvedProviderId || '').toLowerCase() === 'tinyasr' ||
+          String(requestedModel || '').toLowerCase().startsWith('tinyasr/') ||
+          String(requestedModel || '').toLowerCase() === 'tinyasr' ||
+          String(requestedModel || '').toLowerCase() === tinyasrAlias)
+
+      if (isBuiltinTinyasrStt && method === 'POST') {
+        try {
+          const tinyCfg = loadTinyasrConfig()
+          const tinyAlias = String(tinyCfg.modelAlias || 'tinyasr-local')
+          const pipeRow = db
+            .query(
+              "SELECT * FROM pipe_models WHERE lower(providerId) = 'tinyasr' AND (lower(originalModelId) = lower(?) OR lower(forShowModelId) = lower(?) OR lower(originalModelId) = 'tinyasr-local') ORDER BY CASE WHEN lower(originalModelId) = lower(?) THEN 0 ELSE 1 END LIMIT 1",
+            )
+            .get(tinyAlias, tinyAlias, tinyAlias) as any
+          if (pipeRow && Number(pipeRow.isActive) === 0) {
+            return json(
+              { error: { message: `${tinyAlias} model is disabled in Pipe Models.`, type: 'invalid_request_error' } },
+              403,
+            )
+          }
+
+          const form = formData ?? (await req.formData())
+          const file = form.get('file')
+          if (!(file instanceof File)) {
+            return json({ error: { message: 'Missing multipart field "file"', type: 'invalid_request_error' } }, 400)
+          }
+          const audioBuffer = Buffer.from(await file.arrayBuffer())
+          const lang = form.get('language') ? String(form.get('language')).trim() || null : null
+          const modelField = form.get('model') ? String(form.get('model')).trim() : ''
+          const explicitPack = form.get('modelId')
+            ? String(form.get('modelId')).trim()
+            : form.get('pack')
+              ? String(form.get('pack')).trim()
+              : ''
+          const slashPack =
+            modelField.includes('/')
+              ? modelField.split('/')[1].trim()
+              : ''
+          const packId =
+            explicitPack ||
+            (slashPack && slashPack.toLowerCase() !== tinyAlias.toLowerCase() && slashPack.toLowerCase() !== 'tinyasr-local' && slashPack.toLowerCase() !== 'tinyasr'
+              ? slashPack
+              : null)
+          const responseFormat = String(form.get('response_format') || 'json').trim().toLowerCase()
+          const out = await transcribeWithTinyasr({
+            audioBuffer,
+            filename: file.name,
+            language: lang,
+            modelId: packId,
+          })
+
+          // Compute billing cost from Pipe Models output price ($/sec audio)
+          const isFreePipe = pipeRow && Number(pipeRow.isFree) === 1
+          const outRatePerSec = isFreePipe
+            ? 0
+            : Number(pipeRow?.forShowOutputPrice ?? pipeRow?.originalOutputPrice ?? (tinyCfg.pricePerMinuteUsd || 0) / 60) || 0
+          const costUsd = Math.max(0, (out.duration || 0) * outRatePerSec)
+          const costMicros = Math.round(costUsd * 1_000_000)
+
+          const respHeaders: Record<string, string> = {
+            ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),
+            'X-Provider': 'built-in',
+            'X-Model': out.model,
+            'X-Pack-Id': out.packId,
+            'X-Cost-Micros': String(costMicros),
+          }
+
+          if (responseFormat === 'text') {
+            return new Response(out.text || '', {
+              status: 200,
+              headers: { ...respHeaders, 'Content-Type': 'text/plain; charset=utf-8' },
+            })
+          }
+
+          if (responseFormat === 'srt' || responseFormat === 'vtt') {
+            const fmtTs = (sec: number, sep: string) => {
+              const s = Math.max(0, sec || 0)
+              const h = Math.floor(s / 3600)
+              const m = Math.floor((s % 3600) / 60)
+              const rem = Math.floor(s % 60)
+              const ms = Math.round((s - Math.floor(s)) * 1000)
+              return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}${sep}${String(ms).padStart(3, '0')}`
+            }
+            const sep = responseFormat === 'vtt' ? '.' : ','
+            const wordList = Array.isArray(out.words) ? out.words : []
+            const cues: Array<{ start: number; end: number; text: string }> = []
+            if (wordList.length > 0) {
+              let buf: typeof wordList = []
+              for (const w of wordList) {
+                buf.push(w)
+                const wt = String(w.text || '')
+                if (buf.length >= 8 || /[.!?\n؟۔]$/.test(wt)) {
+                  const start = Number(buf[0]?.start ?? 0)
+                  const end = Number(buf[buf.length - 1]?.end ?? start + 1)
+                  const cueText = buf
+                    .map((bw, bi) => (bi > 0 && !bw.join && !String(bw.text).startsWith('\n') ? ' ' : '') + String(bw.text))
+                    .join('')
+                    .trim()
+                  if (cueText) cues.push({ start, end: Math.max(end, start + 0.1), text: cueText })
+                  buf = []
+                }
+              }
+              if (buf.length > 0) {
+                const start = Number(buf[0]?.start ?? 0)
+                const end = Number(buf[buf.length - 1]?.end ?? out.duration ?? start + 1)
+                const cueText = buf
+                  .map((bw, bi) => (bi > 0 && !bw.join && !String(bw.text).startsWith('\n') ? ' ' : '') + String(bw.text))
+                  .join('')
+                  .trim()
+                if (cueText) cues.push({ start, end: Math.max(end, start + 0.1), text: cueText })
+              }
+            } else if (out.text) {
+              cues.push({ start: 0, end: Math.max(0.5, out.duration || 1), text: out.text })
+            }
+            const bodyText =
+              (responseFormat === 'vtt' ? 'WEBVTT\n\n' : '') +
+              cues.map((c, idx) => `${idx + 1}\n${fmtTs(c.start, sep)} --> ${fmtTs(c.end, sep)}\n${c.text}\n`).join('\n')
+            return new Response(bodyText, {
+              status: 200,
+              headers: {
+                ...respHeaders,
+                'Content-Type': responseFormat === 'vtt' ? 'text/vtt; charset=utf-8' : 'text/plain; charset=utf-8',
+              },
+            })
+          }
+
+          return json(
+            {
+              ...(responseFormat === 'verbose_json' ? { task: 'transcribe' } : {}),
+              text: out.text,
+              language: out.language,
+              detected_language: out.detectedLanguage,
+              duration: out.duration,
+              gen_s: out.genSeconds,
+              rt: out.rt,
+              costMicros,
+              words: out.words,
+              model: out.model,
+              packId: out.packId,
+            },
+            200,
+            respHeaders,
+          )
+        } catch (err) {
+          return json(
+            { error: { message: err instanceof Error ? err.message : String(err), type: 'tinyasr_error' } },
+            503
+          )
+        }
+      }
+
       if (!baseUrl && !isBuiltinPokkaSpeech) {
         const respHdrs = isPlaygroundDebug
           ? { ...verifyHeaders, 'X-Status': 'no_upstream_baseurl' }
@@ -9080,6 +9263,66 @@ Bun.serve({
           return json(data, st)
         } catch (err) {
           return json({ error: `Pokka worker not loaded. Load Pokka in Media Providers → TTS first.` }, 503)
+        }
+      }
+    }
+
+    // ── Built-in TinyASR STT management routes ──────────────────────────
+    if (pathname.startsWith('/api/media-providers/builtin/tinyasr')) {
+      const sub = pathname.slice('/api/media-providers/builtin/tinyasr'.length)
+      if (sub === '/status' && method === 'GET') {
+        return json(getTinyasrStatus())
+      }
+      if (sub === '/logs' && method === 'GET') {
+        return json(getTinyasrLogs())
+      }
+      if (sub === '/config' && method === 'GET') {
+        return json({ ok: true, config: loadTinyasrConfig() })
+      }
+      if (sub === '/config' && (method === 'POST' || method === 'PUT')) {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json({ ok: true, config: saveTinyasrConfig(body) })
+      }
+      if (sub === '/install' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(await triggerTinyasrInstall(body.downloadHelpers !== false))
+      }
+      if (sub === '/load' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(loadTinyasrRuntime(Array.isArray(body.models) ? body.models : undefined))
+      }
+      if (sub === '/unload' && method === 'POST') {
+        return json(unloadTinyasrRuntime())
+      }
+      if (sub === '/models/download' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(await downloadTinyasrAsset(String(body.id || '')))
+      }
+      if (sub === '/models/delete' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(deleteTinyasrAsset(String(body.id || '')))
+      }
+      if (sub === '/models/load' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(toggleTinyasrModelLoaded(String(body.id || ''), true))
+      }
+      if (sub === '/models/unload' && method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, any>
+        return json(toggleTinyasrModelLoaded(String(body.id || ''), false))
+      }
+      if (sub === '/test' && method === 'POST') {
+        try {
+          const form = await req.formData()
+          const file = form.get('file')
+          if (!(file instanceof File)) {
+            return json({ ok: false, error: 'Missing audio file' }, 400)
+          }
+          const audioBuffer = Buffer.from(await file.arrayBuffer())
+          const lang = form.get('language') ? String(form.get('language')) : null
+          const modelId = form.get('modelId') ? String(form.get('modelId')) : null
+          return json(await transcribeWithTinyasr({ audioBuffer, filename: file.name, language: lang, modelId }))
+        } catch (err) {
+          return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400)
         }
       }
     }
@@ -13826,8 +14069,18 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           rawProv.toLowerCase() === 'pokka' ||
           rawMod.toLowerCase() === 'spoken-tts-25' ||
           rawMod.toLowerCase().startsWith('pokka/')
-        const prov = isBuiltinTts ? 'built-in' : rawProv
-        const modKey = isBuiltinTts ? 'spoken-tts-25' : rawMod.includes('/') ? rawMod : `${prov}/${rawMod}`
+        const isBuiltinStt =
+          rawProv.toLowerCase() === 'tinyasr' ||
+          rawMod.toLowerCase() === 'tinyasr-local' ||
+          rawMod.toLowerCase().startsWith('tinyasr/')
+        const prov = isBuiltinTts || isBuiltinStt ? 'built-in' : rawProv
+        const modKey = isBuiltinTts
+          ? 'spoken-tts-25'
+          : isBuiltinStt
+            ? 'tinyasr-local'
+            : rawMod.includes('/')
+              ? rawMod
+              : `${prov}/${rawMod}`
         const kId = String(r.apiKeyId || 'manual')
 
         totalRequests++
@@ -14231,8 +14484,18 @@ table{border-collapse:collapse;width:100%}td{padding:6px 0;vertical-align:top}td
           rawProv.toLowerCase() === 'pokka' ||
           rawMod.toLowerCase() === 'spoken-tts-25' ||
           rawMod.toLowerCase().startsWith('pokka/')
-        const prov = isBuiltinTts ? 'built-in' : rawProv
-        const modKey = isBuiltinTts ? 'spoken-tts-25' : rawMod.includes('/') ? rawMod : `${prov}/${rawMod}`
+        const isBuiltinStt =
+          rawProv.toLowerCase() === 'tinyasr' ||
+          rawMod.toLowerCase() === 'tinyasr-local' ||
+          rawMod.toLowerCase().startsWith('tinyasr/')
+        const prov = isBuiltinTts || isBuiltinStt ? 'built-in' : rawProv
+        const modKey = isBuiltinTts
+          ? 'spoken-tts-25'
+          : isBuiltinStt
+            ? 'tinyasr-local'
+            : rawMod.includes('/')
+              ? rawMod
+              : `${prov}/${rawMod}`
         totalRequests++
         if (isErr) totalErrors++
         promptTokens += pTok

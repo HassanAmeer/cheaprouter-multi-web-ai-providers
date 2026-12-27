@@ -90,8 +90,10 @@
       s.includes('spoken-tts-25') ||
       s.includes('spoken-tts') ||
       s.includes('pokka') ||
+      s.includes('tinyasr') ||
       s.includes('tts-1') ||
-      /\btts\b/.test(s)
+      /\btts\b/.test(s) ||
+      /\bstt\b/.test(s)
     )
   }
 

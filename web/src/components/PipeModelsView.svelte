@@ -826,10 +826,18 @@
 
   function isTtsModel(item: CurationModelItem): boolean {
     const caps = item.capabilities && typeof item.capabilities === 'object' ? item.capabilities : null
-    if (caps && (caps.tts === true || caps.billingMode === 'tts' || caps.outputUnit === 'second')) return true
+    if (caps && (caps.tts === true || caps.stt === true || caps.billingMode === 'tts' || caps.billingMode === 'stt' || caps.outputUnit === 'second')) return true
     const pid = String(item.providerId || '').toLowerCase()
     const mid = String(item.originalModelId || '').toLowerCase()
-    return pid === 'pokka' || mid === 'spoken-tts-25' || mid === 'tts-1' || mid.includes('pokka')
+    return (
+      pid === 'pokka' ||
+      mid === 'spoken-tts-25' ||
+      mid === 'tts-1' ||
+      mid.includes('pokka') ||
+      pid === 'tinyasr' ||
+      mid === 'tinyasr-local' ||
+      mid.includes('tinyasr')
+    )
   }
 
   async function toggleFreePaid(item: CurationModelItem) {
@@ -1360,8 +1368,8 @@
                 </span>
               </button>
 
-              <!-- Provider Pill (hidden for spoken-tts-25 built-in TTS model) -->
-              {#if String(item.providerId || '').toLowerCase() !== 'pokka' && String(item.originalModelId || '').toLowerCase() !== 'spoken-tts-25'}
+              <!-- Provider Pill (hidden for built-in TTS/STT models) -->
+              {#if String(item.providerId || '').toLowerCase() !== 'pokka' && String(item.originalModelId || '').toLowerCase() !== 'spoken-tts-25' && String(item.providerId || '').toLowerCase() !== 'tinyasr' && String(item.originalModelId || '').toLowerCase() !== 'tinyasr-local'}
                 <span class="rounded-full border border-[#32274c] bg-[#241b38] px-2.5 py-0.5 text-[11px] font-medium text-[#a397bf]">
                   {item.providerName || item.providerId}
                 </span>

@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     port: 5178,
     proxy: {
-      '/api/tts': 'http://localhost:8090',
+      '/api': 'http://localhost:8090',
     },
   },
 })

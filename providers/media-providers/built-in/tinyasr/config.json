@@ -1,0 +1,15 @@
+{
+  "modelAlias": "tinyasr-local",
+  "displayName": "TinyASR (Built-in)",
+  "defaultLang": "ur",
+  "autoDetectLang": true,
+  "useParagraphs": true,
+  "threads": 2,
+  "maxRamMB": 512,
+  "maxLoadedModels": 4,
+  "maxQueueSize": 16,
+  "beam": 4,
+  "pricePerMinuteUsd": 0,
+  "allowedLanguages": [],
+  "preloadModels": []
+}

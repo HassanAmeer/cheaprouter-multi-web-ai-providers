@@ -260,6 +260,9 @@
       m.startsWith('spoken-tts') ||
       m === 'pokka' ||
       m.startsWith('pokka/') ||
+      m === 'tinyasr-local' ||
+      m === 'tinyasr' ||
+      m.startsWith('tinyasr/') ||
       m === 'tts-1' ||
       m.endsWith('/tts-1')
     )

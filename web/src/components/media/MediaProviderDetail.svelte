@@ -15,6 +15,7 @@
   import TtsExampleCard from './TtsExampleCard.svelte'
   import SttExampleCard from './SttExampleCard.svelte'
   import PokkaBuiltinPanel from './PokkaBuiltinPanel.svelte'
+  import TinyasrBuiltinPanel from './TinyasrBuiltinPanel.svelte'
 
   interface Props {
     provider: ProviderCatalogItem
@@ -666,7 +667,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-3">
           <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight text-text-main">{provider.name}</h1>
-          {#if (provider.notice?.apiKeyUrl || provider.website) && provider.id !== 'pokka'}
+          {#if (provider.notice?.apiKeyUrl || provider.website) && provider.id !== 'pokka' && provider.id !== 'tinyasr'}
             <a
               href={provider.notice?.apiKeyUrl || provider.website}
               target="_blank"
@@ -680,7 +681,7 @@
           <!-- Media tabs never mount the Providers view, so without a toggle
                here the masking applied elsewhere is unreachable from the
                seven tabs that mount this component. -->
-          {#if provider.id !== 'pokka'}
+          {#if provider.id !== 'pokka' && provider.id !== 'tinyasr'}
             <button
               type="button"
               onclick={() => emailPrivacy.toggle()}
@@ -707,7 +708,7 @@
   </div>
 
   <!-- 2. Notice Banner (Free tier / sign up) -->
-  {#if provider.notice?.text && provider.id !== 'pokka'}
+  {#if provider.notice?.text && provider.id !== 'pokka' && provider.id !== 'tinyasr'}
     <div class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center">
       <span class="material-symbols-outlined text-[16px] text-blue-500 shrink-0">info</span>
       <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-600 dark:text-blue-400">{provider.notice.text}</p>
@@ -728,9 +729,12 @@
   {#if provider.id === 'pokka' && kind === 'tts'}
     <PokkaBuiltinPanel />
   {/if}
-  {#if provider.noAuth && provider.id !== 'pokka'}
+  {#if provider.id === 'tinyasr' && kind === 'stt'}
+    <TinyasrBuiltinPanel />
+  {/if}
+  {#if provider.noAuth && provider.id !== 'pokka' && provider.id !== 'tinyasr'}
     <NoAuthProxyCard providerId={provider.id} />
-  {:else if provider.id !== 'pokka'}
+  {:else if provider.id !== 'pokka' && provider.id !== 'tinyasr'}
     <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <h2 class="text-lg font-semibold text-text-main">Connections</h2>
@@ -851,7 +855,7 @@
   {/if}
 
   <!-- 4. Models Card (for kinds that have models) -->
-  {#if kind !== 'tts' && kind !== 'webSearch' && kind !== 'webFetch'}
+  {#if kind !== 'tts' && kind !== 'webSearch' && kind !== 'webFetch' && provider.id !== 'tinyasr'}
     <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
       <div class="flex items-center justify-between mb-4">
         <h2 class="text-lg font-semibold text-text-main">Models — {kind.toUpperCase()}</h2>
@@ -913,7 +917,7 @@
   {/if}
 
   <!-- 5. Config Card -->
-  {#if (configRows.length > 0 || provider.notice?.text) && provider.id !== 'pokka'}
+  {#if (configRows.length > 0 || provider.notice?.text) && provider.id !== 'pokka' && provider.id !== 'tinyasr'}
     <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
       <div class="flex items-center justify-between mb-3">
         <h2 class="text-lg font-semibold text-text-main">{kindTitle} Config</h2>
@@ -964,8 +968,10 @@
     <TtsExampleCard providerId={provider.id} {apiKeys} {connections} />
   {:else if kind === 'tts' && provider.id === 'pokka'}
     <!-- Pokka uses its built-in panel + RightSheet for editing and testing -->
-  {:else if kind === 'stt'}
+  {:else if kind === 'stt' && provider.id !== 'tinyasr'}
     <SttExampleCard providerId={provider.id} {apiKeys} {connections} />
+  {:else if kind === 'stt' && provider.id === 'tinyasr'}
+    <!-- TinyASR uses its built-in panel for setup, analytics, editing, and live testing -->
   {:else}
     <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
     <h2 class="text-lg font-semibold text-text-main mb-4">Example</h2>

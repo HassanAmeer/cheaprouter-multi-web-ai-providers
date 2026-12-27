@@ -328,6 +328,34 @@ export function resolveModelPickerGroups(
     }
   }
 
+  // 4. Built-in STT (TinyASR local engine) — always available without an API key connection
+  if (
+    !seenGroupIds.has('tinyasr') &&
+    (projectAllowedProviders === null || projectAllowedProviders.has('tinyasr'))
+  ) {
+    const disabledTinyasr = new Set((extras.disabledModels || {}).tinyasr || [])
+    const tinyasrModels: PickerModel[] = [
+      { id: 'tinyasr-local', name: 'tinyasr-local', value: 'tinyasr-local' },
+    ]
+      .filter((m) => !disabledTinyasr.has(m.id))
+      .map((m) => ({
+        ...m,
+        caps: { vision: false, audioInput: true, reasoning: false },
+      }))
+
+    if (tinyasrModels.length > 0) {
+      seenGroupIds.add('tinyasr')
+      groups.push({
+        id: 'tinyasr',
+        name: 'Built-in STT',
+        color: '#0ea5e9',
+        providerId: 'tinyasr',
+        providerLabel: '',
+        models: tinyasrModels,
+      })
+    }
+  }
+
   return groups
 }
 

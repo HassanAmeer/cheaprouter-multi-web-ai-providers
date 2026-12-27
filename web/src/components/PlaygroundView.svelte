@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { getWebsiteScope } from '../lib/websiteScope.svelte'
   import { api, type APIKey, type CurationModelItem, type Plan, type ResellerUser } from '../api/client'
   import { fmtTokens } from '../lib/compactNumber'
+  import { PROVIDER_CATALOG, loadProviderCatalog } from '../lib/providers'
+  import CustomSelect, { type SelectOption } from '../lib/ui/CustomSelect.svelte'
   import {
     SPOKEN_TTS_LANGUAGES,
     SPOKEN_TTS_LANGUAGE_NAMES,
@@ -154,12 +156,67 @@
     }
   })
 
-  // STT Studio state
+  // STT Studio state (mirrors TinyASR Use tab, connected via user API key)
+  interface SttPackMeta {
+    id: string
+    label: string
+    languages: string[]
+    installed: boolean
+    loaded?: boolean
+    featured?: boolean
+  }
+
+  const STT_LANG_NAMES: Record<string, string> = {
+    ur: 'Urdu', en: 'English', hi: 'Hindi', ar: 'Arabic', ru: 'Russian', uk: 'Ukrainian',
+    fa: 'Persian (Farsi)', mr: 'Marathi', tr: 'Turkish', az: 'Azerbaijani', bn: 'Bengali',
+    pa: 'Punjabi', gu: 'Gujarati', si: 'Sinhala', or: 'Odia', as: 'Assamese',
+    ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', es: 'Spanish', it: 'Italian',
+    pt: 'Portuguese', fr: 'French', de: 'German', zh: 'Chinese (Simplified)', 'zh-TW': 'Chinese (Traditional)',
+    yue: 'Cantonese', ja: 'Japanese', ko: 'Korean', id: 'Indonesian', ms: 'Malay',
+    vi: 'Vietnamese', th: 'Thai', lo: 'Lao', my: 'Burmese', km: 'Khmer',
+    pl: 'Polish', cs: 'Czech', sk: 'Slovak', nl: 'Dutch', sv: 'Swedish',
+    no: 'Norwegian', da: 'Danish', is: 'Icelandic', af: 'Afrikaans', hu: 'Hungarian',
+    fi: 'Finnish', et: 'Estonian', bg: 'Bulgarian', sr: 'Serbian', hr: 'Croatian',
+    bs: 'Bosnian', sl: 'Slovenian', mk: 'Macedonian', ro: 'Romanian', sq: 'Albanian',
+    el: 'Greek', he: 'Hebrew', be: 'Belarusian', lt: 'Lithuanian', lv: 'Latvian',
+    ka: 'Georgian', hy: 'Armenian', uz: 'Uzbek', kk: 'Kazakh', ky: 'Kyrgyz',
+    tg: 'Tajik', tk: 'Turkmen', tt: 'Tatar', ba: 'Bashkir', ku: 'Kurdish',
+    am: 'Amharic', mn: 'Mongolian',
+  }
+  const STT_POPULAR_LANGS = ['ur', 'en', 'hi', 'ar', 'ru', 'fa', 'tr', 'bn', 'pa', 'es', 'fr', 'de', 'zh']
+
+  let sttPacks = $state<SttPackMeta[]>([])
+  let sttPacksLoaded = $state(false)
+  let sttShowPayload = $state(false)
+  let sttShowAdvanced = $state(false)
+  let sttUsageTotals = $state({ inputSec: 0, words: 0, requests: 0, costUsd: 0 })
+
+  // Step 1: Live Streaming Dictation state
+  let sttStreamLang = $state('')
+  let sttStreamModelId = $state('')
+  let sttStreamActive = $state(false)
+  let sttStreamBusy = $state(false)
+  let sttStreamText = $state('')
+  let sttStreamStatus = $state('')
+  let sttStreamErr = $state('')
+  let sttStreamElapsed = $state(0)
+  let sttStreamCopied = $state(false)
+  let sttStreamAudioCtx: AudioContext | null = null
+  let sttStreamSource: MediaStreamAudioSourceNode | null = null
+  let sttStreamProcessor: ScriptProcessorNode | null = null
+  let sttStreamMic: MediaStream | null = null
+  let sttStreamPcmBuffer: Float32Array[] = []
+  let sttStreamChunkTimer: ReturnType<typeof setInterval> | null = null
+  let sttStreamClockTimer: ReturnType<typeof setInterval> | null = null
+  let sttStreamInFlight = false
+
+  // Step 2: Audio File / Clip Test state
   let sttFile = $state<File | null>(null)
+  let sttFileInputEl = $state<HTMLInputElement | null>(null)
   let sttPreviewUrl = $state('')
   let sttLanguage = $state('')
+  let sttModelId = $state('')
   let sttFormat = $state<'json' | 'text' | 'verbose_json' | 'srt' | 'vtt'>('json')
-  let sttFormatDropdownOpen = $state(false)
   let sttPrompt = $state('')
   let sttTemp = $state(0)
   let sttRunning = $state(false)
@@ -168,6 +225,15 @@
   let sttError = $state('')
   let sttOutputText = $state('')
   let sttOutputRaw = $state('')
+  let sttResultMeta = $state<{
+    language?: string
+    detectedLanguage?: string | null
+    packId?: string
+    duration?: number
+    genSeconds?: number
+    rt?: number
+    costUsd?: number
+  } | null>(null)
   let sttCopied = $state(false)
   let sttRecording = $state(false)
   let sttRecordSec = $state(0)
@@ -183,6 +249,123 @@
     { value: 'vtt', label: 'WebVTT', desc: 'Web video caption format' },
   ]
 
+  const sttFormatSelectOptions: SelectOption[] = STT_FORMAT_OPTIONS.map((o) => ({
+    value: o.value,
+    label: o.label,
+    hint: o.desc,
+  }))
+
+  const sttLanguageOptions = $derived.by((): SelectOption[] => {
+    const codes = new Set<string>(STT_POPULAR_LANGS)
+    for (const key of Object.keys(STT_LANG_NAMES)) codes.add(key)
+    for (const p of sttPacks) {
+      for (const l of p.languages) codes.add(l)
+    }
+    const ordered = Array.from(codes).sort((a, b) => {
+      const ia = STT_POPULAR_LANGS.indexOf(a)
+      const ib = STT_POPULAR_LANGS.indexOf(b)
+      if (ia !== -1 && ib !== -1) return ia - ib
+      if (ia !== -1) return -1
+      if (ib !== -1) return 1
+      return (STT_LANG_NAMES[a] || a).localeCompare(STT_LANG_NAMES[b] || b)
+    })
+    return [
+      { value: '', label: 'Auto-detect (TinyLID / API)' },
+      ...ordered.map((code) => ({
+        value: code,
+        label: `${STT_LANG_NAMES[code] || code} (${code})`,
+      })),
+    ]
+  })
+
+  const sttPackOptions = $derived.by((): SelectOption[] => {
+    const sorted = [...sttPacks].sort(
+      (a, b) => Number(b.installed) - Number(a.installed) || Number(Boolean(b.featured)) - Number(Boolean(a.featured)),
+    )
+    return [
+      { value: '', label: 'Auto-select best pack' },
+      ...sorted.map((p) => ({
+        value: p.id,
+        label: `${p.installed ? '✓ ' : ''}${p.label} (${p.id})`,
+      })),
+    ]
+  })
+
+  const sttBuiltPayloadPreview = $derived.by(() => ({
+    endpoint: 'POST /v1/audio/transcriptions',
+    auth: apiKey.trim() ? `Bearer ${apiKey.trim().slice(0, 8)}••••${apiKey.trim().slice(-4)}` : '(missing API key)',
+    model: model || 'tinyasr-local',
+    language: sttLanguage || 'auto',
+    ...(sttModelId ? { modelId: sttModelId } : {}),
+    response_format: sttFormat,
+    ...(sttPrompt.trim() ? { prompt: sttPrompt.trim() } : {}),
+    ...(sttTemp > 0 ? { temperature: sttTemp } : {}),
+    file: sttFile ? { name: sttFile.name, sizeBytes: sttFile.size, type: sttFile.type } : '(select or record audio)',
+  }))
+
+  function sttFloatToWav16k(samples: Float32Array, sampleRate: number): File {
+    let data = samples
+    if (sampleRate !== 16000 && samples.length > 0) {
+      const ratio = sampleRate / 16000
+      const targetLen = Math.max(1, Math.round(samples.length / ratio))
+      const out = new Float32Array(targetLen)
+      for (let i = 0; i < targetLen; i++) {
+        const src = i * ratio
+        const idx = Math.floor(src)
+        const frac = src - idx
+        const a = samples[idx] ?? 0
+        const b = samples[Math.min(idx + 1, samples.length - 1)] ?? a
+        out[i] = a + (b - a) * frac
+      }
+      data = out
+    }
+    const buf = new ArrayBuffer(44 + data.length * 2)
+    const view = new DataView(buf)
+    const ws = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i))
+    }
+    ws(0, 'RIFF')
+    view.setUint32(4, 36 + data.length * 2, true)
+    ws(8, 'WAVE')
+    ws(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true)
+    view.setUint16(22, 1, true)
+    view.setUint32(24, 16000, true)
+    view.setUint32(28, 32000, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    ws(36, 'data')
+    view.setUint32(40, data.length * 2, true)
+    for (let i = 0; i < data.length; i++) {
+      const s = Math.max(-1, Math.min(1, data[i]))
+      view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+    }
+    return new File([buf], 'stream-chunk.wav', { type: 'audio/wav' })
+  }
+
+  async function sttConvertToWav16k(blob: Blob): Promise<File> {
+    const arr = await blob.arrayBuffer()
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    const ctx = new AudioCtx()
+    try {
+      const decoded = await ctx.decodeAudioData(arr)
+      const targetRate = 16000
+      const targetLen = Math.max(1, Math.round(decoded.duration * targetRate))
+      const offline = new OfflineAudioContext(1, targetLen, targetRate)
+      const src = offline.createBufferSource()
+      src.buffer = decoded
+      src.connect(offline.destination)
+      src.start(0)
+      const rendered = await offline.startRendering()
+      const samples = rendered.getChannelData(0)
+      const file = sttFloatToWav16k(samples, targetRate)
+      return new File([file], 'audio-16k.wav', { type: 'audio/wav' })
+    } finally {
+      await ctx.close().catch(() => {})
+    }
+  }
+
   function setSttFile(f: File | null) {
     if (sttPreviewUrl) {
       URL.revokeObjectURL(sttPreviewUrl)
@@ -191,6 +374,181 @@
     sttFile = f
     if (f) {
       sttPreviewUrl = URL.createObjectURL(f)
+    }
+  }
+
+  async function handleSttFileSelect(ev: Event) {
+    const input = ev.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    sttError = ''
+    try {
+      const wavFile = file.name.toLowerCase().endsWith('.wav') ? file : await sttConvertToWav16k(file)
+      setSttFile(wavFile)
+    } catch {
+      setSttFile(file)
+    }
+  }
+
+  async function flushSttStreamChunk(force = false) {
+    if (sttStreamInFlight && !force) return
+    if (sttStreamPcmBuffer.length === 0) return
+    const totalLen = sttStreamPcmBuffer.reduce((s, a) => s + a.length, 0)
+    if (totalLen < 4000 && !force) return
+    const merged = new Float32Array(totalLen)
+    let off = 0
+    for (const chunk of sttStreamPcmBuffer) {
+      merged.set(chunk, off)
+      off += chunk.length
+    }
+    sttStreamPcmBuffer = []
+    const sr = sttStreamAudioCtx?.sampleRate || 16000
+    const wavFile = sttFloatToWav16k(merged, sr)
+
+    saveKey()
+    const key = apiKey.trim()
+    const sttPath = '/v1/audio/transcriptions'
+    const fd = new FormData()
+    fd.append('model', model)
+    fd.append('file', wavFile)
+    fd.append('response_format', 'json')
+    if (sttStreamLang.trim()) fd.append('language', sttStreamLang.trim())
+    if (sttStreamModelId.trim()) fd.append('modelId', sttStreamModelId.trim())
+
+    lastRequestDump = JSON.stringify(
+      {
+        method: 'POST',
+        url: typeof window !== 'undefined' ? `${window.location.origin}${sttPath}` : sttPath,
+        mode: 'live_stream_chunk',
+        model,
+        language: sttStreamLang.trim() || 'auto',
+        ...(sttStreamModelId.trim() ? { modelId: sttStreamModelId.trim() } : {}),
+        file: { name: wavFile.name, size: wavFile.size, type: wavFile.type },
+        headers: {
+          ...(key ? { Authorization: `Bearer ${key.slice(0, 8)}••••${key.slice(-4)}` } : {}),
+        },
+      },
+      null,
+      2,
+    )
+
+    const started = performance.now()
+    sttStreamInFlight = true
+    sttStreamBusy = true
+    sttStreamStatus = 'Transcribing via API…'
+    try {
+      const res = await fetch(sttPath, {
+        method: 'POST',
+        headers: {
+          ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          'X-Gateway-Debug': '1',
+          ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+          ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+        },
+        body: fd,
+      })
+      lastStatus = res.status
+      const hdrs: Array<{ name: string; value: string }> = []
+      res.headers.forEach((value, name) => hdrs.push({ name, value }))
+      lastHeadersList = hdrs.sort((a, b) => a.name.localeCompare(b.name))
+      const rawText = await res.text().catch(() => '')
+      let data: Record<string, unknown> | null = null
+      try { data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null } catch { data = null }
+      const totalMs = Math.round(performance.now() - started)
+      lastLatencyMs = totalMs
+      lastResponseDump = data ? JSON.stringify(data, null, 2) : rawText
+      if (!res.ok) {
+        const errObj = (data?.error as Record<string, unknown> | undefined) || null
+        throw new Error(String(errObj?.message || rawText || `HTTP ${res.status}`))
+      }
+      const chunkText = String(data?.text ?? '').trim()
+      if (chunkText) {
+        sttStreamText = sttStreamText ? `${sttStreamText} ${chunkText}` : chunkText
+      }
+      const dur = Number(data?.duration) || 0
+      const genS = Number(data?.gen_s) || totalMs / 1000
+      const rt = Number(data?.rt) || (dur > 0 ? Number((genS / dur).toFixed(2)) : 0)
+      const costUsd = (Number(data?.costMicros) || 0) / 1_000_000
+      const wordCount = chunkText ? chunkText.split(/\s+/).length : 0
+      sttUsageTotals = {
+        inputSec: Math.round((sttUsageTotals.inputSec + dur) * 10) / 10,
+        words: sttUsageTotals.words + wordCount,
+        requests: sttUsageTotals.requests + 1,
+        costUsd: sttUsageTotals.costUsd + costUsd,
+      }
+      sttStreamStatus = `Live API · ${data?.language || sttStreamLang || 'auto'} · ${genS.toFixed(2)}s${rt ? ` (${rt}× RT)` : ''}`
+      sttStreamErr = ''
+    } catch (e) {
+      sttStreamErr = e instanceof Error ? e.message : String(e)
+      sttStreamStatus = 'Error'
+    } finally {
+      sttStreamInFlight = false
+      sttStreamBusy = false
+    }
+  }
+
+  async function stopSttLiveStream(flush = true) {
+    if (!sttStreamActive && !sttStreamAudioCtx && !sttStreamMic) return
+    sttStreamActive = false
+    if (sttStreamChunkTimer) { clearInterval(sttStreamChunkTimer); sttStreamChunkTimer = null }
+    if (sttStreamClockTimer) { clearInterval(sttStreamClockTimer); sttStreamClockTimer = null }
+    sttStreamProcessor?.disconnect()
+    sttStreamSource?.disconnect()
+    sttStreamMic?.getTracks().forEach((t) => t.stop())
+    if (flush && sttStreamPcmBuffer.length > 0) {
+      sttStreamStatus = 'Finishing final chunk…'
+      await flushSttStreamChunk(true)
+    }
+    await sttStreamAudioCtx?.close().catch(() => {})
+    sttStreamAudioCtx = null
+    sttStreamProcessor = null
+    sttStreamSource = null
+    sttStreamMic = null
+    if (!sttStreamErr && flush) sttStreamStatus = 'Stopped'
+  }
+
+  async function toggleSttLiveStream() {
+    if (sttStreamActive) {
+      await stopSttLiveStream(true)
+      return
+    }
+    sttStreamErr = ''
+    sttStreamStatus = 'Requesting microphone…'
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      sttStreamMic = await navigator.mediaDevices.getUserMedia({ audio: true })
+      sttStreamAudioCtx = new AudioCtx()
+      sttStreamSource = sttStreamAudioCtx.createMediaStreamSource(sttStreamMic)
+      sttStreamProcessor = sttStreamAudioCtx.createScriptProcessor(4096, 1, 1)
+      sttStreamPcmBuffer = []
+      sttStreamProcessor.onaudioprocess = (ev) => {
+        if (!sttStreamActive) return
+        const input = ev.inputBuffer.getChannelData(0)
+        sttStreamPcmBuffer.push(new Float32Array(input))
+      }
+      sttStreamSource.connect(sttStreamProcessor)
+      sttStreamProcessor.connect(sttStreamAudioCtx.destination)
+
+      sttStreamElapsed = 0
+      sttStreamActive = true
+      sttStreamStatus = 'Listening… speak now'
+      sttStreamClockTimer = setInterval(() => { sttStreamElapsed += 1 }, 1000)
+      sttStreamChunkTimer = setInterval(() => { void flushSttStreamChunk(false) }, 2600)
+    } catch (e) {
+      sttStreamErr = `Mic error: ${e instanceof Error ? e.message : String(e)}`
+      sttStreamStatus = ''
+      sttStreamActive = false
+    }
+  }
+
+  async function copySttStreamText() {
+    if (!sttStreamText) return
+    try {
+      await navigator.clipboard.writeText(sttStreamText)
+      sttStreamCopied = true
+      setTimeout(() => { sttStreamCopied = false }, 1500)
+    } catch {
+      sttStreamErr = 'Could not copy transcript.'
     }
   }
 
@@ -208,7 +566,7 @@
       rec.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) sttRecordChunks.push(ev.data)
       }
-      rec.onstop = () => {
+      rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop())
         if (sttRecordTimer) {
           clearInterval(sttRecordTimer)
@@ -216,16 +574,20 @@
         }
         sttRecording = false
         const blob = new Blob(sttRecordChunks, { type: rec.mimeType || 'audio/webm' })
-        const ext = (rec.mimeType || '').includes('ogg') ? 'ogg' : 'webm'
-        const file = new File([blob], `recording-${Date.now()}.${ext}`, { type: blob.type })
-        setSttFile(file)
+        try {
+          const wav = await sttConvertToWav16k(blob)
+          setSttFile(wav)
+        } catch {
+          const ext = (rec.mimeType || '').includes('ogg') ? 'ogg' : 'webm'
+          setSttFile(new File([blob], `recording-${Date.now()}.${ext}`, { type: blob.type }))
+        }
       }
       rec.start()
       sttRecording = true
       sttRecordSec = 0
       sttRecordTimer = setInterval(() => {
-        sttRecordSec = Math.round((sttRecordSec + 0.1) * 10) / 10
-      }, 100)
+        sttRecordSec = Math.round((sttRecordSec + 1))
+      }, 1000)
     } catch (e) {
       sttError = e instanceof Error ? e.message : 'Microphone access denied'
     }
@@ -233,7 +595,7 @@
 
   function copySttOutput() {
     if (!sttOutputText && !sttOutputRaw) return
-    void navigator.clipboard.writeText(sttOutputText || sttOutputRaw)
+    void navigator.clipboard.writeText(sttFormat === 'json' || sttFormat === 'text' ? (sttOutputText || sttOutputRaw) : sttOutputRaw)
     sttCopied = true
     setTimeout(() => (sttCopied = false), 1500)
   }
@@ -654,6 +1016,7 @@
     sttError = ''
     sttOutputText = ''
     sttOutputRaw = ''
+    sttResultMeta = null
     sttElapsedMs = 0
     const started = performance.now()
     const timer = setInterval(() => {
@@ -664,6 +1027,7 @@
     fd.append('model', model)
     fd.append('file', sttFile)
     if (sttLanguage.trim()) fd.append('language', sttLanguage.trim())
+    if (sttModelId.trim()) fd.append('modelId', sttModelId.trim())
     if (sttFormat) fd.append('response_format', sttFormat)
     if (sttPrompt.trim()) fd.append('prompt', sttPrompt.trim())
     if (sttTemp > 0) fd.append('temperature', String(sttTemp))
@@ -671,9 +1035,13 @@
       {
         method: 'POST',
         url: typeof window !== 'undefined' ? `${window.location.origin}${sttPath}` : sttPath,
+        headers: {
+          ...(key ? { Authorization: `Bearer ${key.slice(0, 8)}••••${key.slice(-4)}` } : {}),
+        },
         file: { name: sttFile.name, size: sttFile.size, type: sttFile.type },
         model,
         language: sttLanguage.trim() || 'auto',
+        ...(sttModelId.trim() ? { modelId: sttModelId.trim() } : {}),
         response_format: sttFormat,
         prompt: sttPrompt.trim() || undefined,
         temperature: sttTemp || undefined,
@@ -713,12 +1081,57 @@
         throw new Error(String(errObj?.message || rawText || `HTTP ${res.status}`))
       }
       sttOutputText = String(parsed?.text ?? rawText ?? '').trim()
+      const dur = Number(parsed?.duration) || 0
+      const genS = Number(parsed?.gen_s) || totalMs / 1000
+      const rt = Number(parsed?.rt) || (dur > 0 ? Number((genS / dur).toFixed(2)) : 0)
+      const costUsd = parsed?.costMicros !== undefined ? (Number(parsed.costMicros) || 0) / 1_000_000 : undefined
+      const hdrPack = res.headers.get('x-pack-id') || ''
+      sttResultMeta = {
+        language: parsed?.language ? String(parsed.language) : sttLanguage || 'auto',
+        detectedLanguage: parsed?.detected_language ? String(parsed.detected_language) : null,
+        packId: parsed?.packId ? String(parsed.packId) : (hdrPack || sttModelId || undefined),
+        duration: dur ? Number(dur.toFixed(2)) : undefined,
+        genSeconds: Number(genS.toFixed(2)),
+        rt: rt ? Number(rt.toFixed(2)) : undefined,
+        costUsd,
+      }
+      const wordCount = sttOutputText ? sttOutputText.split(/\s+/).length : 0
+      sttUsageTotals = {
+        inputSec: Math.round((sttUsageTotals.inputSec + dur) * 10) / 10,
+        words: sttUsageTotals.words + wordCount,
+        requests: sttUsageTotals.requests + 1,
+        costUsd: sttUsageTotals.costUsd + (costUsd || 0),
+      }
     } catch (e) {
       sttError = e instanceof Error ? e.message : String(e)
       sttLastGenMs = Math.round(performance.now() - started)
     } finally {
       clearInterval(timer)
       sttRunning = false
+    }
+  }
+
+  async function loadTinyasrPacksIfNeeded() {
+    if (sttPacksLoaded) return
+    sttPacksLoaded = true
+    try {
+      const res = await fetch('/api/media-providers/builtin/tinyasr/status', {
+        credentials: 'include',
+      })
+      if (!res.ok) return
+      const data = (await res.json().catch(() => null)) as { models?: Array<Record<string, unknown>> } | null
+      if (Array.isArray(data?.models)) {
+        sttPacks = data.models.map((m) => ({
+          id: String(m.id || ''),
+          label: String(m.label || m.id || ''),
+          languages: Array.isArray(m.languages) ? m.languages.map((l) => String(l)) : [],
+          installed: Boolean(m.installed),
+          loaded: Boolean(m.loaded),
+          featured: Boolean(m.featured),
+        })).filter((m) => m.id)
+      }
+    } catch {
+      // ignore pack list errors in playground
     }
   }
 
@@ -751,6 +1164,23 @@
   $effect(() => {
     if (isTtsMode) {
       void loadTtsClonesIfNeeded()
+    }
+    if (isSttMode) {
+      void loadTinyasrPacksIfNeeded()
+    } else if (sttStreamActive) {
+      void stopSttLiveStream(false)
+    }
+  })
+
+  onDestroy(() => {
+    void stopSttLiveStream(false)
+    if (sttRecordTimer) {
+      clearInterval(sttRecordTimer)
+      sttRecordTimer = null
+    }
+    if (sttPreviewUrl) {
+      URL.revokeObjectURL(sttPreviewUrl)
+      sttPreviewUrl = ''
     }
   })
   let selectedCapabilities = $state<string[]>(['text'])
@@ -786,22 +1216,90 @@
     { id: 'jailbreak', label: 'Jailbreak', icon: 'lock_open' },
   ] as const
 
-  function inferModelCapabilities(m: { id: string; name: string; rawCaps?: string[] }): string[] {
-    if (Array.isArray(m.rawCaps) && m.rawCaps.length > 0) {
-      return m.rawCaps
+  const CAPABILITY_IDS = new Set<string>(CAPABILITIES.map((c) => c.id))
+
+  function inferModelCapabilities(m: {
+    id: string
+    name: string
+    providerId?: string
+    rawCaps?: unknown
+  }): string[] {
+    let raw = m.rawCaps
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        raw = JSON.parse(raw)
+      } catch {
+        raw = null
+      }
     }
-    const hay = `${m.id} ${m.name}`.toLowerCase()
-    const caps = new Set<string>(['text'])
-    if (/(code|coder|codex|deepseek|sonnet|opus|grok|glm)/.test(hay)) caps.add('code')
-    if (/(reason|think|o1|o3|r1|grok-4|deepseek-v4)/.test(hay)) caps.add('reasoning')
-    if (/(vision|vl|4o|gemini|claude|grok-4)/.test(hay)) caps.add('vision')
+    if (Array.isArray(raw) && raw.length > 0) {
+      const parsed = raw
+        .map((c) => String(c || '').trim().toLowerCase())
+        .map((c) => (c === 'embedding' ? 'embedded' : c))
+        .filter((c) => CAPABILITY_IDS.has(c))
+      if (parsed.length > 0) return Array.from(new Set(parsed))
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const obj = raw as Record<string, unknown>
+      const out = new Set<string>()
+      for (const [k, v] of Object.entries(obj)) {
+        if (v !== true) continue
+        const key = k.trim().toLowerCase()
+        const mapped = key === 'embedding' ? 'embedded' : key
+        if (CAPABILITY_IDS.has(mapped)) out.add(mapped)
+      }
+      if (obj.billingMode === 'stt') out.add('stt')
+      if (obj.billingMode === 'tts') out.add('tts')
+      if (out.size > 0) return Array.from(out)
+    }
+
+    const pid = String(m.providerId || '').trim().toLowerCase()
+    const hay = `${pid} ${m.id} ${m.name}`.toLowerCase()
+    const caps = new Set<string>()
+
+    if (pid === 'tinyasr' || /(tinyasr|whisper|transcribe|\bstt\b|\basr\b)/.test(hay)) {
+      caps.add('stt')
+    }
+    if (pid === 'pokka' || /(pokka|spoken-tts|speech|voice|\btts\b)/.test(hay)) {
+      caps.add('tts')
+    }
     if (/(embed|embedding)/.test(hay)) caps.add('embedded')
-    if (/(tts|speech|voice)/.test(hay)) caps.add('tts')
-    if (/(stt|whisper|transcribe)/.test(hay)) caps.add('stt')
     if (/(image|dall|flux|midjourney|banana)/.test(hay)) caps.add('image')
     if (/(video|sora|veo|runway)/.test(hay)) caps.add('video')
     if (/(search|perplexity|sonar)/.test(hay)) caps.add('search')
-    return Array.from(caps)
+
+    if (pid && !caps.has('stt') && !caps.has('tts')) {
+      const cat = PROVIDER_CATALOG.find(
+        (p) => p.id.toLowerCase() === pid || (p.alias || '').toLowerCase() === pid,
+      )
+      const kinds = cat?.serviceKinds
+      if (Array.isArray(kinds) && kinds.length > 0 && !kinds.includes('llm')) {
+        if (kinds.includes('stt')) caps.add('stt')
+        if (kinds.includes('tts')) caps.add('tts')
+        if (kinds.includes('embedding')) caps.add('embedded')
+        if (kinds.includes('image')) caps.add('image')
+        if (kinds.includes('video')) caps.add('video')
+        if (kinds.includes('webSearch')) caps.add('search')
+      }
+    }
+
+    const isMediaOnly =
+      pid === 'tinyasr' ||
+      pid === 'pokka' ||
+      caps.has('stt') ||
+      caps.has('tts') ||
+      caps.has('embedded') ||
+      caps.has('image') ||
+      caps.has('video')
+
+    if (!isMediaOnly) {
+      caps.add('text')
+      if (/(code|coder|codex|deepseek|sonnet|opus|grok|glm)/.test(hay)) caps.add('code')
+      if (/(reason|think|o1|o3|r1|grok-4|deepseek-v4)/.test(hay)) caps.add('reasoning')
+      if (/(vision|vl|4o|gemini|claude|grok-4)/.test(hay)) caps.add('vision')
+    }
+
+    return caps.size > 0 ? Array.from(caps) : ['text']
   }
 
   onMount(() => {
@@ -816,6 +1314,7 @@
         api.getApiKeys().catch(() => []),
         api.getPlans().catch(() => ({ plans: [] })),
         api.getModelCuration().catch(() => ({ models: [], providers: [] })),
+        loadProviderCatalog().catch(() => []),
       ])
       allUsers = (usersRes?.users ?? []).slice().sort((a, b) => {
         const ta = Date.parse(a.createdAt || a.updatedAt || '') || 0
@@ -955,19 +1454,26 @@
         ? (cm.forShowModelId || cm.forShowModelName || cm.originalModelName || cm.originalModelId)
         : rule?.modelName || (rawTarget.includes('/') ? rawTarget.slice(rawTarget.indexOf('/') + 1) : rawTarget)
       const contextWindow = cm ? Number(cm.forShowContextWindow || cm.originalContextWindow || 0) : 0
-      const rawCaps = (cm as unknown as { capabilities?: string[] } | undefined)?.capabilities
+      const providerId =
+        cm?.providerId ||
+        (rawTarget.includes('/')
+          ? rawTarget.split('/')[0]
+          : rawTarget.includes('::')
+            ? rawTarget.split('::')[0]
+            : '')
+      const rawCaps = cm?.capabilities
       return {
         id,
         name,
         alias: cm?.forShowModelName || '',
-        providerId: cm?.providerId || (rawTarget.includes('/') ? rawTarget.split('/')[0] : rawTarget.includes('::') ? rawTarget.split('::')[0] : ''),
+        providerId,
         contextWindow,
         rpmLimit: rule?.rpmLimit,
         maxQueueReq: rule?.maxQueueReq,
         tokenLimit: rule?.tokenLimit,
         usedTokens: rule?.usedTokens,
         remainingTokens: rule?.remainingTokens,
-        capabilities: inferModelCapabilities({ id, name, rawCaps }),
+        capabilities: inferModelCapabilities({ id, name, providerId, rawCaps }),
       }
     }
 
@@ -1130,7 +1636,7 @@
 
   function selectModelOption(opt: PlaygroundModelOption) {
     model = opt.id
-    selectedCapabilities = opt.capabilities
+    selectedCapabilities = [...opt.capabilities]
     if (opt.capabilities.includes('tts')) {
       capability = 'tts'
     } else if (opt.capabilities.includes('stt')) {
@@ -1380,12 +1886,19 @@
 
   const isTtsMode = $derived(
     capability === 'tts' ||
+      selectedModelMeta?.capabilities?.includes('tts') === true ||
       (selectedModelMeta?.providerId || '').toLowerCase() === 'pokka' ||
       model.toLowerCase().startsWith('pokka/') ||
       model.toLowerCase().includes('spoken-tts'),
   )
   const isSttMode = $derived(
-    !isTtsMode && (capability === 'stt' || /(stt|whisper|transcribe)/.test(model.toLowerCase())),
+    !isTtsMode &&
+      (capability === 'stt' ||
+        selectedModelMeta?.capabilities?.includes('stt') === true ||
+        (selectedModelMeta?.providerId || '').toLowerCase() === 'tinyasr' ||
+        model.toLowerCase().startsWith('tinyasr/') ||
+        model.toLowerCase().includes('tinyasr') ||
+        /(stt|whisper|transcribe|\basr\b)/.test(model.toLowerCase())),
   )
   const canSend = $derived(
     !!model && !sending && (isSttMode ? sttFile !== null : input.trim().length > 0),
@@ -2453,7 +2966,7 @@
           </div>
         </div>
       {:else if isSttMode}
-        <!-- ══════════════ FULL STT STUDIO WORKSPACE ══════════════ -->
+        <!-- ══════════════ FULL STT STUDIO WORKSPACE (2-Step Live & File Flow via User API Key) ══════════════ -->
         <div class="flex min-h-0 flex-1 flex-col overflow-y-auto custom-scrollbar">
           <!-- Studio Header -->
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-2/40 px-4 py-2.5">
@@ -2462,195 +2975,346 @@
                 <span class="material-symbols-outlined text-[18px]">mic</span>
               </span>
               <div class="min-w-0">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <span class="text-sm font-semibold text-text-main truncate">STT Studio</span>
                   <span class="rounded-full border border-brand-500/30 bg-brand-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-brand-300">
                     {model}
                   </span>
+                  <span class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold {apiKey.trim()
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-400'}">
+                    {apiKey.trim() ? `API Key · ${apiKey.trim().slice(0, 6)}••` : 'No API Key'}
+                  </span>
                 </div>
                 <p class="text-[11px] text-text-muted truncate">
-                  Test as API user · <span class="font-mono">POST /v1/audio/transcriptions</span> · Upload or Record audio
+                  Test as API user · <span class="font-mono">POST /v1/audio/transcriptions</span> · Live stream dictation &amp; audio file test{sttPacks.length > 0 ? ` · ${sttPacks.length} packs` : ''}
                 </p>
               </div>
             </div>
+            <button
+              type="button"
+              onclick={() => (sttShowPayload = !sttShowPayload)}
+              class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-text-muted hover:text-text-main hover:border-brand-500/50 transition-colors cursor-pointer"
+            >
+              <span class="material-symbols-outlined text-[14px]">data_object</span>
+              <span>{sttShowPayload ? 'Hide API JSON' : 'View API JSON'}</span>
+            </button>
           </div>
 
           <div class="p-4 space-y-4">
-            <!-- Audio Upload / Record Dropzone -->
-            <div class="rounded-[12px] border border-dashed border-brand-500/40 bg-brand-500/5 p-4 space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-2">
-                  <label class="inline-flex items-center gap-1.5 rounded-lg bg-brand-500/20 px-3 py-1.5 text-xs font-semibold text-brand-300 hover:bg-brand-500/30 cursor-pointer transition-colors">
-                    <span class="material-symbols-outlined text-[16px]">upload_file</span>
-                    <span>{sttFile ? 'Change Audio File' : 'Upload Audio File'}</span>
-                    <input
-                      type="file"
-                      accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
-                      class="hidden"
-                      onchange={(e) => {
-                        const files = (e.currentTarget as HTMLInputElement).files
-                        setSttFile(files && files[0] ? files[0] : null)
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onclick={() => void toggleSttRecording()}
-                    class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer {sttRecording
-                      ? 'border-red-500 bg-red-500/20 text-red-300'
-                      : 'border-border bg-surface text-text-main hover:border-brand-500/50'}"
-                  >
-                    <span class="material-symbols-outlined text-[16px] {sttRecording ? 'animate-pulse' : ''}">{sttRecording ? 'stop_circle' : 'mic'}</span>
-                    <span>{sttRecording ? `Stop (${sttRecordSec.toFixed(1)}s)` : 'Record Mic'}</span>
-                  </button>
-                </div>
-                {#if sttFile}
-                  <button
-                    type="button"
-                    onclick={() => setSttFile(null)}
-                    class="text-xs text-text-muted hover:text-red-400 cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                {/if}
-              </div>
+            <!-- Connected Vertical Stepper (1 → 2) — mirrors Built-in TinyASR Use tab -->
+            <div class="relative flex flex-col gap-5 pl-10">
+              <div class="pointer-events-none absolute left-[15px] top-6 bottom-6 w-[2px] bg-gradient-to-b from-emerald-500/70 to-primary/50 rounded-full" aria-hidden="true"></div>
 
-              {#if sttFile}
-                <div class="space-y-2">
-                  <div class="flex items-center gap-2 text-xs font-mono text-text-main">
-                    <span class="material-symbols-outlined text-[16px] text-brand-400">audio_file</span>
-                    <span class="truncate">{sttFile.name}</span>
-                    <span class="text-text-muted shrink-0">({(sttFile.size / 1024).toFixed(1)} KB)</span>
+              <!-- STEP 1: Live Streaming Dictation (Mic → Real-Time Textarea via User API Key) -->
+              <section class="relative p-4 rounded-xl border {sttStreamActive ? 'border-primary/50 bg-primary/[0.04]' : 'border-border-subtle bg-surface-2/30'} flex flex-col gap-3">
+                <span class="absolute -left-10 top-4 inline-flex items-center justify-center w-8 h-8 rounded-full bg-surface border-2 border-emerald-500 text-emerald-600 dark:text-emerald-400 text-xs font-bold shadow-sm ring-4 ring-surface {sttStreamActive ? 'animate-pulse' : ''}">1</span>
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h3 class="text-sm font-semibold text-text-main leading-tight">Live Streaming Dictation</h3>
+                    <p class="text-[11px] text-text-muted">Select a language and speak — chunks stream through <span class="font-mono">POST /v1/audio/transcriptions</span> using your API key.</p>
                   </div>
-                  {#if sttPreviewUrl}
-                    <audio controls src={sttPreviewUrl} class="w-full h-9"></audio>
+                  {#if sttStreamStatus}
+                    <span class="rounded-full border px-2.5 py-0.5 text-[10px] font-semibold {sttStreamActive
+                      ? 'border-brand-500/40 bg-brand-500/15 text-brand-300'
+                      : sttStreamErr
+                        ? 'border-red-500/40 bg-red-500/10 text-red-300'
+                        : 'border-border bg-surface text-text-muted'}">
+                      {sttStreamStatus}
+                    </span>
                   {/if}
                 </div>
-              {:else}
-                <p class="text-[11px] text-text-muted">Supported formats: WAV, MP3, M4A, OGG, WebM, FLAC</p>
-              {/if}
-            </div>
 
-            <!-- STT Settings Grid -->
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-[10px] border border-border-subtle bg-surface-2/40 p-3">
-              <label class="flex flex-col gap-1">
-                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Language (Optional)</span>
-                <input
-                  type="text"
-                  bind:value={sttLanguage}
-                  placeholder="auto (en, ur, hi, ar…)"
-                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
-                />
-              </label>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs items-end">
+                  <div class="flex flex-col gap-1">
+                    <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Stream Language</span>
+                    <CustomSelect
+                      bind:value={sttStreamLang}
+                      options={sttLanguageOptions}
+                      disabled={sttStreamActive}
+                      ariaLabel="Stream Language"
+                      class="w-full"
+                    />
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Pack Override (optional)</span>
+                    <CustomSelect
+                      bind:value={sttStreamModelId}
+                      options={sttPackOptions}
+                      disabled={sttStreamActive || sttPacks.length === 0}
+                      placeholder={sttPacks.length === 0 ? 'Auto (API default)' : 'Auto-select best pack'}
+                      ariaLabel="Stream Pack Override"
+                      class="w-full"
+                    />
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!model}
+                      onclick={() => void toggleSttLiveStream()}
+                      class="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer flex-1 transition-colors disabled:opacity-45 {sttStreamActive
+                        ? 'bg-rose-500 hover:bg-rose-600 text-white'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'}"
+                    >
+                      <span class="material-symbols-outlined text-sm {sttStreamActive ? 'animate-pulse' : ''}">{sttStreamActive ? 'stop_circle' : 'mic'}</span>
+                      {sttStreamActive ? `Stop Stream (${sttStreamElapsed}s)` : 'Start Live Stream'}
+                    </button>
+                  </div>
+                </div>
 
-              <!-- Custom Response Format Dropdown -->
-              <div class="relative flex flex-col gap-1">
-                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Response Format</span>
-                <button
-                  type="button"
-                  onclick={() => (sttFormatDropdownOpen = !sttFormatDropdownOpen)}
-                  class="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-left text-xs text-text-main hover:border-brand-500/60 cursor-pointer"
-                >
-                  <span class="font-medium truncate">
-                    {STT_FORMAT_OPTIONS.find((o) => o.value === sttFormat)?.label || sttFormat}
-                  </span>
-                  <span class="material-symbols-outlined text-[16px] text-text-muted">expand_more</span>
-                </button>
-                {#if sttFormatDropdownOpen}
-                  <div class="absolute left-0 right-0 top-14 z-40 rounded-lg border border-brand-500/40 bg-surface p-1 shadow-2xl">
-                    {#each STT_FORMAT_OPTIONS as opt (opt.value)}
+                <div class="flex flex-col gap-1.5">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="text-text-muted">
+                      Live Transcript Output {sttStreamBusy ? '· updating…' : ''}
+                    </span>
+                    <div class="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onclick={() => {
-                          sttFormat = opt.value
-                          sttFormatDropdownOpen = false
-                        }}
-                        class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs cursor-pointer {sttFormat === opt.value ? 'bg-brand-500/15 text-brand-300 font-semibold' : 'text-text-main hover:bg-surface-2'}"
+                        disabled={!sttStreamText}
+                        onclick={() => void copySttStreamText()}
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border bg-surface hover:bg-surface-2 text-text-main text-[10px] font-semibold cursor-pointer disabled:opacity-40"
                       >
-                        <div>
-                          <div>{opt.label}</div>
-                          <div class="text-[10px] text-text-subtle font-normal">{opt.desc}</div>
-                        </div>
-                        {#if sttFormat === opt.value}
-                          <span class="material-symbols-outlined text-[14px] text-brand-400">check</span>
-                        {/if}
+                        <span class="material-symbols-outlined text-xs">{sttStreamCopied ? 'check' : 'content_copy'}</span>
+                        {sttStreamCopied ? 'Copied!' : 'Copy'}
                       </button>
-                    {/each}
+                      <button
+                        type="button"
+                        disabled={!sttStreamText}
+                        onclick={() => { sttStreamText = ''; sttStreamStatus = '' }}
+                        class="px-2 py-0.5 rounded border border-border bg-surface hover:bg-surface-2 text-text-muted hover:text-text-main text-[10px] font-semibold cursor-pointer disabled:opacity-40"
+                      >Clear</button>
+                    </div>
+                  </div>
+                  <textarea
+                    dir="auto"
+                    rows="4"
+                    bind:value={sttStreamText}
+                    placeholder="Press Start Live Stream and start speaking — your Urdu, English, Hindi, or Russian speech will appear here live…"
+                    class="w-full p-3 rounded-xl border border-border bg-surface text-sm text-text-main leading-relaxed focus:outline-none focus:border-primary resize-y"
+                  ></textarea>
+                </div>
+
+                {#if sttStreamErr}
+                  <div class="flex items-start gap-2 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs">
+                    <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+                    <span class="break-words">{sttStreamErr}</span>
                   </div>
                 {/if}
-              </div>
+              </section>
 
-              <label class="flex flex-col gap-1">
-                <div class="flex items-center justify-between text-[10px]">
-                  <span class="font-semibold uppercase tracking-wide text-text-subtle">Temperature</span>
-                  <span class="font-mono text-brand-300">{sttTemp.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  bind:value={sttTemp}
-                  class="mt-1.5 w-full accent-brand-500 cursor-pointer"
-                />
-              </label>
-
-              <label class="flex flex-col gap-1 sm:col-span-3">
-                <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Prompt / Vocabulary Hint (Optional)</span>
-                <input
-                  type="text"
-                  bind:value={sttPrompt}
-                  placeholder="Optional domain terms, names, or expected language context…"
-                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
-                />
-              </label>
-            </div>
-
-            <!-- Transcribe Button -->
-            <button
-              type="button"
-              onclick={() => void runSttTranscribe()}
-              disabled={sttRunning || !sttFile || !model}
-              class="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-45 cursor-pointer"
-            >
-              <span class="material-symbols-outlined text-[18px]">{sttRunning ? 'hourglass_top' : 'subtitles'}</span>
-              <span>
-                {#if sttRunning}
-                  Transcribing… {(sttElapsedMs / 1000).toFixed(1)}s
-                {:else if sttLastGenMs > 0}
-                  Transcribe Audio · Last {(sttLastGenMs / 1000).toFixed(2)}s
-                {:else}
-                  Transcribe Audio
-                {/if}
-              </span>
-            </button>
-
-            {#if sttError}
-              <div class="flex items-start gap-2 rounded-[10px] border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
-                <span class="break-words">{sttError}</span>
-              </div>
-            {/if}
-
-            <!-- Transcription Output -->
-            {#if sttOutputText || sttOutputRaw}
-              <div class="rounded-[10px] border border-border bg-surface-2/60 p-3 space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 text-xs font-semibold text-text-main">
-                    <span class="material-symbols-outlined text-[16px] text-emerald-400">check_circle</span>
-                    <span>Transcription Result</span>
-                    <span class="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted">{sttFormat}</span>
+              <!-- STEP 2: Audio File / Clip Test (via User API Key) -->
+              <section class="relative p-4 rounded-xl border border-border-subtle bg-surface-2/30 flex flex-col gap-4">
+                <span class="absolute -left-10 top-4 inline-flex items-center justify-center w-8 h-8 rounded-full bg-surface border-2 border-primary text-primary text-xs font-bold shadow-sm ring-4 ring-surface">2</span>
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h3 class="text-sm font-semibold text-text-main leading-tight">Audio File / Clip Test</h3>
+                    <p class="text-[11px] text-text-muted">First select language, pack &amp; response format, then upload or record audio, and run transcription via your API key.</p>
                   </div>
                   <button
                     type="button"
-                    onclick={copySttOutput}
-                    class="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text-main hover:border-brand-500/50 cursor-pointer"
+                    onclick={() => (sttShowAdvanced = !sttShowAdvanced)}
+                    class="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[10px] font-semibold text-text-muted hover:text-text-main cursor-pointer"
                   >
-                    <span class="material-symbols-outlined text-[14px]">{sttCopied ? 'check' : 'content_copy'}</span>
-                    <span>{sttCopied ? 'Copied' : 'Copy'}</span>
+                    <span class="material-symbols-outlined text-[13px]">{sttShowAdvanced ? 'expand_less' : 'tune'}</span>
+                    <span>{sttShowAdvanced ? 'Hide Advanced' : 'Advanced API'}</span>
                   </button>
                 </div>
-                <pre class="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 text-sm leading-relaxed text-text-main custom-scrollbar">{sttFormat === 'json' || sttFormat === 'text' ? (sttOutputText || sttOutputRaw) : sttOutputRaw}</pre>
+
+                <!-- Row 1: Language, Pack & Response Format -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div class="flex flex-col gap-1">
+                    <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">1. Language</span>
+                    <CustomSelect
+                      bind:value={sttLanguage}
+                      options={sttLanguageOptions}
+                      ariaLabel="Test Language"
+                      class="w-full"
+                    />
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">2. Specific Pack (optional)</span>
+                    <CustomSelect
+                      bind:value={sttModelId}
+                      options={sttPackOptions}
+                      disabled={sttPacks.length === 0}
+                      placeholder={sttPacks.length === 0 ? 'Auto (API default)' : 'Auto-select best pack'}
+                      ariaLabel="Test Specific Pack"
+                      class="w-full"
+                    />
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">3. Response Format</span>
+                    <CustomSelect
+                      bind:value={sttFormat}
+                      options={sttFormatSelectOptions}
+                      ariaLabel="Response Format"
+                      class="w-full"
+                    />
+                  </div>
+                </div>
+
+                {#if sttShowAdvanced}
+                  <div class="grid grid-cols-1 sm:grid-cols-[1fr_220px] gap-3 rounded-lg border border-border-subtle bg-surface/60 p-3 text-xs">
+                    <label class="flex flex-col gap-1">
+                      <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">Prompt / Vocabulary Hint (Optional)</span>
+                      <input
+                        type="text"
+                        bind:value={sttPrompt}
+                        placeholder="Optional domain terms, names, or expected language context…"
+                        class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-text-main placeholder:text-text-subtle focus:outline-none focus:border-brand-500/60"
+                      />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                      <div class="flex items-center justify-between text-[10px]">
+                        <span class="font-semibold uppercase tracking-wide text-text-subtle">Temperature</span>
+                        <span class="font-mono text-brand-300">{sttTemp.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        bind:value={sttTemp}
+                        class="mt-1.5 w-full accent-brand-500 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                {/if}
+
+                <!-- Row 2: Styled Audio Source Bar (Upload file OR Record clip) -->
+                <div class="flex flex-col gap-1.5 text-xs">
+                  <span class="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">4. Audio Source (MP3 / WAV / M4A / OGG / WebM / FLAC — auto-converts to 16 kHz WAV)</span>
+                  <input
+                    bind:this={sttFileInputEl}
+                    type="file"
+                    accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+                    onchange={(e) => void handleSttFileSelect(e)}
+                    class="hidden"
+                  />
+                  <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-xl border border-dashed border-border bg-surface/60">
+                    <button
+                      type="button"
+                      onclick={() => sttFileInputEl?.click()}
+                      class="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg border border-border bg-surface-2 hover:bg-surface text-text-main text-xs font-semibold cursor-pointer shrink-0 transition-colors"
+                    >
+                      <span class="material-symbols-outlined text-sm text-primary">upload_file</span>
+                      Choose Audio File
+                    </button>
+
+                    <button
+                      type="button"
+                      onclick={() => void toggleSttRecording()}
+                      class="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg border text-xs font-semibold cursor-pointer shrink-0 transition-colors {sttRecording
+                        ? 'bg-rose-500 text-white border-rose-500 animate-pulse'
+                        : 'border-border bg-surface hover:bg-surface-2 text-text-main'}"
+                    >
+                      <span class="material-symbols-outlined text-sm">{sttRecording ? 'stop_circle' : 'mic'}</span>
+                      {sttRecording ? `Stop (${sttRecordSec}s)` : 'Record Clip'}
+                    </button>
+
+                    <div class="flex items-center justify-between gap-2 min-w-0 flex-1 px-2">
+                      {#if sttFile}
+                        <div class="inline-flex items-center gap-1.5 min-w-0 text-xs">
+                          <span class="material-symbols-outlined text-sm text-emerald-500 shrink-0">audio_file</span>
+                          <span class="font-mono text-text-main truncate" title={sttFile.name}>{sttFile.name}</span>
+                          <span class="text-[11px] text-text-muted shrink-0">({(sttFile.size / 1024).toFixed(1)} KB)</span>
+                        </div>
+                        <button
+                          type="button"
+                          onclick={() => { setSttFile(null); if (sttFileInputEl) sttFileInputEl.value = '' }}
+                          title="Remove file"
+                          class="inline-flex items-center justify-center w-6 h-6 rounded-md hover:bg-black/10 dark:hover:bg-white/10 text-text-muted hover:text-text-main cursor-pointer shrink-0"
+                        >
+                          <span class="material-symbols-outlined text-sm">close</span>
+                        </button>
+                      {:else}
+                        <span class="text-[11px] text-text-muted italic">No audio selected yet</span>
+                      {/if}
+                    </div>
+                  </div>
+                  {#if sttPreviewUrl}
+                    <audio controls src={sttPreviewUrl} class="w-full h-9 mt-1"></audio>
+                  {/if}
+                </div>
+
+                <!-- Row 3: Primary Action Bar -->
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border-subtle/60 flex-wrap">
+                  <span class="text-[11px] text-text-muted">
+                    {sttFile ? 'Ready to transcribe via POST /v1/audio/transcriptions' : 'Select or record audio to enable transcription'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={sttRunning || !sttFile || !model}
+                    onclick={() => void runSttTranscribe()}
+                    class="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    <span class="material-symbols-outlined text-sm {sttRunning ? 'animate-spin' : ''}">{sttRunning ? 'progress_activity' : 'play_arrow'}</span>
+                    <span>
+                      {#if sttRunning}
+                        Transcribing… {(sttElapsedMs / 1000).toFixed(1)}s
+                      {:else if sttLastGenMs > 0}
+                        Run Transcription · Last {(sttLastGenMs / 1000).toFixed(2)}s
+                      {:else}
+                        Run Transcription
+                      {/if}
+                    </span>
+                  </button>
+                </div>
+
+                {#if sttError}
+                  <div class="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                    <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+                    <span class="break-words">{sttError}</span>
+                  </div>
+                {/if}
+
+                {#if sttOutputText || sttOutputRaw}
+                  <div class="p-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 flex flex-col gap-2">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <div class="flex flex-wrap gap-3 text-[11px] text-text-muted font-mono">
+                        {#if sttResultMeta?.language}<span>lang: <strong class="text-text-main">{sttResultMeta.language}</strong></span>{/if}
+                        {#if sttResultMeta?.detectedLanguage}<span>detected: <strong class="text-text-main">{sttResultMeta.detectedLanguage}</strong></span>{/if}
+                        {#if sttResultMeta?.packId}<span>pack: <strong class="text-text-main">{sttResultMeta.packId}</strong></span>{/if}
+                        {#if sttResultMeta?.duration !== undefined}<span>audio: <strong class="text-text-main">{sttResultMeta.duration}s</strong></span>{/if}
+                        {#if sttResultMeta?.genSeconds !== undefined}<span>time: <strong class="text-text-main">{sttResultMeta.genSeconds}s</strong></span>{/if}
+                        {#if sttResultMeta?.rt !== undefined}<span>rt: <strong class="text-text-main">{sttResultMeta.rt}×</strong></span>{/if}
+                        {#if sttResultMeta?.costUsd !== undefined}<span>cost: <strong class="text-brand-300">${sttResultMeta.costUsd.toFixed(5)}</strong></span>{/if}
+                        <span>format: <strong class="text-text-main">{sttFormat}</strong></span>
+                      </div>
+                      <button
+                        type="button"
+                        onclick={copySttOutput}
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border bg-surface hover:bg-surface-2 text-text-main text-[10px] font-semibold cursor-pointer"
+                      >
+                        <span class="material-symbols-outlined text-xs">{sttCopied ? 'check' : 'content_copy'}</span>
+                        {sttCopied ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                    <textarea
+                      readonly
+                      dir="auto"
+                      rows={sttFormat === 'json' || sttFormat === 'text' ? 3 : 6}
+                      class="w-full p-2.5 rounded-lg border border-emerald-500/20 bg-surface text-sm text-text-main leading-relaxed resize-y {sttFormat === 'json' || sttFormat === 'text' ? '' : 'font-mono text-xs'}"
+                    >{sttFormat === 'json' || sttFormat === 'text' ? (sttOutputText || sttOutputRaw || '(empty transcript)') : sttOutputRaw}</textarea>
+                  </div>
+                {/if}
+              </section>
+            </div>
+
+            <!-- Collapsible Exact API Payload Preview -->
+            {#if sttShowPayload}
+              <div class="rounded-[10px] border border-border bg-surface-2/60 p-3 space-y-1.5">
+                <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <span>Exact API Payload (POST /v1/audio/transcriptions)</span>
+                  <button
+                    type="button"
+                    onclick={() => void navigator.clipboard.writeText(JSON.stringify(sttBuiltPayloadPreview, null, 2))}
+                    class="text-brand-400 hover:underline cursor-pointer"
+                  >
+                    Copy JSON
+                  </button>
+                </div>
+                <pre class="max-h-48 overflow-auto font-mono text-[11px] leading-relaxed text-text-main custom-scrollbar">{JSON.stringify(sttBuiltPayloadPreview, null, 2)}</pre>
               </div>
             {/if}
           </div>
@@ -3250,7 +3914,7 @@
     {:else if isSttMode}
       <div class="flex items-center gap-2 rounded-[10px] border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[11px] text-brand-300">
         <span class="material-symbols-outlined text-[16px] shrink-0">mic</span>
-        <span>STT Studio active — upload/record, format, language &amp; prompt controls are open on the left.</span>
+        <span>STT Studio active — live streaming dictation, language/pack dropdowns, audio file test &amp; API key checks are open on the left.</span>
       </div>
     {/if}
 
@@ -3264,20 +3928,20 @@
       </div>
       <div class="grid grid-cols-2 gap-1 font-code text-[11px]">
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">Input</div>
-          <div class="font-semibold text-text-main">{(isTtsMode ? ttsUsageTotals.input : sessionUsage.input).toLocaleString()}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isSttMode ? 'Audio (s)' : 'Input'}</div>
+          <div class="font-semibold text-text-main">{(isTtsMode ? ttsUsageTotals.input : isSttMode ? sttUsageTotals.inputSec : sessionUsage.input).toLocaleString()}{isSttMode ? 's' : ''}</div>
         </div>
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Output (s)' : 'Output'}</div>
-          <div class="font-semibold text-text-main">{(isTtsMode ? ttsUsageTotals.outputSec : sessionUsage.output).toLocaleString()}{isTtsMode ? 's' : ''}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Output (s)' : isSttMode ? 'Words' : 'Output'}</div>
+          <div class="font-semibold text-text-main">{(isTtsMode ? ttsUsageTotals.outputSec : isSttMode ? sttUsageTotals.words : sessionUsage.output).toLocaleString()}{isTtsMode ? 's' : ''}</div>
         </div>
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Requests' : 'Cache'}</div>
-          <div class="font-semibold text-emerald-400">{(isTtsMode ? ttsUsageTotals.requests : sessionUsage.cache).toLocaleString()}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode || isSttMode ? 'Requests' : 'Cache'}</div>
+          <div class="font-semibold text-emerald-400">{(isTtsMode ? ttsUsageTotals.requests : isSttMode ? sttUsageTotals.requests : sessionUsage.cache).toLocaleString()}</div>
         </div>
         <div class="rounded-md border border-border-subtle bg-surface px-2 py-1">
-          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode ? 'Est. Cost' : 'Total'}</div>
-          <div class="font-semibold text-brand-400">{isTtsMode ? `$${ttsUsageTotals.costUsd.toFixed(5)}` : sessionUsage.total.toLocaleString()}</div>
+          <div class="text-[9px] text-text-subtle uppercase">{isTtsMode || isSttMode ? 'Est. Cost' : 'Total'}</div>
+          <div class="font-semibold text-brand-400">{isTtsMode ? `$${ttsUsageTotals.costUsd.toFixed(5)}` : isSttMode ? `$${sttUsageTotals.costUsd.toFixed(5)}` : sessionUsage.total.toLocaleString()}</div>
         </div>
       </div>
       <div class="flex items-center justify-between border-t border-border-subtle pt-1.5 font-code text-[10px] text-text-muted">

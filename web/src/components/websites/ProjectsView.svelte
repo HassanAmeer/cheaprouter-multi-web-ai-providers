@@ -541,10 +541,25 @@
 
   interface ModelTestResult {
     ok: boolean
+    warning?: boolean
     latencyMs?: number
     response?: string
     error?: string
     testing?: boolean
+  }
+
+  function isAudioModelTarget(providerId: string, modelId: string): boolean {
+    const p = String(providerId || '').toLowerCase()
+    const m = String(modelId || '').toLowerCase()
+    return (
+      p === 'pokka' ||
+      p === 'tinyasr' ||
+      m.includes('spoken-tts') ||
+      m.includes('tinyasr') ||
+      m === 'tts-1' ||
+      m.endsWith('/tts-1') ||
+      /\b(tts|stt|whisper|transcribe)\b/.test(`${p} ${m}`)
+    )
   }
   let modelTestResults = $state<Record<string, ModelTestResult>>({})
   let isTestingModels = $state(false)
@@ -767,6 +782,23 @@
         await Promise.all(
           batch.map(async (modelId) => {
             const key = `${pidLower}/${modelId}`
+            if (isAudioModelTarget(providerId, modelId)) {
+              const p = pidLower
+              const loc =
+                p === 'tinyasr' || /\b(stt|whisper|transcribe)\b/.test(`${p} ${modelId}`.toLowerCase())
+                  ? 'Media Providers → Speech To Text'
+                  : 'Media Providers → Text To Speech'
+                  modelTestResults = {
+                    ...modelTestResults,
+                    [key]: {
+                      ok: false,
+                      warning: true,
+                      response: `You can test this model in the original location where the provider is connected (${loc}) or in the Playground.`,
+                      testing: false,
+                    },
+                  }
+              return
+            }
             const started = performance.now()
             try {
               const res = await api.testModel(`${providerId}/${modelId}`, undefined, defaultTestMessage)
@@ -1831,7 +1863,7 @@
                       {@const isChecked = selectedModelIds.includes(model.id)}
                       {@const testKey = `${currentProviderId.toLowerCase()}/${model.id}`}
                       {@const testRes = modelTestResults[testKey]}
-                      {@const outputText = testRes ? (testRes.ok ? testRes.response || '' : testRes.error || 'Test failed') : ''}
+                      {@const outputText = testRes ? (testRes.warning ? testRes.response || '' : testRes.ok ? testRes.response || '' : testRes.error || 'Test failed') : ''}
                       <div class="px-3 py-2 hover:bg-surface-3/50 transition-colors">
                         <button
                           type="button"
@@ -1856,7 +1888,7 @@
                             </div>
                           </div>
 
-                          {#if testRes}
+                          {#if testRes && !testRes.warning}
                             {#if testRes.testing}
                               <span class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-code text-[10px] bg-surface-3 text-text-muted">
                                 <Loader2 class="w-2.5 h-2.5 animate-spin" />
@@ -1879,9 +1911,11 @@
                             type="button"
                             onclick={(e) => copyTestOutput(e, testKey, outputText)}
                             title="Click to copy"
-                            class="mt-1 ml-6 block max-w-[calc(100%-1.5rem)] text-left font-code text-[11px] leading-snug break-words rounded px-1.5 py-0.5 transition-colors cursor-pointer {testRes.ok
-                              ? 'text-emerald-400/90 hover:bg-emerald-500/10'
-                              : 'text-rose-400/90 hover:bg-rose-500/10'}"
+                            class="mt-1 ml-6 block max-w-[calc(100%-1.5rem)] text-left font-code text-[11px] leading-snug break-words rounded px-1.5 py-0.5 transition-colors cursor-pointer {testRes.warning
+                              ? 'text-orange-500 dark:text-orange-400 hover:bg-orange-500/10'
+                              : testRes.ok
+                                ? 'text-emerald-400/90 hover:bg-emerald-500/10'
+                                : 'text-rose-400/90 hover:bg-rose-500/10'}"
                           >
                             {outputText}
                             {#if copiedTestKey === testKey}

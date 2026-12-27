@@ -1445,6 +1445,70 @@
         },
       ],
     },
+    {
+      title: 'Built-in STT',
+      icon: 'mic',
+      intro:
+        'Manage and test the built-in TinyASR quantized INT4 STT engine across Admin Dashboard, User Dashboard, and Landing Side.',
+      endpoints: [
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Transcribe audio (STT)',
+          description:
+            'Admin, User & Landing. OpenAI-compatible multipart transcription using TinyASR. Respects Pipe Models enabled status, billing ($/sec audio), and auto language detection (TinyLID).',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "model=tinyasr-local" \\\n  -F "language=ur" \\\n  -F "file=@sample-16k.wav"`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Transcribe with specific language pack (STT)',
+          description:
+            'Admin & User. Pass model=tinyasr/<pack-id> (e.g., tinyasr/hi-mr-ur or tinyasr/en-ru-uk) or omit language for TinyLID auto-detection.',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "model=tinyasr/en-ru-uk" \\\n  -F "file=@sample-16k.wav"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/tinyasr/status',
+          label: 'STT status, models & RAM budget (Admin)',
+          description:
+            'Admin only. Returns native engine build status, 38 language packs, download progress, active queue, and RAM/disk metrics.',
+          sample: `curl "${base}/api/media-providers/builtin/tinyasr/status"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/tinyasr/config',
+          label: 'STT API config & resource limits (Admin)',
+          description:
+            'Admin only. Returns modelAlias, defaultLang, autoDetectLang, useParagraphs, threads, maxRamMB, maxLoadedModels, maxQueueSize, and pricing.',
+          sample: `curl "${base}/api/media-providers/builtin/tinyasr/config"`,
+        },
+        {
+          method: 'POST',
+          path: '/api/media-providers/builtin/tinyasr/config',
+          label: 'Update STT config & alias (Admin)',
+          description:
+            'Admin only. Edit modelAlias, displayName, RAM budget, LRU max models, queue size, threads, or pricing.',
+          sample: `curl -X POST "${base}/api/media-providers/builtin/tinyasr/config" \\\n  -H "Content-Type: application/json" \\\n  -d '{"modelAlias":"tinyasr-local","maxRamMB":512,"maxLoadedModels":4,"maxQueueSize":16,"threads":2}'`,
+        },
+        {
+          method: 'POST',
+          path: '/api/media-providers/builtin/tinyasr/models/download',
+          label: 'Download language pack (Admin)',
+          description:
+            'Admin only. Downloads and extracts a TinyASR pack from HuggingFace (e.g. hi-mr-ur, en-ru-uk, ar, silero_vad, tinylid, tinypar).',
+          sample: `curl -X POST "${base}/api/media-providers/builtin/tinyasr/models/download" \\\n  -H "Content-Type: application/json" \\\n  -d '{"id":"hi-mr-ur"}'`,
+        },
+        {
+          method: 'POST',
+          path: '/api/media-providers/builtin/tinyasr/test',
+          label: 'Test STT transcription (Admin)',
+          description:
+            'Admin only. Sends multipart audio to TinyASR directly for testing inside the dashboard.',
+          sample: `curl -X POST "${base}/api/media-providers/builtin/tinyasr/test" \\\n  -F "language=ur" \\\n  -F "file=@sample-16k.wav"`,
+        },
+      ],
+    },
   ])
 
   const activeGroups = $derived(activeTopTab === 'endpoints' ? groups : webApiGroups)
