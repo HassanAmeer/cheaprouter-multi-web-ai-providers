@@ -6079,6 +6079,17 @@ Bun.serve({
               ? slashPack
               : null)
           const responseFormat = String(form.get('response_format') || 'json').trim().toLowerCase()
+          if (
+            Array.isArray(tinyCfg.allowedLanguages) &&
+            tinyCfg.allowedLanguages.length > 0 &&
+            lang &&
+            !tinyCfg.allowedLanguages.map((l) => String(l).toLowerCase()).includes(lang.toLowerCase())
+          ) {
+            return json(
+              { error: { message: `Language "${lang}" is not enabled for TinyASR API calls.`, type: 'invalid_request_error' } },
+              403,
+            )
+          }
           const out = await transcribeWithTinyasr({
             audioBuffer,
             filename: file.name,
@@ -6093,6 +6104,37 @@ Bun.serve({
             : Number(pipeRow?.forShowOutputPrice ?? pipeRow?.originalOutputPrice ?? (tinyCfg.pricePerMinuteUsd || 0) / 60) || 0
           const costUsd = Math.max(0, (out.duration || 0) * outRatePerSec)
           const costMicros = Math.round(costUsd * 1_000_000)
+
+          // Record usage in usage_logs for Admin/User panels, Analytics, Plan Usage & Budgets (mirrors Pokka TTS)
+          const publicModelName =
+            !requestedModel ||
+            requestedModel.toLowerCase().startsWith('tinyasr/') ||
+            requestedModel.toLowerCase() === 'tinyasr' ||
+            requestedModel.toLowerCase() === tinyAlias.toLowerCase()
+              ? tinyAlias
+              : requestedModel
+          try {
+            db.prepare(
+              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              userRow?.id ? String(userRow.id) : null,
+              keyRow?.id ? String(keyRow.id) : null,
+              'built-in',
+              publicModelName,
+              Math.round(Math.max(0, out.duration || 0) * 10) / 10,
+              Math.ceil(String(out.text || '').length / 4),
+              0,
+              0,
+              costMicros,
+              Date.now() - started,
+              200,
+              String(matchedCombo?.name || '') || null,
+              new Date().toISOString(),
+            )
+          } catch {
+            // non-fatal usage logging error
+          }
 
           const respHeaders: Record<string, string> = {
             ...(isPlaygroundDebug ? verifyHeaders : publicHeaders),

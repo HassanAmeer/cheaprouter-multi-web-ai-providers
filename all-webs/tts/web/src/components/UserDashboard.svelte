@@ -50,6 +50,9 @@
   // Profile state
   let profileName = $state(user.name)
   let newPassword = $state('')
+  let confirmPassword = $state('')
+  let showPassword = $state(false)
+  let savingProfile = $state(false)
 
   // Keys state
   let keys = $state<ApiKeyItem[]>([])
@@ -200,6 +203,17 @@
   async function saveProfile(e: Event) {
     e.preventDefault()
     error = ''
+    if (newPassword) {
+      if (newPassword.length < 6) {
+        error = 'Password must be at least 6 characters.'
+        return
+      }
+      if (newPassword !== confirmPassword) {
+        error = 'Passwords do not match.'
+        return
+      }
+    }
+    savingProfile = true
     try {
       const res = await apiFetch<{ user: UserProfile }>('/api/user/profile', {
         method: 'PUT',
@@ -207,9 +221,12 @@
       })
       onUserUpdate(res.user)
       newPassword = ''
+      confirmPassword = ''
       showNotice('Profile updated successfully.')
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to update profile.'
+    } finally {
+      savingProfile = false
     }
   }
 
@@ -279,11 +296,11 @@
 
   const NAV: Array<{ id: Tab; label: string; icon: string }> = [
     { id: 'analytics', label: 'Analytics', icon: 'M3 3v18h18M7 16v-5M12 16V8M17 16v-3' },
-    { id: 'profile', label: 'Profile & Status', icon: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z' },
     { id: 'keys', label: 'API Keys', icon: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4' },
     { id: 'plans', label: 'Plans & Billing', icon: 'M2 7h20v12H2zM2 11h20M6 15h4' },
     { id: 'usage', label: 'Usage', icon: 'M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0z' },
     { id: 'docs', label: 'API Docs (TTS/STT)', icon: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15z' },
+    { id: 'profile', label: 'Profile & Status', icon: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z' },
   ]
 </script>
 
@@ -353,24 +370,6 @@
 
     <!-- Bottom Actions -->
     <div class="relative z-10 mt-6 flex flex-col gap-2 border-t pt-4 {isLight ? 'border-rose-200' : 'border-white/10'}">
-      <button
-        type="button"
-        onclick={onOpenContact}
-        class="cursor-pointer rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors {isLight
-          ? 'border-rose-200 hover:bg-rose-100'
-          : 'border-white/12 hover:bg-white/5'}"
-      >
-        Contact Support
-      </button>
-      <button
-        type="button"
-        onclick={onBackHome}
-        class="cursor-pointer rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors {isLight
-          ? 'border-zinc-200 hover:bg-zinc-100'
-          : 'border-white/12 hover:bg-white/5'}"
-      >
-        ← Back to Studio
-      </button>
       <button
         type="button"
         onclick={onLogout}
@@ -452,56 +451,184 @@
       <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-2xl font-bold tracking-tight">Analytics Overview</h1>
-          <p class="text-sm opacity-65">Your TTS, STT, streaming, and voice cloning metrics.</p>
+          <p class="mt-0.5 text-sm opacity-65">Real-time TTS, STT, streaming &amp; voice cloning metrics.</p>
         </div>
         <button
           type="button"
           onclick={loadAll}
-          class="cursor-pointer rounded-full border px-4 py-1.5 text-xs font-semibold {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 hover:bg-white/10'}"
+          class="inline-flex cursor-pointer items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold backdrop-blur-md transition-colors {isLight
+            ? 'border-rose-200 bg-white/80 hover:bg-white'
+            : 'border-white/15 bg-white/[0.06] hover:bg-white/[0.12]'}"
         >
+          <svg class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
           {loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
 
-      <!-- KPI Grid -->
+      <!-- KPI Grid (Felt-texture themed cards) -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div class="rounded-2xl border p-5 {cardCls}">
-          <div class="text-xs opacity-60">Characters Used</div>
-          <div class="mt-2 text-2xl font-bold">{fmtNumber(summary.chars_used)}</div>
-          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div class="h-full rounded-full bg-rose-400" style="width: {quotaPct}%"></div>
+        <div
+          class="relative overflow-hidden rounded-3xl border p-5 {isLight
+            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Characters Used</span>
+              <span class="rounded-lg border px-2 py-0.5 font-mono text-[10px] font-bold {isLight ? 'border-rose-200 bg-white/80 text-rose-700' : 'border-white/15 bg-black/50 text-zinc-200'}">{quotaPct}%</span>
+            </div>
+            <div class="mt-3 font-mono text-2xl font-extrabold tracking-tight">{fmtNumber(summary.chars_used)}</div>
+            <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full {isLight ? 'bg-rose-200/60' : 'bg-white/10'}">
+              <div class="h-full rounded-full bg-gradient-to-r from-rose-500 to-pink-300" style="width: {quotaPct}%"></div>
+            </div>
+            <div class="mt-2 text-[11px] opacity-60">of {fmtNumber(summary.chars_limit)} monthly quota</div>
           </div>
-          <div class="mt-1.5 text-[11px] opacity-60">{quotaPct}% of {fmtNumber(summary.chars_limit)}</div>
         </div>
-        <div class="rounded-2xl border p-5 {cardCls}">
-          <div class="text-xs opacity-60">Total Requests</div>
-          <div class="mt-2 text-2xl font-bold">{fmtNumber(summary.total_requests)}</div>
-          <div class="mt-1.5 text-[11px] opacity-60">Avg latency: {summary.avg_latency_ms} ms</div>
+
+        <div
+          class="relative overflow-hidden rounded-3xl border p-5 {isLight
+            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Total Requests</span>
+              <span class="rounded-lg border px-2 py-0.5 font-mono text-[10px] font-bold {isLight ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'}">{summary.avg_latency_ms}ms</span>
+            </div>
+            <div class="mt-3 font-mono text-2xl font-extrabold tracking-tight">{fmtNumber(summary.total_requests)}</div>
+            <div class="mt-2.5 text-[11px] opacity-65">Combined TTS, STT, Stream &amp; Clone calls</div>
+          </div>
         </div>
-        <div class="rounded-2xl border p-5 {cardCls}">
-          <div class="text-xs opacity-60">Active API Keys</div>
-          <div class="mt-2 text-2xl font-bold">{summary.active_keys}</div>
-          <div class="mt-1.5 text-[11px] opacity-60">TTS &amp; STT endpoints ready</div>
+
+        <div
+          class="relative overflow-hidden rounded-3xl border p-5 {isLight
+            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Active API Keys</span>
+              <button type="button" onclick={() => (activeTab = 'keys')} class="cursor-pointer font-mono text-[10px] font-bold text-rose-400 hover:underline">Manage →</button>
+            </div>
+            <div class="mt-3 font-mono text-2xl font-extrabold tracking-tight">{summary.active_keys}</div>
+            <div class="mt-2.5 text-[11px] opacity-65">Ready for TTS &amp; STT endpoints</div>
+          </div>
         </div>
-        <div class="rounded-2xl border p-5 {cardCls}">
-          <div class="text-xs opacity-60">Active Plan</div>
-          <div class="mt-2 text-2xl font-bold uppercase text-rose-400">{user.plan_name}</div>
-          <div class="mt-1.5 text-[11px] opacity-60">Clones: {summary.clones_used} / {summary.clones_limit}</div>
+
+        <div
+          class="relative overflow-hidden rounded-3xl border p-5 {isLight
+            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Active Plan</span>
+              <button type="button" onclick={() => (activeTab = 'plans')} class="cursor-pointer font-mono text-[10px] font-bold text-rose-400 hover:underline">Upgrade →</button>
+            </div>
+            <div class="mt-3 font-mono text-2xl font-extrabold uppercase tracking-tight text-rose-400">{user.plan_name}</div>
+            <div class="mt-2.5 text-[11px] opacity-65">Voice clones: {summary.clones_used} / {summary.clones_limit}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dual Engine Highlight Strip: TTS + STT + Stream & Clone -->
+      <div class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div class="rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
+          <div class="flex items-center gap-3">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-400/35 bg-rose-500/15 text-rose-300">
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              </svg>
+            </span>
+            <div>
+              <div class="text-xs font-bold">Text-to-Speech (TTS)</div>
+              <div class="text-[11px] opacity-60">{breakdown.tts || 0} requests</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={() => { docTab = 'tts'; activeTab = 'docs' }}
+            class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+          >
+            Docs
+          </button>
+        </div>
+
+        <div class="rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
+          <div class="flex items-center gap-3">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-pink-400/35 bg-pink-500/15 text-pink-300">
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                <path d="M4 12v0M8 7v10M12 3v18M16 7v10M20 12v0" />
+              </svg>
+            </span>
+            <div>
+              <div class="text-xs font-bold">Speech-to-Text (STT)</div>
+              <div class="text-[11px] opacity-60">{breakdown.stt || 0} transcriptions</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={() => { docTab = 'stt'; activeTab = 'docs' }}
+            class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+          >
+            Docs
+          </button>
+        </div>
+
+        <div class="rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
+          <div class="flex items-center gap-3">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/25 bg-white/10 text-zinc-100">
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+              </svg>
+            </span>
+            <div>
+              <div class="text-xs font-bold">Stream &amp; Voice Clone</div>
+              <div class="text-[11px] opacity-60">{(breakdown.stream || 0) + (breakdown.clone || 0)} combined calls</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={() => (activeTab = 'usage')}
+            class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+          >
+            Logs
+          </button>
         </div>
       </div>
 
       <!-- Charts Row -->
-      <div class="mt-6 grid grid-cols-1 gap-5 xl:grid-cols-3">
-        <div class="xl:col-span-2 rounded-2xl border p-5 {cardCls}">
-          <h2 class="text-sm font-bold">Last 7 Days Character Usage</h2>
-          <div class="mt-5 flex h-44 items-end gap-3">
+      <div class="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-3">
+        <div class="xl:col-span-2 rounded-3xl border p-6 {cardCls}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold tracking-tight">Last 7 Days Character Usage</h2>
+              <p class="text-[11px] opacity-60">Daily TTS &amp; stream synthesis volume</p>
+            </div>
+            <span class="rounded-md border px-2.5 py-0.5 font-mono text-[10px] opacity-75 {isLight ? 'border-rose-200 bg-rose-50' : 'border-white/12 bg-black/45'}">
+              Peak: {fmtNumber(Math.max(0, ...daily.map((d) => d.chars)))} chars
+            </span>
+          </div>
+          <div class="mt-6 flex h-48 items-end gap-3 border-b pb-1 {isLight ? 'border-rose-200/70' : 'border-white/10'}">
             {#each daily as d}
-              <div class="flex flex-1 flex-col items-center gap-2">
-                <div class="text-[10px] font-mono opacity-60">{d.chars > 0 ? d.chars : ''}</div>
-                <div class="w-full rounded-t-xl bg-white/5 flex items-end h-32">
+              <div class="flex flex-1 flex-col items-center gap-2 group">
+                <div class="text-[10px] font-mono opacity-60 group-hover:opacity-100">{d.chars > 0 ? fmtNumber(d.chars) : '—'}</div>
+                <div class="w-full rounded-t-xl flex items-end h-32 {isLight ? 'bg-rose-100/70' : 'bg-white/[0.04]'}">
                   <div
-                    class="w-full rounded-t-xl bg-gradient-to-t from-rose-600 to-rose-300 transition-all"
-                    style="height: {Math.max(4, Math.round((d.chars / maxDaily) * 100))}%"
+                    class="w-full rounded-t-xl bg-gradient-to-t from-rose-600 via-rose-400 to-zinc-100 transition-all duration-300 group-hover:brightness-110"
+                    style="height: {Math.max(6, Math.round((d.chars / maxDaily) * 100))}%"
                   ></div>
                 </div>
                 <div class="text-[10px] font-mono opacity-60">{d.date.slice(5)}</div>
@@ -510,19 +637,25 @@
           </div>
         </div>
 
-        <div class="rounded-2xl border p-5 {cardCls}">
-          <h2 class="text-sm font-bold">Usage Breakdown</h2>
-          <div class="mt-4 flex flex-col gap-3.5">
-            {#each ['tts', 'stt', 'stream', 'clone'] as kind}
-              {@const count = breakdown[kind] || 0}
+        <div class="rounded-3xl border p-6 {cardCls}">
+          <h2 class="text-sm font-bold tracking-tight">Usage Breakdown</h2>
+          <p class="text-[11px] opacity-60">Split across all 4 engines</p>
+          <div class="mt-5 flex flex-col gap-4">
+            {#each [
+              { kind: 'tts', label: 'TTS (Text → Speech)', color: 'from-rose-500 to-rose-300' },
+              { kind: 'stt', label: 'STT (Speech → Text)', color: 'from-pink-500 to-pink-300' },
+              { kind: 'stream', label: 'Live Stream', color: 'from-amber-400 to-amber-200' },
+              { kind: 'clone', label: 'Voice Clone', color: 'from-zinc-300 to-white' },
+            ] as row (row.kind)}
+              {@const count = breakdown[row.kind] || 0}
               {@const pct = summary.total_requests ? Math.round((count / summary.total_requests) * 100) : 0}
               <div>
                 <div class="flex justify-between text-xs font-medium">
-                  <span class="uppercase">{kind}</span>
-                  <span class="font-mono opacity-70">{count} ({pct}%)</span>
+                  <span>{row.label}</span>
+                  <span class="font-mono opacity-75">{count} ({pct}%)</span>
                 </div>
-                <div class="mt-1.5 h-2 rounded-full bg-white/10 overflow-hidden">
-                  <div class="h-full rounded-full bg-rose-400" style="width: {pct}%"></div>
+                <div class="mt-1.5 h-2 rounded-full overflow-hidden {isLight ? 'bg-rose-100' : 'bg-white/10'}">
+                  <div class="h-full rounded-full bg-gradient-to-r {row.color} transition-all" style="width: {pct}%"></div>
                 </div>
               </div>
             {/each}
@@ -531,61 +664,269 @@
       </div>
 
     {:else if activeTab === 'profile'}
-      <h1 class="text-2xl font-bold tracking-tight">Profile &amp; Account Status</h1>
-      <p class="mt-1 text-sm opacity-65">Manage your personal details, password, and account status.</p>
-
-      <div class="mt-6 grid grid-cols-1 gap-5 max-w-2xl">
-        <div class="rounded-2xl border p-5 flex items-center justify-between {cardCls}">
-          <div>
-            <div class="text-xs opacity-60">Account Status</div>
-            <div class="mt-1 text-lg font-bold capitalize">{user.status}</div>
-            <div class="text-xs opacity-60">Role: {user.role.toUpperCase()} · Member since {fmtDate(user.created_at)}</div>
-          </div>
-          <span class="rounded-full border px-4 py-1.5 text-xs font-bold uppercase {user.status === 'active'
-            ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
-            : 'border-red-400/40 bg-red-500/15 text-red-300'}">
-            {user.status}
-          </span>
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-bold tracking-tight">Profile &amp; Account</h1>
+          <p class="mt-1 text-sm opacity-65">Manage your name, password, account ID, and active plan summary.</p>
         </div>
+        <span
+          class="inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider {user.status === 'active'
+            ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+            : 'border-red-400/40 bg-red-500/15 text-red-300'}"
+        >
+          <span class="h-1.5 w-1.5 rounded-full {user.status === 'active' ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'}"></span>
+          {user.status}
+        </span>
+      </div>
 
-        <form onsubmit={saveProfile} class="rounded-2xl border p-6 flex flex-col gap-4 {cardCls}">
-          <label class="flex flex-col gap-1.5 text-xs font-medium">
-            <span class="opacity-75">Full Name</span>
-            <input
-              type="text"
-              required
-              bind:value={profileName}
-              class="rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:border-rose-400 {isLight
-                ? 'border-zinc-200 bg-zinc-50'
-                : 'border-white/12 bg-black/40'}"
-            />
-          </label>
-          <label class="flex flex-col gap-1.5 text-xs font-medium">
-            <span class="opacity-75">Email (read-only)</span>
-            <input
-              type="email"
-              value={user.email}
-              disabled
-              class="rounded-xl border px-3.5 py-2.5 text-sm opacity-60 {isLight
-                ? 'border-zinc-200 bg-zinc-100'
-                : 'border-white/10 bg-black/25'}"
-            />
-          </label>
-          <label class="flex flex-col gap-1.5 text-xs font-medium">
-            <span class="opacity-75">New Password (optional, 6+ chars)</span>
-            <input
-              type="password"
-              bind:value={newPassword}
-              placeholder="Leave blank to keep current password"
-              class="rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:border-rose-400 {isLight
-                ? 'border-zinc-200 bg-zinc-50'
-                : 'border-white/12 bg-black/40'}"
-            />
-          </label>
-          <button type="submit" class="w-fit cursor-pointer rounded-full bg-rose-500 px-6 py-2.5 text-sm font-bold text-white hover:bg-rose-400">
-            Save Changes
-          </button>
+      <!-- Profile Hero Banner (Felt-texture theme) -->
+      <div
+        class="relative mt-6 overflow-hidden rounded-3xl border p-6 {isLight
+          ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7] text-zinc-900'
+          : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] text-rose-50 shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+      >
+        <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <div class="relative z-10 flex flex-wrap items-center justify-between gap-5">
+          <div class="flex items-center gap-4">
+            <div
+              class="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border text-xl font-extrabold uppercase tracking-tight {isLight
+                ? 'border-rose-300 bg-white text-rose-700 shadow-sm'
+                : 'border-white/30 bg-gradient-to-br from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd] text-[#19070c] shadow-[0_8px_24px_rgba(255,255,255,0.12)]'}"
+            >
+              {user.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2) || 'U'}
+            </div>
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-xl font-bold tracking-tight">{user.name}</h2>
+                <span class="rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 bg-white text-rose-700' : 'border-white/15 bg-black/55 text-zinc-200'}">
+                  {user.role}
+                </span>
+              </div>
+              <p class="mt-0.5 text-sm opacity-70">{user.email}</p>
+              <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px] opacity-70">
+                <span>Member since {fmtDate(user.created_at)}</span>
+                <span>·</span>
+                <button
+                  type="button"
+                  onclick={() => copyText(user.id)}
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition-colors {isLight
+                    ? 'border-rose-200 bg-white/80 hover:bg-white'
+                    : 'border-white/15 bg-black/50 hover:border-white/35'}"
+                  title="Copy Account ID"
+                >
+                  <span>ID: {user.id}</span>
+                  <svg class="h-3 w-3 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-3">
+            <div class="rounded-2xl border px-4 py-2.5 text-right {isLight ? 'border-rose-200 bg-white/80' : 'border-white/12 bg-black/45'}">
+              <div class="text-[10px] font-mono uppercase tracking-wider opacity-60">Active Plan</div>
+              <div class="mt-0.5 font-mono text-sm font-extrabold uppercase text-rose-400">{user.plan_name}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2-Column Balanced Profile Content -->
+      <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <!-- Left: Edit Details & Security -->
+        <form onsubmit={saveProfile} class="lg:col-span-7 flex flex-col gap-5 rounded-3xl border p-6 {cardCls}">
+          <div>
+            <h3 class="text-base font-bold tracking-tight">Personal Information</h3>
+            <p class="mt-0.5 text-xs opacity-60">Update your display name shown across the studio and support chat.</p>
+          </div>
+
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label class="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2">
+              <span class="opacity-80">Full Name</span>
+              <input
+                type="text"
+                required
+                bind:value={profileName}
+                placeholder="Your full name"
+                class="rounded-xl border px-4 py-2.5 text-sm outline-none transition-colors focus:border-rose-400 {isLight
+                  ? 'border-zinc-200 bg-zinc-50 text-zinc-900'
+                  : 'border-white/12 bg-black/45 text-white'}"
+              />
+            </label>
+
+            <label class="flex flex-col gap-1.5 text-xs font-medium">
+              <span class="opacity-80 flex items-center justify-between">
+                <span>Email Address</span>
+                <span class="font-mono text-[10px] uppercase opacity-55">Read-only</span>
+              </span>
+              <input
+                type="email"
+                value={user.email}
+                disabled
+                class="rounded-xl border px-4 py-2.5 text-sm opacity-60 {isLight
+                  ? 'border-zinc-200 bg-zinc-100'
+                  : 'border-white/10 bg-black/25'}"
+              />
+            </label>
+
+            <div class="flex flex-col gap-1.5 text-xs font-medium">
+              <span class="opacity-80">Account ID</span>
+              <div class="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={user.id}
+                  readonly
+                  class="w-full min-w-0 rounded-xl border px-4 py-2.5 font-mono text-xs opacity-80 {isLight
+                    ? 'border-zinc-200 bg-zinc-100'
+                    : 'border-white/10 bg-black/25'}"
+                />
+                <button
+                  type="button"
+                  onclick={() => copyText(user.id)}
+                  class="shrink-0 cursor-pointer rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors {isLight
+                    ? 'border-zinc-200 hover:bg-zinc-100'
+                    : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Security / Password Section -->
+          <div class="border-t pt-5 {isLight ? 'border-rose-200/70' : 'border-white/10'}">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-base font-bold tracking-tight">Security &amp; Password</h3>
+                <p class="mt-0.5 text-xs opacity-60">Leave blank if you want to keep your current password.</p>
+              </div>
+              <button
+                type="button"
+                onclick={() => (showPassword = !showPassword)}
+                class="cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors {isLight
+                  ? 'border-zinc-200 hover:bg-zinc-100'
+                  : 'border-white/15 hover:bg-white/10'}"
+              >
+                {showPassword ? 'Hide' : 'Show'}
+              </button>
+            </div>
+
+            <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label class="flex flex-col gap-1.5 text-xs font-medium">
+                <span class="opacity-80">New Password</span>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  bind:value={newPassword}
+                  placeholder="Min. 6 characters"
+                  class="rounded-xl border px-4 py-2.5 text-sm outline-none transition-colors focus:border-rose-400 {isLight
+                    ? 'border-zinc-200 bg-zinc-50 text-zinc-900'
+                    : 'border-white/12 bg-black/45 text-white'}"
+                />
+              </label>
+
+              <label class="flex flex-col gap-1.5 text-xs font-medium">
+                <span class="opacity-80">Confirm New Password</span>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  bind:value={confirmPassword}
+                  placeholder="Re-enter password"
+                  class="rounded-xl border px-4 py-2.5 text-sm outline-none transition-colors focus:border-rose-400 {isLight
+                    ? 'border-zinc-200 bg-zinc-50 text-zinc-900'
+                    : 'border-white/12 bg-black/45 text-white'}"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <span class="text-[11px] opacity-55">Changes are saved immediately to your account.</span>
+            <button
+              type="submit"
+              disabled={savingProfile}
+              class="api-unlock-btn cursor-pointer rounded-full px-6 py-2.5 text-sm font-bold transition-all hover:-translate-y-0.5 active:scale-[0.98] disabled:opacity-50"
+            >
+              {savingProfile ? 'Saving…' : 'Save Changes'}
+            </button>
+          </div>
         </form>
+
+        <!-- Right: Quota, Plan & Session Overview -->
+        <div class="lg:col-span-5 flex flex-col gap-5">
+          <div class="rounded-3xl border p-6 {cardCls}">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-bold tracking-tight">Plan &amp; Quota</h3>
+              <button
+                type="button"
+                onclick={() => (activeTab = 'plans')}
+                class="cursor-pointer text-xs font-semibold text-rose-400 hover:underline"
+              >
+                Manage Plan →
+              </button>
+            </div>
+
+            <div class="mt-5 flex flex-col gap-4">
+              <div>
+                <div class="flex items-center justify-between text-xs font-medium">
+                  <span class="opacity-75">Characters Used</span>
+                  <span class="font-mono font-bold">{fmtNumber(summary.chars_used)} / {fmtNumber(summary.chars_limit)}</span>
+                </div>
+                <div class="mt-2 h-2 w-full overflow-hidden rounded-full {isLight ? 'bg-rose-100' : 'bg-white/10'}">
+                  <div class="h-full rounded-full bg-gradient-to-r from-rose-500 to-pink-400 transition-all" style="width: {quotaPct}%"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between text-xs font-medium">
+                  <span class="opacity-75">Voice Clones</span>
+                  <span class="font-mono font-bold">{summary.clones_used} / {summary.clones_limit}</span>
+                </div>
+                <div class="mt-2 h-2 w-full overflow-hidden rounded-full {isLight ? 'bg-rose-100' : 'bg-white/10'}">
+                  <div
+                    class="h-full rounded-full bg-gradient-to-r from-rose-400 to-amber-300 transition-all"
+                    style="width: {Math.min(100, Math.round((summary.clones_used / Math.max(1, summary.clones_limit)) * 100))}%"
+                  ></div>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3 pt-1">
+                <div class="rounded-2xl border p-3.5 {isLight ? 'border-rose-200 bg-rose-50/60' : 'border-white/10 bg-black/40'}">
+                  <div class="text-[10px] font-mono uppercase opacity-60">Active API Keys</div>
+                  <div class="mt-1 font-mono text-xl font-extrabold">{summary.active_keys}</div>
+                </div>
+                <div class="rounded-2xl border p-3.5 {isLight ? 'border-rose-200 bg-rose-50/60' : 'border-white/10 bg-black/40'}">
+                  <div class="text-[10px] font-mono uppercase opacity-60">Total Requests</div>
+                  <div class="mt-1 font-mono text-xl font-extrabold">{fmtNumber(summary.total_requests)}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-3xl border p-6 {cardCls}">
+            <h3 class="text-base font-bold tracking-tight">Session</h3>
+            <p class="mt-1 text-xs opacity-60">Signed in as <span class="font-medium opacity-90">{user.email}</span>.</p>
+            <div class="mt-4 flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onclick={() => (activeTab = 'keys')}
+                class="cursor-pointer rounded-full border px-4 py-2 text-xs font-semibold transition-colors {isLight
+                  ? 'border-rose-200 hover:bg-rose-50'
+                  : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+              >
+                Manage API Keys
+              </button>
+              <button
+                type="button"
+                onclick={onLogout}
+                class="cursor-pointer rounded-full border border-red-400/35 bg-red-500/10 px-4 py-2 text-xs font-bold text-red-300 transition-colors hover:bg-red-500/20"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
     {:else if activeTab === 'keys'}
@@ -675,45 +1016,109 @@
       </div>
 
     {:else if activeTab === 'plans'}
-      <h1 class="text-2xl font-bold tracking-tight">Plans &amp; Billing</h1>
-      <p class="mt-1 text-sm opacity-65">View your active plan and upgrade or switch instantly.</p>
-
-      <div class="mt-6 rounded-2xl border p-5 flex flex-wrap items-center justify-between gap-4 {cardCls}">
+      <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div class="text-xs font-mono uppercase opacity-60">Your Active Plan</div>
-          <div class="mt-1 text-2xl font-bold text-rose-400">{user.plan_name} <span class="text-sm font-normal opacity-70">${user.plan_price}/mo</span></div>
-          <div class="mt-1 text-xs opacity-70">{fmtNumber(user.chars_used)} / {fmtNumber(user.chars_limit)} characters used</div>
+          <h1 class="text-2xl font-bold tracking-tight">Plans &amp; Billing</h1>
+          <p class="mt-1 text-sm opacity-65">Manage your subscription for TTS, STT, voice cloning &amp; live streaming.</p>
         </div>
-        <span class="rounded-full bg-emerald-500/20 px-4 py-1.5 text-xs font-bold text-emerald-300">Active</span>
+        <span class="rounded-lg border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider {isLight ? 'border-zinc-900 bg-zinc-950 text-white' : 'border-white/20 bg-black text-zinc-100'}">
+          50% Off Deal Active
+        </span>
       </div>
 
+      <!-- Active Plan Felt Hero Banner -->
+      <div
+        class="relative mt-6 overflow-hidden rounded-3xl border p-6 {isLight
+          ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+          : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+      >
+        <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <div class="relative z-10 flex flex-wrap items-center justify-between gap-5">
+          <div>
+            <div class="text-[10px] font-mono uppercase tracking-[0.2em] opacity-65">Your Active Plan</div>
+            <div class="mt-1 flex flex-wrap items-baseline gap-2.5">
+              <span class="text-3xl font-extrabold tracking-tight text-rose-400">{user.plan_name}</span>
+              <span class="font-mono text-sm opacity-70">${user.plan_price}/mo</span>
+            </div>
+            <div class="mt-3 max-w-sm">
+              <div class="flex items-center justify-between text-[11px] opacity-75">
+                <span>Characters used</span>
+                <span class="font-mono font-bold">{fmtNumber(user.chars_used)} / {fmtNumber(user.chars_limit)}</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full {isLight ? 'bg-rose-200/70' : 'bg-white/10'}">
+                <div class="h-full rounded-full bg-gradient-to-r from-rose-500 to-zinc-100" style="width: {quotaPct}%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-3">
+            <div class="rounded-2xl border px-4 py-2.5 text-center {isLight ? 'border-rose-200 bg-white/80' : 'border-white/12 bg-black/50'}">
+              <div class="text-[10px] font-mono uppercase opacity-60">Voice Clones</div>
+              <div class="mt-0.5 font-mono text-sm font-extrabold">{summary.clones_used} / {summary.clones_limit}</div>
+            </div>
+            <span class="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-4 py-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
+              Active
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3-Column Plan Cards Grid -->
       <div class="mt-6 grid grid-cols-1 gap-5 md:grid-cols-3">
         {#each plans as p (p.id)}
           {@const isCurrent = p.id === user.plan_id}
-          <div class="flex flex-col rounded-3xl border p-6 {cardCls} {p.is_featured ? 'ring-2 ring-rose-400/60' : ''}">
-            <div class="flex items-center justify-between">
-              <h3 class="text-lg font-bold">{p.name}</h3>
-              {#if isCurrent}
-                <span class="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 uppercase">Current</span>
-              {/if}
+          <div
+            class="relative flex flex-col overflow-hidden rounded-3xl border p-6 transition-all {p.is_featured
+              ? isLight
+                ? 'border-rose-400 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7] shadow-lg'
+                : 'border-white/25 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_20px_50px_rgba(0,0,0,0.65)]'
+              : cardCls}"
+          >
+            {#if p.is_featured}
+              <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+              <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+            {/if}
+
+            <div class="relative z-10 flex flex-1 flex-col">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-lg font-bold tracking-tight">{p.name}</h3>
+                {#if isCurrent}
+                  <span class="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-300">Current</span>
+                {:else if p.is_featured}
+                  <span class="rounded-lg border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase {isLight ? 'border-zinc-900 bg-zinc-950 text-white' : 'border-white/20 bg-black text-zinc-100'}">Popular</span>
+                {/if}
+              </div>
+
+              <p class="mt-1 text-xs opacity-65">{p.tagline}</p>
+
+              <div class="mt-5 flex items-baseline gap-1">
+                <span class="font-mono text-4xl font-extrabold tracking-tight">${p.price_monthly}</span>
+                <span class="text-xs font-medium opacity-60">/month</span>
+              </div>
+
+              <div class="my-5 h-px w-full {isLight ? 'bg-rose-200/70' : 'bg-white/10'}"></div>
+
+              <ul class="flex-1 space-y-2.5 text-xs opacity-85">
+                {#each p.features as f}
+                  <li class="flex items-start gap-2.5">
+                    <span class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] {isLight ? 'border-rose-300 bg-rose-100 text-rose-700' : 'border-rose-400/40 bg-rose-500/15 text-rose-300'}">✓</span>
+                    <span>{f}</span>
+                  </li>
+                {/each}
+              </ul>
+
+              <button
+                type="button"
+                disabled={isCurrent}
+                onclick={() => subscribePlan(p.id)}
+                class="mt-6 w-full rounded-full py-3 text-xs font-bold transition-all {isCurrent
+                  ? 'border border-white/15 bg-white/[0.04] opacity-60 cursor-default'
+                  : 'api-unlock-btn cursor-pointer hover:-translate-y-0.5 active:scale-[0.98]'}"
+              >
+                {isCurrent ? 'Current Active Plan' : `Buy ${p.name}`}
+              </button>
             </div>
-            <p class="mt-1 text-xs opacity-65">{p.tagline}</p>
-            <div class="mt-4 text-3xl font-extrabold">${p.price_monthly}<span class="text-sm font-normal opacity-60">/mo</span></div>
-            <ul class="mt-4 flex-1 space-y-2 text-xs opacity-80">
-              {#each p.features as f}
-                <li class="flex items-center gap-2"><span class="text-rose-400">✓</span> {f}</li>
-              {/each}
-            </ul>
-            <button
-              type="button"
-              disabled={isCurrent}
-              onclick={() => subscribePlan(p.id)}
-              class="mt-6 cursor-pointer rounded-full py-2.5 text-xs font-bold transition-all {isCurrent
-                ? 'border border-white/15 opacity-50 cursor-default'
-                : 'bg-rose-500 text-white hover:bg-rose-400'}"
-            >
-              {isCurrent ? 'Active Plan' : `Buy ${p.name}`}
-            </button>
           </div>
         {/each}
       </div>

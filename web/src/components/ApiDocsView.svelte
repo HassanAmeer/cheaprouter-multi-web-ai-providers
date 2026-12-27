@@ -262,6 +262,21 @@
     }
   ]
 }`,
+    'POST /v1/audio/transcriptions': `{
+  "text": "Assalamu alaikum, yeh TinyASR built-in STT ka live test hai.",
+  "language": "ur",
+  "detected_language": "ur",
+  "duration": 3.42,
+  "gen_s": 0.48,
+  "rt": 0.14,
+  "costMicros": 3420,
+  "words": [
+    { "text": "Assalamu", "start": 0.12, "end": 0.65, "join": false },
+    { "text": "alaikum,", "start": 0.66, "end": 1.18, "join": false }
+  ],
+  "model": "tinyasr-local",
+  "packId": "hi-mr-ur"
+}`,
     'GET /v1/videos/{id}': `{
   "id": "video_abc123",
   "object": "video",
@@ -968,6 +983,72 @@
       ],
     },
     {
+      title: 'Built-in STT',
+      icon: 'mic',
+      intro:
+        'Local quantized INT4 speech-to-text using model tinyasr-local (38 packs, 75 languages, ~41–48 MB RAM/pack). Managed via Pipe Models (Output $/sec audio) and tested live in Playground.',
+      endpoints: [
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Transcribe audio (JSON)',
+          description:
+            'OpenAI-compatible multipart transcription. Supports model=tinyasr-local, optional language (omit for TinyLID auto-detect), modelId pack override, and exact costMicros billing.',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\
+  -H "Authorization: Bearer ${key}" \\
+  -F "model=tinyasr-local" \\
+  -F "language=ur" \\
+  -F "response_format=json" \\
+  -F "file=@sample-16k.wav"`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Specific language pack override (modelId)',
+          description:
+            'Pin a specific downloaded pack via modelId (e.g. hi-mr-ur, en-ru-uk, ar) or model=tinyasr/<pack-id>. Omit language to auto-detect with TinyLID.',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\
+  -H "Authorization: Bearer ${key}" \\
+  -F "model=tinyasr-local" \\
+  -F "modelId=hi-mr-ur" \\
+  -F "file=@sample-16k.wav"`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Subtitles & output formats (SRT / VTT / text / verbose_json)',
+          description:
+            'Pass response_format=srt, vtt, text, verbose_json, or json. Subtitle formats return timestamped captions generated from word timings.',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\
+  -H "Authorization: Bearer ${key}" \\
+  -F "model=tinyasr-local" \\
+  -F "response_format=srt" \\
+  -F "file=@sample-16k.wav"`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Live streaming chunk dictation',
+          description:
+            'Send ~2.5s 16 kHz mono WAV microphone chunks sequentially with your API key (same pattern used by Playground STT Studio Step 1).',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "X-Project-Id: YOUR_PROJECT_ID" \\
+  -F "model=tinyasr-local" \\
+  -F "response_format=json" \\
+  -F "file=@stream-chunk.wav"`,
+        },
+        {
+          method: 'GET',
+          path: '/api/media-providers/builtin/tinyasr/status',
+          label: 'Status, 38 language packs & RAM/ROM budget',
+          description:
+            'Admin session endpoint returning engine build status, installed/loaded packs, active queue, and RAM/disk metrics.',
+          sample: `curl "${base}/api/media-providers/builtin/tinyasr/status"`,
+        },
+      ],
+    },
+    {
       title: 'Video',
       icon: 'movie',
       intro: 'Video generation / editing for media websites. Long jobs return a job id you poll.',
@@ -1464,8 +1545,16 @@
           path: '/v1/audio/transcriptions',
           label: 'Transcribe with specific language pack (STT)',
           description:
-            'Admin & User. Pass model=tinyasr/<pack-id> (e.g., tinyasr/hi-mr-ur or tinyasr/en-ru-uk) or omit language for TinyLID auto-detection.',
-          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "model=tinyasr/en-ru-uk" \\\n  -F "file=@sample-16k.wav"`,
+            'Admin & User. Pass modelId=<pack-id> or model=tinyasr/<pack-id> (e.g., hi-mr-ur or en-ru-uk), or omit language for TinyLID auto-detection. Supports response_format=json|verbose_json|text|srt|vtt.',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "model=tinyasr-local" \\\n  -F "modelId=en-ru-uk" \\\n  -F "response_format=json" \\\n  -F "file=@sample-16k.wav"`,
+        },
+        {
+          method: 'POST',
+          path: '/v1/audio/transcriptions',
+          label: 'Subtitles & plain text (SRT / VTT / text)',
+          description:
+            'Admin, User & Landing. Returns SubRip captions (srt), WebVTT (vtt), raw transcript (text), or verbose_json with word timings.',
+          sample: `curl -X POST "${base}/v1/audio/transcriptions" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "model=tinyasr-local" \\\n  -F "response_format=srt" \\\n  -F "file=@sample-16k.wav"`,
         },
         {
           method: 'GET',
@@ -1733,6 +1822,7 @@
         p.startsWith('/panel/create-user') ||
         p.startsWith('/panel/plans/redeem-coupon') ||
         p.startsWith('/v1/audio/voices') ||
+        p.startsWith('/v1/audio/transcriptions') ||
         p.startsWith('/api/media-providers/builtin/spoken-tts-25/clone/audio')
       )
     }
@@ -1748,6 +1838,7 @@
       (ep.method === 'GET' && p === '/panel/plans') ||
       p.startsWith('/v1/audio/speech') ||
       p.startsWith('/v1/audio/voices') ||
+      p.startsWith('/v1/audio/transcriptions') ||
       p.startsWith('/api/media-providers/builtin/spoken-tts-25/clone/audio')
     )
   }
@@ -1760,6 +1851,7 @@
   let testHeadersText = $state<string>('{}')
   let testPayloadText = $state<string>('')
   let testPath = $state<string>('')
+  let testAudioFile = $state<File | null>(null)
   let testLoading = $state(false)
   let testBodyExpanded = $state(false)
   let testError = $state<string>('')
@@ -1800,6 +1892,15 @@
 
   const currentTestItem = $derived(
     testEndpointList.find((item) => item.key === testEndpointKey) ?? testEndpointList[0] ?? null,
+  )
+
+  const isMultipartTestEndpoint = $derived(
+    Boolean(
+      currentTestItem &&
+        (currentTestItem.ep.path.startsWith('/v1/audio/transcriptions') ||
+          currentTestItem.ep.path.startsWith('/api/media-providers/builtin/tinyasr/test') ||
+          currentTestItem.ep.sample.includes('-F "file=@')),
+    ),
   )
 
   function saveTestApiKey(val: string) {
@@ -1859,8 +1960,13 @@
       nextPath = nextPath.replaceAll('{model_id}', firstModelId)
     }
     testPath = nextPath
+    testAudioFile = null
     testResult = null
     testError = ''
+    const isMultipart =
+      item.ep.path.startsWith('/v1/audio/transcriptions') ||
+      item.ep.path.startsWith('/api/media-providers/builtin/tinyasr/test') ||
+      item.ep.sample.includes('-F "file=@')
     const extracted = extractPayload(item.ep.sample)
     testPayloadText = extracted
       ? prettyJson(extracted)
@@ -1869,7 +1975,10 @@
         : ''
     const h: Record<string, string> = extractHeaders(item.ep.sample)
     if (testApiKey.trim()) h['Authorization'] = `Bearer ${testApiKey.trim()}`
-    if (item.ep.method !== 'GET' && item.ep.method !== 'DELETE' && !h['Content-Type']) {
+    if (isMultipart) {
+      delete h['Content-Type']
+      delete h['content-type']
+    } else if (item.ep.method !== 'GET' && item.ep.method !== 'DELETE' && !h['Content-Type']) {
       h['Content-Type'] = 'application/json'
     }
     testHeadersText = JSON.stringify(h, null, 2)
@@ -2012,8 +2121,30 @@
       const init: RequestInit = {
         method: currentTestItem.ep.method,
         headers: parsedHeaders,
+        credentials: 'include',
       }
-      if (currentTestItem.ep.method !== 'GET' && currentTestItem.ep.method !== 'DELETE' && testPayloadText.trim()) {
+      if (isMultipartTestEndpoint && currentTestItem.ep.method !== 'GET' && currentTestItem.ep.method !== 'DELETE') {
+        const fd = new FormData()
+        if (testPayloadText.trim()) {
+          try {
+            const fields = JSON.parse(testPayloadText) as Record<string, unknown>
+            for (const [k, v] of Object.entries(fields)) {
+              if (k === 'file') continue
+              if (v !== undefined && v !== null && String(v).trim() !== '') {
+                fd.append(k, String(v))
+              }
+            }
+          } catch {
+            throw new Error('Form fields payload must be valid JSON.')
+          }
+        }
+        if (testAudioFile) {
+          fd.append('file', testAudioFile)
+        }
+        delete parsedHeaders['Content-Type']
+        delete parsedHeaders['content-type']
+        init.body = fd
+      } else if (currentTestItem.ep.method !== 'GET' && currentTestItem.ep.method !== 'DELETE' && testPayloadText.trim()) {
         init.body = testPayloadText
       }
       const res = await fetch(url, init)
@@ -2374,10 +2505,39 @@
           ></textarea>
         </div>
         <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-3 space-y-1.5">
-          <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Request Payload (JSON)</p>
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+            {isMultipartTestEndpoint ? 'Multipart Form Fields (JSON) + Audio File' : 'Request Payload (JSON)'}
+          </p>
+          {#if isMultipartTestEndpoint}
+            <div class="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-brand-500/40 bg-brand-500/5 px-2.5 py-2 text-[11px]">
+              <label class="inline-flex items-center gap-1 rounded-md bg-primary/15 px-2.5 py-1 font-semibold text-primary hover:bg-primary/25 cursor-pointer">
+                <span>{testAudioFile ? 'Change Audio File' : 'Upload Audio File'}</span>
+                <input
+                  type="file"
+                  accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+                  class="hidden"
+                  onchange={(e) => {
+                    const files = (e.currentTarget as HTMLInputElement).files
+                    testAudioFile = files && files[0] ? files[0] : null
+                  }}
+                />
+              </label>
+              {#if testAudioFile}
+                <span class="font-mono text-text-main truncate max-w-[200px]" title={testAudioFile.name}>{testAudioFile.name}</span>
+                <span class="text-text-muted">({(testAudioFile.size / 1024).toFixed(1)} KB)</span>
+                <button
+                  type="button"
+                  onclick={() => (testAudioFile = null)}
+                  class="ml-auto text-rose-400 hover:underline cursor-pointer"
+                >Remove</button>
+              {:else}
+                <span class="text-text-muted italic">Select a WAV/audio file for field "file"</span>
+              {/if}
+            </div>
+          {/if}
           <textarea
             bind:value={testPayloadText}
-            rows={5}
+            rows={isMultipartTestEndpoint ? 3 : 5}
             spellcheck="false"
             placeholder={currentTestItem?.ep.method === 'GET' ? 'No body for GET request' : '{}'}
             class="w-full rounded-lg border border-border-subtle bg-black/40 p-2.5 font-code text-[11px] leading-relaxed text-text-main focus:outline-none focus:border-primary"
@@ -2512,6 +2672,22 @@
               <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-amber-400 font-bold">400</code> — Missing <code class="font-mono">input</code> text.</div>
               <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-rose-400 font-bold">403</code> — Disabled / disallowed language or voice.</div>
               <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-purple-400 font-bold">503</code> — Worker not loaded (toggle ON in Setup).</div>
+            </div>
+          </div>
+        {:else if currentGroup.title === 'Built-in STT'}
+          <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-[11px] font-mono">
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">Output: $/sec audio</span>
+                <span class="px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25">Formats: json · verbose_json · text · srt · vtt</span>
+              </div>
+              <code class="font-mono text-text-main text-[11px]">tinyasr-local</code>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-emerald-400 font-bold">200</code> — Transcript returned with <code class="font-mono">costMicros</code>.</div>
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-amber-400 font-bold">400</code> — Missing multipart <code class="font-mono">file</code> field.</div>
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-rose-400 font-bold">401/403</code> — Invalid API key or model disabled.</div>
+              <div class="rounded-lg border border-border-subtle bg-surface-2/40 p-2"><code class="font-mono text-purple-400 font-bold">503</code> — Engine / <code class="font-mono">silero_vad</code> / pack missing.</div>
             </div>
           </div>
         {/if}

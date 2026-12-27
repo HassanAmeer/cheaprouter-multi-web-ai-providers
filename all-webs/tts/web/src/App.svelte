@@ -536,27 +536,77 @@ ${selectedApiEndpoint.snippet}`
     }
   }
 
-  function sendSupportMessage(preset?: string) {
+  function saveSupportDraft(val: string) {
+    try {
+      if (val.trim()) {
+        localStorage.setItem('spoken_tts_support_draft', val)
+      } else {
+        localStorage.removeItem('spoken_tts_support_draft')
+      }
+    } catch {}
+  }
+
+  async function sendSupportMessage(preset?: string) {
     const content = (preset ?? supportDraft).trim()
     if (!content) return
+
+    // Save draft to localStorage & redirect to login if user is not authenticated
+    if (!currentUser) {
+      supportDraft = content
+      saveSupportDraft(content)
+      supportOpen = false
+      openAuth('login')
+      return
+    }
+
     const next: SupportMsg[] = [
       ...supportMessages,
       { id: Date.now(), from: 'user', text: content, time: nowTimeLabel() },
     ]
     supportMessages = next
     supportDraft = ''
+    saveSupportDraft('')
     try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(next.slice(-40))) } catch {}
-    setTimeout(() => {
+
+    try {
+      await apiFetch('/api/contact', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: currentUser.name,
+          email: currentUser.email,
+          subject: 'Live Support Chat',
+          message: content,
+          account_id: currentUser.id,
+        }),
+      })
       const ack: SupportMsg = {
         id: Date.now() + 1,
         from: 'support',
-        text: 'Thanks! Your message has been received. Our support team will reply shortly.',
+        text: 'Thanks! Your message has been received and linked to your account. Our support team will reply shortly.',
         time: nowTimeLabel(),
       }
       supportMessages = [...supportMessages, ack]
       try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(supportMessages.slice(-40))) } catch {}
-    }, 650)
+    } catch {
+      const ack: SupportMsg = {
+        id: Date.now() + 1,
+        from: 'support',
+        text: 'Saved locally — our support team will reply once connected.',
+        time: nowTimeLabel(),
+      }
+      supportMessages = [...supportMessages, ack]
+      try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(supportMessages.slice(-40))) } catch {}
+    }
   }
+
+  $effect(() => {
+    const val = supportDraft
+    try {
+      if (val) {
+        localStorage.setItem('spoken_tts_support_draft', val)
+      }
+    } catch {}
+  })
 
   $effect(() => {
     const _len = supportMessages.length
@@ -1085,6 +1135,8 @@ ${selectedApiEndpoint.snippet}`
         const parsed = JSON.parse(savedChat)
         if (Array.isArray(parsed) && parsed.length > 0) supportMessages = parsed
       }
+      const savedDraft = localStorage.getItem('spoken_tts_support_draft')
+      if (savedDraft) supportDraft = savedDraft
     } catch {}
     void loadRemoteClones()
     const tick = setInterval(() => {
@@ -1154,7 +1206,7 @@ ${selectedApiEndpoint.snippet}`
     onUserUpdate={(u) => (currentUser = u)}
     onLogout={handleLogout}
     onBackHome={() => openView('home')}
-    onOpenContact={() => (contactSheetOpen = true)}
+    onOpenContact={() => (supportOpen = true)}
   />
 {:else if appView === 'admin' && currentUser?.role === 'admin'}
   <AdminDashboard
@@ -1183,7 +1235,7 @@ ${selectedApiEndpoint.snippet}`
           <a href="#step-generate" onclick={(e) => { e.preventDefault(); handleBottomTab('stream') }} class="hover:text-rose-300 transition-colors">Stream</a>
           <button
             type="button"
-            onclick={() => (contactSheetOpen = true)}
+            onclick={() => (supportOpen = true)}
             class="cursor-pointer hover:text-rose-300 transition-colors"
           >Contact</button>
         </nav>
@@ -3789,132 +3841,137 @@ ${selectedApiEndpoint.snippet}`
       <span class="left-half-label relative z-10 text-xs font-semibold whitespace-nowrap">Get API</span>
     </button>
   </aside>
-
-  <!-- ══════════ FLOATING BOTTOM-RIGHT CONTACT SUPPORT / LIVE CHAT SHEET ══════════ -->
-  <div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
-    {#if supportOpen}
-      <section
-        class="support-sheet relative flex h-[560px] max-h-[calc(100vh-6.5rem)] w-[460px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-3xl"
-        aria-label="Contact Support live chat"
-      >
-        <!-- Exact plush felt table texture -->
-        <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
-        <div class="support-sheet-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
-
-        <!-- Header -->
-        <div class="support-sheet-header relative z-10 flex items-center justify-between px-4 py-3.5">
-          <div class="flex items-center gap-2.5">
-            <span class="relative flex h-2.5 w-2.5">
-              <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-70"></span>
-              <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-400"></span>
-            </span>
-            <div class="leading-tight">
-              <h3 class="support-title text-sm font-bold text-white">Contact Support</h3>
-              <p class="support-sub text-[10px] font-medium text-rose-200/75">Live Chat</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onclick={() => (supportOpen = false)}
-            class="support-close-btn flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors"
-            aria-label="Close support chat"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-
-        <!-- Messages thread -->
-        <div
-          bind:this={supportScrollEl}
-          class="support-messages relative z-10 flex flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3"
-        >
-          {#each supportMessages as msg (msg.id)}
-            <div class="flex flex-col {msg.from === 'user' ? 'items-end' : 'items-start'}">
-              <div
-                class="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed {msg.from === 'user' ? 'support-msg-user' : 'support-msg-bot'}"
-              >
-                <span class="relative z-10">{msg.text}</span>
-              </div>
-              <span class="support-time mt-1 px-1 text-[9.5px] font-mono opacity-60">{msg.time}</span>
-            </div>
-          {/each}
-
-          {#if supportMessages.length === 1}
-            <div class="mt-1 flex flex-wrap gap-1.5">
-              {#each ['Voice Cloning help', 'Audio download issue', 'Request a language'] as chip (chip)}
-                <button
-                  type="button"
-                  onclick={() => sendSupportMessage(chip)}
-                  class="support-chip cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-medium transition-colors"
-                >
-                  {chip}
-                </button>
-              {/each}
-            </div>
-          {/if}
-        </div>
-
-        <!-- Input bar (minimum 2 lines textarea) -->
-        <form
-          onsubmit={(e) => {
-            e.preventDefault()
-            sendSupportMessage()
-          }}
-          class="support-input-bar relative z-10 flex items-end gap-2.5 px-3.5 py-3"
-        >
-          <textarea
-            rows="2"
-            bind:value={supportDraft}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                sendSupportMessage()
-              }
-            }}
-            placeholder="Write a message..."
-            class="support-input min-h-[54px] max-h-[120px] min-w-0 flex-1 resize-none rounded-2xl px-3.5 py-2.5 text-sm leading-snug outline-none"
-            aria-label="Support message"
-          ></textarea>
-          <button
-            type="submit"
-            disabled={!supportDraft.trim()}
-            class="support-send-btn mb-0.5 flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
-            aria-label="Send message"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m22 2-7 20-4-9-9-4 20-7z" />
-            </svg>
-          </button>
-        </form>
-      </section>
-    {/if}
-
-    <!-- Floating Trigger Button -->
-    <button
-      type="button"
-      onclick={() => (contactSheetOpen = true)}
-      class="support-fab relative flex h-13 w-13 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 active:scale-95"
-      aria-label="Open Contact Support"
-      title="Contact Support"
-    >
-      <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
-      <span class="relative z-10 flex items-center justify-center">
-        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-        </svg>
-      </span>
-      <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
-    </button>
-  </div>
   </div>
 {/if}
 
-<ContactSheet
-  bind:open={contactSheetOpen}
-  user={currentUser}
-  {theme}
-  onRequireLogin={() => openAuth('login')}
-/>
+<!-- ══════════ SHARED FLOATING BOTTOM-RIGHT LIVE CHAT SHEET (Landing, User & Admin) ══════════ -->
+<div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
+  {#if supportOpen}
+    <section
+      class="support-sheet relative flex h-[560px] max-h-[calc(100vh-6.5rem)] w-[460px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-3xl"
+      aria-label="Contact Support live chat"
+    >
+      <!-- Exact plush felt table texture -->
+      <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <div class="support-sheet-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+
+      <!-- Header -->
+      <div class="support-sheet-header relative z-10 flex items-center justify-between px-4 py-3.5">
+        <div class="flex items-center gap-2.5">
+          <span class="relative flex h-2.5 w-2.5">
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-70"></span>
+            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+          </span>
+          <div class="leading-tight">
+            <h3 class="support-title text-sm font-bold text-white">Contact Support</h3>
+            <p class="support-sub text-[10px] font-medium text-rose-200/75">
+              {#if currentUser}
+                Live Chat · <span class="font-mono text-rose-300">{currentUser.id}</span>
+              {:else}
+                Live Chat · Sign in on send
+              {/if}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onclick={() => (supportOpen = false)}
+          class="support-close-btn flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors"
+          aria-label="Close support chat"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Messages thread -->
+      <div
+        bind:this={supportScrollEl}
+        class="support-messages relative z-10 flex flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3"
+      >
+        {#each supportMessages as msg (msg.id)}
+          <div class="flex flex-col {msg.from === 'user' ? 'items-end' : 'items-start'}">
+            <div
+              class="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed {msg.from === 'user' ? 'support-msg-user' : 'support-msg-bot'}"
+            >
+              <span class="relative z-10">{msg.text}</span>
+            </div>
+            <span class="support-time mt-1 px-1 text-[9.5px] font-mono opacity-60">{msg.time}</span>
+          </div>
+        {/each}
+
+        {#if supportMessages.length === 1}
+          <div class="mt-1 flex flex-wrap gap-1.5">
+            {#each ['Voice Cloning help', 'Audio download issue', 'Request a language'] as chip (chip)}
+              <button
+                type="button"
+                onclick={() => sendSupportMessage(chip)}
+                class="support-chip cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-medium transition-colors"
+              >
+                {chip}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Input bar (minimum 2 lines textarea, auto-saved to localStorage) -->
+      <form
+        onsubmit={(e) => {
+          e.preventDefault()
+          sendSupportMessage()
+        }}
+        class="support-input-bar relative z-10 flex items-end gap-2.5 px-3.5 py-3"
+      >
+        <textarea
+          rows="2"
+          bind:value={supportDraft}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              sendSupportMessage()
+            }
+          }}
+          placeholder={currentUser ? 'Write a message...' : 'Write a message (draft auto-saved)...'}
+          class="support-input min-h-[54px] max-h-[120px] min-w-0 flex-1 resize-none rounded-2xl px-3.5 py-2.5 text-sm leading-snug outline-none"
+          aria-label="Support message"
+        ></textarea>
+        <button
+          type="submit"
+          disabled={!supportDraft.trim()}
+          class="support-send-btn mb-0.5 flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+          aria-label="Send message"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m22 2-7 20-4-9-9-4 20-7z" />
+          </svg>
+        </button>
+      </form>
+    </section>
+  {/if}
+
+  <!-- Floating Trigger Button -->
+  <button
+    type="button"
+    onclick={() => (supportOpen = !supportOpen)}
+    class="support-fab relative flex h-13 w-13 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 active:scale-95"
+    aria-label="Open Contact Support Chat"
+    title="Contact Support"
+  >
+    <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+    <span class="relative z-10 flex items-center justify-center">
+      {#if supportOpen}
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      {:else}
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      {/if}
+    </span>
+    <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
+  </button>
+</div>
 </div>
