@@ -468,8 +468,9 @@
         </button>
       </div>
 
-      <!-- KPI Grid (Felt-texture themed cards) -->
+      <!-- KPI Grid (Felt-texture themed cards with subtle animated background SVGs) -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <!-- 1. Characters Used -->
         <div
           class="relative overflow-hidden rounded-3xl border p-5 {isLight
             ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
@@ -477,6 +478,15 @@
         >
           <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
           <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <!-- BG Animated SVG: Typography & live character synthesis waves -->
+          <svg class="ud-bg-svg pointer-events-none absolute -right-1 bottom-0 h-28 w-40 opacity-60" viewBox="0 0 144 112" fill="none" aria-hidden="true">
+            <text x="14" y="80" font-family="ui-monospace, monospace" font-size="64" font-weight="800" stroke="#fda4af" stroke-opacity="0.78" stroke-width="1.3" fill="rgba(251,113,133,0.06)">Aa</text>
+            <line x1="14" y1="90" x2="132" y2="90" stroke="#fafafa" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="4 4" class="ud-dash-flow" />
+            <rect x="96" y="20" width="3.5" height="24" rx="1.7" fill="#fb7185" class="ud-eq ud-eq-1" />
+            <rect x="104" y="12" width="3.5" height="34" rx="1.7" fill="#fafafa" class="ud-eq ud-eq-2" />
+            <rect x="112" y="18" width="3.5" height="26" rx="1.7" fill="#fda4af" class="ud-eq ud-eq-3" />
+            <rect x="120" y="24" width="3.5" height="18" rx="1.7" fill="#fb7185" class="ud-eq ud-eq-4" />
+          </svg>
           <div class="relative z-10">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Characters Used</span>
@@ -490,6 +500,7 @@
           </div>
         </div>
 
+        <!-- 2. Total Requests -->
         <div
           class="relative overflow-hidden rounded-3xl border p-5 {isLight
             ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
@@ -497,6 +508,16 @@
         >
           <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
           <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <!-- BG Animated SVG: Pulsing API traffic radar & signal arcs -->
+          <svg class="ud-bg-svg pointer-events-none absolute -right-3 -bottom-3 h-32 w-32 opacity-65" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <circle cx="76" cy="76" r="44" stroke="#fda4af" stroke-opacity="0.55" stroke-width="1.3" stroke-dasharray="4 5" class="ud-vec-spin" />
+            <circle cx="76" cy="76" r="29" stroke="#fafafa" stroke-opacity="0.62" stroke-width="1.3" stroke-dasharray="3 4" class="ud-vec-spin-rev" />
+            <circle cx="76" cy="76" r="14" stroke="#fb7185" stroke-opacity="0.85" stroke-width="1.5" class="ud-vec-pulse" />
+            <circle cx="76" cy="76" r="4.5" fill="#fafafa" class="ud-vec-pulse-delay" />
+            <path d="M18 92 L48 76 L76 76 L112 42" stroke="#fda4af" stroke-opacity="0.82" stroke-width="1.5" stroke-dasharray="4 5" class="ud-dash-flow" />
+            <circle cx="48" cy="76" r="3" fill="#fb7185" class="ud-vec-pulse" />
+            <circle cx="112" cy="42" r="3" fill="#fafafa" class="ud-vec-pulse-delay" />
+          </svg>
           <div class="relative z-10">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Total Requests</span>
@@ -507,6 +528,7 @@
           </div>
         </div>
 
+        <!-- 3. Active API Keys -->
         <div
           class="relative overflow-hidden rounded-3xl border p-5 {isLight
             ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
@@ -514,6 +536,17 @@
         >
           <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
           <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <!-- BG Animated SVG: Wireframe API key & security orbit ring -->
+          <svg class="ud-bg-svg pointer-events-none absolute -right-1 -bottom-1 h-32 w-36 opacity-65" viewBox="0 0 144 128" fill="none" aria-hidden="true">
+            <circle cx="88" cy="70" r="38" stroke="#fda4af" stroke-opacity="0.5" stroke-width="1.3" stroke-dasharray="4 5" class="ud-vec-spin" />
+            <g class="ud-bg-float" transform="rotate(-32 82 70)">
+              <circle cx="58" cy="70" r="18" stroke="#fafafa" stroke-opacity="0.9" stroke-width="2.3" fill="rgba(255,255,255,0.04)" />
+              <circle cx="58" cy="70" r="7" stroke="#fb7185" stroke-opacity="1" stroke-width="1.8" class="ud-vec-pulse" />
+              <line x1="76" y1="70" x2="128" y2="70" stroke="#fafafa" stroke-opacity="0.9" stroke-width="2.3" stroke-linecap="round" />
+              <line x1="108" y1="70" x2="108" y2="85" stroke="#fda4af" stroke-opacity="0.92" stroke-width="2.3" stroke-linecap="round" />
+              <line x1="120" y1="70" x2="120" y2="81" stroke="#fda4af" stroke-opacity="0.92" stroke-width="2.3" stroke-linecap="round" />
+            </g>
+          </svg>
           <div class="relative z-10">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Active API Keys</span>
@@ -524,6 +557,7 @@
           </div>
         </div>
 
+        <!-- 4. Active Plan -->
         <div
           class="relative overflow-hidden rounded-3xl border p-5 {isLight
             ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
@@ -531,6 +565,17 @@
         >
           <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
           <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <!-- BG Animated SVG: Pro prism crown & shimmering halo -->
+          <svg class="ud-bg-svg pointer-events-none absolute -right-1 -bottom-1 h-32 w-36 opacity-65" viewBox="0 0 144 128" fill="none" aria-hidden="true">
+            <circle cx="88" cy="70" r="38" stroke="#fda4af" stroke-opacity="0.52" stroke-width="1.3" stroke-dasharray="3 5" class="ud-vec-spin-rev" />
+            <g class="ud-bg-float">
+              <polygon points="54,92 46,54 70,70 88,38 106,70 130,54 122,92" stroke="#fafafa" stroke-opacity="0.92" stroke-width="2" stroke-linejoin="round" fill="rgba(251,113,133,0.08)" />
+              <line x1="54" y1="99" x2="122" y2="99" stroke="#fb7185" stroke-opacity="0.9" stroke-width="2" stroke-linecap="round" />
+              <circle cx="88" cy="34" r="3.5" fill="#fafafa" class="ud-vec-pulse" />
+              <circle cx="46" cy="49" r="2.8" fill="#fda4af" class="ud-vec-pulse-delay" />
+              <circle cx="130" cy="49" r="2.8" fill="#fda4af" class="ud-vec-pulse-delay" />
+            </g>
+          </svg>
           <div class="relative z-10">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-mono uppercase tracking-wider opacity-65">Active Plan</span>
@@ -542,67 +587,110 @@
         </div>
       </div>
 
-      <!-- Dual Engine Highlight Strip: TTS + STT + Stream & Clone -->
+      <!-- Dual Engine Highlight Strip: TTS + STT + Stream & Clone (Animated Vector Wireframes + BG Animations) -->
       <div class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div class="rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
-          <div class="flex items-center gap-3">
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-400/35 bg-rose-500/15 text-rose-300">
-              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+        <!-- 5. Text-to-Speech (TTS) -->
+        <div class="relative overflow-hidden rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
+          <!-- BG Animated SVG: Flowing voice output waves -->
+          <svg class="ud-bg-svg pointer-events-none absolute right-2 inset-y-0 h-full w-48 opacity-60" viewBox="0 0 180 80" fill="none" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+            <path d="M0 40 C30 14, 60 66, 90 40 C120 14, 150 66, 180 40" stroke="#fda4af" stroke-width="1.6" stroke-dasharray="6 5" class="ud-dash-flow" />
+            <path d="M0 48 C35 66, 65 20, 95 44 C125 68, 155 18, 180 42" stroke="#fafafa" stroke-opacity="0.7" stroke-width="1.2" stroke-dasharray="4 6" class="ud-dash-flow-rev" />
+            <g transform="translate(88, 20)">
+              <rect x="0" y="14" width="3.5" height="12" rx="1.7" fill="#fda4af" class="ud-eq ud-eq-1" />
+              <rect x="8" y="6" width="3.5" height="28" rx="1.7" fill="#fafafa" class="ud-eq ud-eq-2" />
+              <rect x="16" y="10" width="3.5" height="20" rx="1.7" fill="#fb7185" class="ud-eq ud-eq-3" />
+              <rect x="24" y="4" width="3.5" height="32" rx="1.7" fill="#fafafa" class="ud-eq ud-eq-4" />
+              <rect x="32" y="12" width="3.5" height="16" rx="1.7" fill="#fda4af" class="ud-eq ud-eq-2" />
+            </g>
+          </svg>
+          <div class="relative z-10 flex items-center gap-3.5">
+            <span class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/55">
+              <svg class="h-6 w-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <circle cx="16" cy="16" r="12" stroke="#fda4af" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="3 4" class="ud-vec-spin" />
+                <rect x="8.5" y="13" width="2.2" height="6" rx="1.1" fill="#fafafa" class="ud-eq ud-eq-1" />
+                <rect x="12.7" y="9" width="2.2" height="14" rx="1.1" fill="#fda4af" class="ud-eq ud-eq-2" />
+                <rect x="16.9" y="11" width="2.2" height="10" rx="1.1" fill="#fafafa" class="ud-eq ud-eq-3" />
+                <rect x="21.1" y="13.5" width="2.2" height="5" rx="1.1" fill="#fb7185" class="ud-eq ud-eq-4" />
               </svg>
             </span>
             <div>
-              <div class="text-xs font-bold">Text-to-Speech (TTS)</div>
+              <div class="text-xs font-bold tracking-tight">Text-to-Speech (TTS)</div>
               <div class="text-[11px] opacity-60">{breakdown.tts || 0} requests</div>
             </div>
           </div>
           <button
             type="button"
             onclick={() => { docTab = 'tts'; activeTab = 'docs' }}
-            class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+            class="relative z-10 cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-black/45 hover:bg-white/10'}"
           >
             Docs
           </button>
         </div>
 
-        <div class="rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
-          <div class="flex items-center gap-3">
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-pink-400/35 bg-pink-500/15 text-pink-300">
-              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-                <path d="M4 12v0M8 7v10M12 3v18M16 7v10M20 12v0" />
+        <!-- 6. Speech-to-Text (STT) -->
+        <div class="relative overflow-hidden rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
+          <!-- BG Animated SVG: Audio wave converting into crisp transcript lines -->
+          <svg class="ud-bg-svg pointer-events-none absolute right-2 inset-y-0 h-full w-48 opacity-60" viewBox="0 0 180 80" fill="none" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+            <path d="M8 40 C22 14, 34 66, 48 40 C62 14, 74 66, 88 40" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="4 4" class="ud-dash-flow" />
+            <line x1="88" y1="40" x2="108" y2="40" stroke="#fafafa" stroke-opacity="0.7" stroke-width="1.3" stroke-dasharray="2 3" />
+            <rect x="112" y="22" width="48" height="3.8" rx="1.9" fill="#fafafa" opacity="0.88" class="ud-vec-pulse" />
+            <rect x="112" y="33" width="56" height="3.6" rx="1.8" fill="#fda4af" opacity="0.82" class="ud-vec-pulse-delay" />
+            <rect x="112" y="44" width="40" height="3.6" rx="1.8" fill="#fb7185" opacity="0.82" class="ud-vec-pulse" />
+            <rect x="112" y="55" width="50" height="3.2" rx="1.6" fill="#fafafa" opacity="0.68" class="ud-vec-pulse-delay" />
+          </svg>
+          <div class="relative z-10 flex items-center gap-3.5">
+            <span class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/55">
+              <svg class="h-6 w-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <circle cx="16" cy="16" r="11" stroke="#fb7185" stroke-opacity="0.32" stroke-width="1" class="ud-vec-pulse" />
+                <circle cx="16" cy="16" r="6.5" stroke="#fafafa" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="2 3" class="ud-vec-spin-rev" />
+                <line x1="7" y1="16" x2="25" y2="16" stroke="#fda4af" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round" />
+                <path d="M9 16 C11.5 9, 13.5 23, 16 16 C18.5 9, 20.5 23, 23 16" stroke="#fafafa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <circle cx="16" cy="16" r="2" fill="#fb7185" class="ud-vec-pulse" />
               </svg>
             </span>
             <div>
-              <div class="text-xs font-bold">Speech-to-Text (STT)</div>
+              <div class="text-xs font-bold tracking-tight">Speech-to-Text (STT)</div>
               <div class="text-[11px] opacity-60">{breakdown.stt || 0} transcriptions</div>
             </div>
           </div>
           <button
             type="button"
             onclick={() => { docTab = 'stt'; activeTab = 'docs' }}
-            class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+            class="relative z-10 cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-black/45 hover:bg-white/10'}"
           >
             Docs
           </button>
         </div>
 
-        <div class="rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
-          <div class="flex items-center gap-3">
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/25 bg-white/10 text-zinc-100">
-              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        <!-- 7. Stream & Voice Clone -->
+        <div class="relative overflow-hidden rounded-2xl border p-4 flex items-center justify-between gap-3 {cardCls}">
+          <!-- BG Animated SVG: Dual interlocking voice-clone rings & live packet -->
+          <svg class="ud-bg-svg pointer-events-none absolute right-2 inset-y-0 h-full w-48 opacity-62" viewBox="0 0 180 80" fill="none" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+            <circle cx="96" cy="40" r="22" stroke="#fafafa" stroke-opacity="0.72" stroke-width="1.5" stroke-dasharray="4 5" class="ud-vec-spin" />
+            <circle cx="122" cy="40" r="22" stroke="#fda4af" stroke-opacity="0.8" stroke-width="1.6" stroke-dasharray="5 4" class="ud-vec-spin-rev" />
+            <path d="M8 40 C42 16, 62 64, 96 40" stroke="#fb7185" stroke-opacity="0.78" stroke-width="1.5" stroke-dasharray="4 5" class="ud-dash-flow" />
+            <circle cx="96" cy="40" r="3.5" fill="#fafafa" class="ud-vec-pulse" />
+            <circle cx="122" cy="40" r="3.5" fill="#fb7185" class="ud-vec-pulse-delay" />
+          </svg>
+          <div class="relative z-10 flex items-center gap-3.5">
+            <span class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/55">
+              <svg class="h-6 w-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <circle cx="11.5" cy="16" r="5.5" stroke="#fafafa" stroke-opacity="0.82" stroke-width="1.2" />
+                <circle cx="20.5" cy="16" r="5.5" stroke="#fda4af" stroke-opacity="0.82" stroke-width="1.2" stroke-dasharray="3 2.5" class="ud-vec-spin" />
+                <line x1="11.5" y1="16" x2="20.5" y2="16" stroke="#fb7185" stroke-width="1.2" stroke-linecap="round" />
+                <circle cx="11.5" cy="16" r="1.8" fill="#fafafa" class="ud-vec-pulse" />
+                <circle cx="20.5" cy="16" r="1.8" fill="#fb7185" class="ud-vec-pulse-delay" />
               </svg>
             </span>
             <div>
-              <div class="text-xs font-bold">Stream &amp; Voice Clone</div>
+              <div class="text-xs font-bold tracking-tight">Stream &amp; Voice Clone</div>
               <div class="text-[11px] opacity-60">{(breakdown.stream || 0) + (breakdown.clone || 0)} combined calls</div>
             </div>
           </div>
           <button
             type="button"
             onclick={() => (activeTab = 'usage')}
-            class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+            class="relative z-10 cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 hover:bg-rose-50' : 'border-white/15 bg-black/45 hover:bg-white/10'}"
           >
             Logs
           </button>
@@ -611,54 +699,75 @@
 
       <!-- Charts Row -->
       <div class="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-3">
-        <div class="xl:col-span-2 rounded-3xl border p-6 {cardCls}">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 class="text-sm font-bold tracking-tight">Last 7 Days Character Usage</h2>
-              <p class="text-[11px] opacity-60">Daily TTS &amp; stream synthesis volume</p>
-            </div>
-            <span class="rounded-md border px-2.5 py-0.5 font-mono text-[10px] opacity-75 {isLight ? 'border-rose-200 bg-rose-50' : 'border-white/12 bg-black/45'}">
-              Peak: {fmtNumber(Math.max(0, ...daily.map((d) => d.chars)))} chars
-            </span>
-          </div>
-          <div class="mt-6 flex h-48 items-end gap-3 border-b pb-1 {isLight ? 'border-rose-200/70' : 'border-white/10'}">
-            {#each daily as d}
-              <div class="flex flex-1 flex-col items-center gap-2 group">
-                <div class="text-[10px] font-mono opacity-60 group-hover:opacity-100">{d.chars > 0 ? fmtNumber(d.chars) : '—'}</div>
-                <div class="w-full rounded-t-xl flex items-end h-32 {isLight ? 'bg-rose-100/70' : 'bg-white/[0.04]'}">
-                  <div
-                    class="w-full rounded-t-xl bg-gradient-to-t from-rose-600 via-rose-400 to-zinc-100 transition-all duration-300 group-hover:brightness-110"
-                    style="height: {Math.max(6, Math.round((d.chars / maxDaily) * 100))}%"
-                  ></div>
-                </div>
-                <div class="text-[10px] font-mono opacity-60">{d.date.slice(5)}</div>
+        <div
+          class="relative xl:col-span-2 overflow-hidden rounded-3xl border p-6 {isLight
+            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm font-bold tracking-tight">Last 7 Days Character Usage</h2>
+                <p class="text-[11px] opacity-60">Daily TTS &amp; stream synthesis volume</p>
               </div>
-            {/each}
+              <span class="rounded-lg border px-2.5 py-0.5 font-mono text-[10px] opacity-80 {isLight ? 'border-rose-200 bg-white/80 text-rose-800' : 'border-white/15 bg-black/55 text-zinc-200'}">
+                Peak: {fmtNumber(Math.max(0, ...daily.map((d) => d.chars)))} chars
+              </span>
+            </div>
+            <div class="mt-6 flex h-48 items-end gap-3 border-b pb-1 {isLight ? 'border-rose-200/70' : 'border-white/10'}">
+              {#each daily as d}
+                <div class="flex flex-1 flex-col items-center gap-2 group">
+                  <div class="text-[10px] font-mono opacity-65 group-hover:opacity-100">{d.chars > 0 ? fmtNumber(d.chars) : '—'}</div>
+                  <div class="w-full rounded-t-xl flex items-end h-32 p-0.5 {isLight ? 'bg-white/55 border border-rose-200/50 border-b-0' : 'bg-black/45 border border-white/[0.06] border-b-0'}">
+                    <div
+                      class="w-full rounded-t-lg transition-all duration-300 group-hover:brightness-110 {isLight
+                        ? 'bg-gradient-to-t from-rose-700 via-rose-500 to-rose-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)]'
+                        : 'bg-gradient-to-t from-[#3b0d1b] via-[#e4e4e7]/75 to-[#fafafa] shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_0_16px_rgba(255,255,255,0.12)]'}"
+                      style="height: {Math.max(6, Math.round((d.chars / maxDaily) * 100))}%"
+                    ></div>
+                  </div>
+                  <div class="text-[10px] font-mono opacity-65">{d.date.slice(5)}</div>
+                </div>
+              {/each}
+            </div>
           </div>
         </div>
 
-        <div class="rounded-3xl border p-6 {cardCls}">
-          <h2 class="text-sm font-bold tracking-tight">Usage Breakdown</h2>
-          <p class="text-[11px] opacity-60">Split across all 4 engines</p>
-          <div class="mt-5 flex flex-col gap-4">
-            {#each [
-              { kind: 'tts', label: 'TTS (Text → Speech)', color: 'from-rose-500 to-rose-300' },
-              { kind: 'stt', label: 'STT (Speech → Text)', color: 'from-pink-500 to-pink-300' },
-              { kind: 'stream', label: 'Live Stream', color: 'from-amber-400 to-amber-200' },
-              { kind: 'clone', label: 'Voice Clone', color: 'from-zinc-300 to-white' },
-            ] as row (row.kind)}
-              {@const count = breakdown[row.kind] || 0}
-              {@const pct = summary.total_requests ? Math.round((count / summary.total_requests) * 100) : 0}
-              <div>
-                <div class="flex justify-between text-xs font-medium">
-                  <span>{row.label}</span>
-                  <span class="font-mono opacity-75">{count} ({pct}%)</span>
+        <div
+          class="relative overflow-hidden rounded-3xl border p-6 {isLight
+            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
+            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <h2 class="text-sm font-bold tracking-tight">Usage Breakdown</h2>
+            <p class="text-[11px] opacity-60">Split across all 4 engines</p>
+            <div class="mt-5 flex flex-col gap-4">
+              {#each [
+                { kind: 'tts', label: 'TTS (Text → Speech)', darkBar: 'from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd]', lightBar: 'from-rose-700 to-rose-400' },
+                { kind: 'stt', label: 'STT (Speech → Text)', darkBar: 'from-rose-300 via-rose-400 to-rose-600', lightBar: 'from-pink-600 to-pink-400' },
+                { kind: 'stream', label: 'Live Stream', darkBar: 'from-zinc-200 via-zinc-400 to-zinc-600', lightBar: 'from-zinc-800 to-zinc-500' },
+                { kind: 'clone', label: 'Voice Clone', darkBar: 'from-rose-200 via-rose-500 to-[#5b0f24]', lightBar: 'from-rose-900 to-rose-500' },
+              ] as row (row.kind)}
+                {@const count = breakdown[row.kind] || 0}
+                {@const pct = summary.total_requests ? Math.round((count / summary.total_requests) * 100) : 0}
+                <div>
+                  <div class="flex justify-between text-xs font-medium">
+                    <span>{row.label}</span>
+                    <span class="font-mono opacity-80">{count} ({pct}%)</span>
+                  </div>
+                  <div class="mt-1.5 h-2 rounded-full overflow-hidden border {isLight ? 'border-rose-200/70 bg-white/70' : 'border-white/10 bg-black/55'}">
+                    <div
+                      class="h-full rounded-full bg-gradient-to-r transition-all duration-300 {isLight ? row.lightBar : row.darkBar}"
+                      style="width: {pct}%"
+                    ></div>
+                  </div>
                 </div>
-                <div class="mt-1.5 h-2 rounded-full overflow-hidden {isLight ? 'bg-rose-100' : 'bg-white/10'}">
-                  <div class="h-full rounded-full bg-gradient-to-r {row.color} transition-all" style="width: {pct}%"></div>
-                </div>
-              </div>
-            {/each}
+              {/each}
+            </div>
           </div>
         </div>
       </div>
@@ -1034,6 +1143,46 @@
       >
         <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
         <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <!-- BG Animated SVG: Verified Active Subscription Shield & Orbiting Pulse (unique design, NO crown) -->
+        <svg class="ud-bg-svg pointer-events-none absolute right-6 top-1/2 -translate-y-1/2 h-36 w-44 opacity-60" viewBox="0 0 160 128" fill="none" aria-hidden="true">
+          <!-- Soft dashed expanding rings -->
+          <circle cx="80" cy="64" r="52" stroke="#fda4af" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="3 6" class="ud-vec-spin" />
+          <circle cx="80" cy="64" r="38" stroke="#fafafa" stroke-opacity="0.4" stroke-width="1.1" stroke-dasharray="6 5" class="ud-vec-spin-rev" />
+          <!-- Horizontal telemetry guide rails -->
+          <line x1="8" y1="64" x2="36" y2="64" stroke="#fda4af" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="3 4" class="ud-dash-flow" />
+          <line x1="124" y1="64" x2="152" y2="64" stroke="#fda4af" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="3 4" class="ud-dash-flow-rev" />
+          <!-- Sculpted geometric shield wireframe -->
+          <g class="ud-bg-float">
+            <path
+              d="M80 28 L108 40 V64 C108 82 95 94 80 100 C65 94 52 82 52 64 V40 Z"
+              stroke="#fafafa"
+              stroke-opacity="0.9"
+              stroke-width="1.8"
+              stroke-linejoin="round"
+              fill="rgba(255,255,255,0.04)"
+            />
+            <path
+              d="M80 35 L101 44 V63 C101 77 91 87 80 92 C69 87 59 77 59 63 V44 Z"
+              stroke="#fb7185"
+              stroke-opacity="0.65"
+              stroke-width="1"
+              stroke-linejoin="round"
+              fill="none"
+            />
+            <!-- Crisp animated checkmark inside shield -->
+            <path
+              d="M68 64 L76 72 L93 54"
+              stroke="#fafafa"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="ud-vec-pulse"
+            />
+          </g>
+          <!-- Orbiting glowing dots -->
+          <circle cx="80" cy="12" r="2.8" fill="#fb7185" class="ud-vec-pulse" />
+          <circle cx="80" cy="116" r="2.4" fill="#fafafa" class="ud-vec-pulse-delay" />
+        </svg>
         <div class="relative z-10 flex flex-wrap items-center justify-between gap-5">
           <div>
             <div class="text-[10px] font-mono uppercase tracking-[0.2em] opacity-65">Your Active Plan</div>
@@ -1216,3 +1365,77 @@
     </div>
   </main>
 </div>
+
+<style>
+  .ud-eq {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ud-eq-bounce 1.25s ease-in-out infinite;
+  }
+  .ud-eq-1 { animation-delay: 0s; }
+  .ud-eq-2 { animation-delay: 0.2s; }
+  .ud-eq-3 { animation-delay: 0.4s; }
+  .ud-eq-4 { animation-delay: 0.6s; }
+
+  @keyframes ud-eq-bounce {
+    0%, 100% { transform: scaleY(0.5); opacity: 0.65; }
+    50% { transform: scaleY(1.15); opacity: 1; }
+  }
+
+  .ud-vec-spin {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ud-spin 14s linear infinite;
+  }
+  .ud-vec-spin-rev {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ud-spin 10s linear infinite reverse;
+  }
+
+  @keyframes ud-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .ud-vec-pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ud-pulse 2.2s ease-in-out infinite;
+  }
+  .ud-vec-pulse-delay {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ud-pulse 2.2s ease-in-out 1.1s infinite;
+  }
+
+  @keyframes ud-pulse {
+    0%, 100% { transform: scale(0.88); opacity: 0.5; }
+    50% { transform: scale(1.18); opacity: 1; }
+  }
+
+  .ud-bg-svg {
+    filter: drop-shadow(0 0 8px rgba(251, 113, 133, 0.3));
+  }
+
+  .ud-bg-float {
+    animation: ud-bg-bob 5s ease-in-out infinite;
+    transform-origin: center;
+  }
+
+  @keyframes ud-bg-bob {
+    0%, 100% { transform: translateY(0px); }
+    50% { transform: translateY(-4px); }
+  }
+
+  .ud-dash-flow {
+    animation: ud-dash 4s linear infinite;
+  }
+  .ud-dash-flow-rev {
+    animation: ud-dash 4.5s linear infinite reverse;
+  }
+
+  @keyframes ud-dash {
+    from { stroke-dashoffset: 0; }
+    to { stroke-dashoffset: -36; }
+  }
+</style>

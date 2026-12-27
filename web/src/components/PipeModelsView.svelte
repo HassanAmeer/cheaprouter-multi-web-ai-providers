@@ -824,19 +824,25 @@
     return (Number(item.forShowInputPrice ?? item.originalInputPrice) || 0) === 0 && (Number(item.forShowOutputPrice ?? item.originalOutputPrice) || 0) === 0
   }
 
-  function isTtsModel(item: CurationModelItem): boolean {
+  function isSttModel(item: CurationModelItem): boolean {
     const caps = item.capabilities && typeof item.capabilities === 'object' ? item.capabilities : null
-    if (caps && (caps.tts === true || caps.stt === true || caps.billingMode === 'tts' || caps.billingMode === 'stt' || caps.outputUnit === 'second')) return true
+    if (caps && (caps.stt === true || caps.billingMode === 'stt' || caps.inputUnit === 'second')) return true
+    const pid = String(item.providerId || '').toLowerCase()
+    const mid = String(item.originalModelId || '').toLowerCase()
+    return pid === 'tinyasr' || mid === 'tinyasr-local' || mid.includes('tinyasr')
+  }
+
+  function isTtsModel(item: CurationModelItem): boolean {
+    if (isSttModel(item)) return true
+    const caps = item.capabilities && typeof item.capabilities === 'object' ? item.capabilities : null
+    if (caps && (caps.tts === true || caps.billingMode === 'tts' || caps.outputUnit === 'second')) return true
     const pid = String(item.providerId || '').toLowerCase()
     const mid = String(item.originalModelId || '').toLowerCase()
     return (
       pid === 'pokka' ||
       mid === 'spoken-tts-25' ||
       mid === 'tts-1' ||
-      mid.includes('pokka') ||
-      pid === 'tinyasr' ||
-      mid === 'tinyasr-local' ||
-      mid.includes('tinyasr')
+      mid.includes('pokka')
     )
   }
 
@@ -1617,7 +1623,7 @@
                 <div class="flex-1 min-w-0 p-5 sm:p-6 mt-3 lg:mt-0 bg-black/40 border border-[#2b2240] rounded-[12px] lg:rounded-l-none lg:border-l-0 flex flex-col justify-between gap-5">
                   <div>
                     <div class="flex items-center justify-between text-[15px] font-semibold text-white mb-4">
-                      <span>{isTtsModel(item) ? 'Pricing (Input $/1M · Output $/sec)' : 'Pricing ($/1M)'}</span>
+                      <span>{isSttModel(item) ? 'Pricing (Input $/sec · Output $/1M)' : isTtsModel(item) ? 'Pricing (Input $/1M · Output $/sec)' : 'Pricing ($/1M)'}</span>
                       {#if isItemFree(item)}
                         <span class="text-[10px] font-mono text-[#10b981]">$0 = FREE</span>
                       {:else}
@@ -1632,15 +1638,15 @@
                     </div>
 
                     <div class="space-y-3">
-                      <!-- Input $/1M -->
+                      <!-- Input $/1M (or $/sec for STT capability models) -->
                       <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
-                        <div class="text-[12.5px] text-[#9e94b5]">Input $/1M</div>
-                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.originalInputPrice) || 0).toFixed(2)}</div>
+                        <div class="text-[12.5px] text-[#9e94b5]">{isSttModel(item) ? 'Input $/sec' : 'Input $/1M'}</div>
+                        <div class="text-[12px] text-[#887da1] font-mono">${(Number(item.originalInputPrice) || 0).toFixed(isSttModel(item) ? 4 : 2)}</div>
                         <input
                           type="number"
-                          step="0.01"
+                          step={isSttModel(item) ? '0.0001' : '0.01'}
                           bind:value={item.forShowInputPrice}
-                          placeholder="0.00"
+                          placeholder={isSttModel(item) ? '0.0000' : '0.00'}
                           class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                         />
                       </div>
@@ -1660,15 +1666,15 @@
 
                       <!-- Output $/1M (or $/sec for TTS capability models) -->
                       <div class="grid grid-cols-[1.1fr_1.1fr_1.3fr] gap-3 items-center">
-                        <div class="text-[12.5px] text-[#9e94b5]">{isTtsModel(item) ? 'Output $/sec' : 'Output $/1M'}</div>
+                        <div class="text-[12.5px] text-[#9e94b5]">{isTtsModel(item) && !isSttModel(item) ? 'Output $/sec' : 'Output $/1M'}</div>
                         <div class="text-[12px] text-[#887da1] font-mono">
-                          ${(Number(item.originalOutputPrice) || 0).toFixed(isTtsModel(item) ? 4 : 2)}
+                          ${(Number(item.originalOutputPrice) || 0).toFixed(isTtsModel(item) && !isSttModel(item) ? 4 : 2)}
                         </div>
                         <input
                           type="number"
-                          step={isTtsModel(item) ? '0.0001' : '0.01'}
+                          step={isTtsModel(item) && !isSttModel(item) ? '0.0001' : '0.01'}
                           bind:value={item.forShowOutputPrice}
-                          placeholder={isTtsModel(item) ? '0.0000' : '0.00'}
+                          placeholder={isTtsModel(item) && !isSttModel(item) ? '0.0000' : '0.00'}
                           class="w-full rounded-[6px] border border-[#2c2242] bg-[#100b1a] px-2.5 py-[7px] text-[12.5px] font-mono text-[#ece9f2] placeholder:text-[#554b6e] focus:border-[#8b5cf6]/35 focus:ring-0 focus:outline-none transition-colors"
                         />
                       </div>

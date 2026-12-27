@@ -209,6 +209,7 @@
   let sttStreamChunkTimer: ReturnType<typeof setInterval> | null = null
   let sttStreamClockTimer: ReturnType<typeof setInterval> | null = null
   let sttStreamInFlight = false
+  let sttStreamSessionId = ''
 
   // Step 2: Audio File / Clip Test state
   let sttFile = $state<File | null>(null)
@@ -414,6 +415,8 @@
     fd.append('response_format', 'json')
     if (sttStreamLang.trim()) fd.append('language', sttStreamLang.trim())
     if (sttStreamModelId.trim()) fd.append('modelId', sttStreamModelId.trim())
+    if (sttStreamSessionId) fd.append('session_id', sttStreamSessionId)
+    if (force && sttStreamSessionId) fd.append('finalize', '1')
 
     lastRequestDump = JSON.stringify(
       {
@@ -498,7 +501,24 @@
     if (flush && sttStreamPcmBuffer.length > 0) {
       sttStreamStatus = 'Finishing final chunk…'
       await flushSttStreamChunk(true)
+    } else if (flush && sttStreamSessionId) {
+      // Flush accumulated in-memory session usage into ONE single DB row
+      const key = apiKey.trim()
+      const fd = new FormData()
+      fd.append('model', model || 'tinyasr-local')
+      fd.append('session_id', sttStreamSessionId)
+      fd.append('finalize', '1')
+      await fetch('/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: {
+          ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          ...(scope.selectedWebsiteId !== 'all' ? { 'X-Project-Id': scope.selectedWebsiteId } : {}),
+          ...(selectedUser?.id ? { 'X-User-Id': selectedUser.id } : {}),
+        },
+        body: fd,
+      }).catch(() => {})
     }
+    sttStreamSessionId = ''
     await sttStreamAudioCtx?.close().catch(() => {})
     sttStreamAudioCtx = null
     sttStreamProcessor = null
@@ -530,6 +550,7 @@
       sttStreamProcessor.connect(sttStreamAudioCtx.destination)
 
       sttStreamElapsed = 0
+      sttStreamSessionId = `stt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       sttStreamActive = true
       sttStreamStatus = 'Listening… speak now'
       sttStreamClockTimer = setInterval(() => { sttStreamElapsed += 1 }, 1000)

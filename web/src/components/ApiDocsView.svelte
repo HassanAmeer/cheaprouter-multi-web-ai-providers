@@ -986,7 +986,7 @@
       title: 'Built-in STT',
       icon: 'mic',
       intro:
-        'Local quantized INT4 speech-to-text using model tinyasr-local (38 packs, 75 languages, ~41–48 MB RAM/pack). Managed via Pipe Models (Output $/sec audio) and tested live in Playground.',
+        'Local quantized INT4 speech-to-text using model tinyasr-local (38 packs, 75 languages, ~41–48 MB RAM/pack). Managed via Pipe Models (Input $/sec audio, Output $/1M tokens) and tested live in Playground.',
       endpoints: [
         {
           method: 'POST',
@@ -1030,11 +1030,13 @@
           path: '/v1/audio/transcriptions',
           label: 'Live streaming chunk dictation',
           description:
-            'Send ~2.5s 16 kHz mono WAV microphone chunks sequentially with your API key (same pattern used by Playground STT Studio Step 1).',
+            'Send ~2.5s 16 kHz mono WAV chunks with session_id (metrics buffer in memory — zero DB write per chunk!). Pass finalize=1 on the last chunk to flush 1 single usage_logs row.',
           sample: `curl -X POST "${base}/v1/audio/transcriptions" \\
   -H "Authorization: Bearer ${key}" \\
   -H "X-Project-Id: YOUR_PROJECT_ID" \\
   -F "model=tinyasr-local" \\
+  -F "session_id=stt_session_01" \\
+  -F "finalize=0" \\
   -F "response_format=json" \\
   -F "file=@stream-chunk.wav"`,
         },
@@ -2678,8 +2680,9 @@
           <div class="rounded-xl border border-border-subtle bg-surface-1/90 p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2 text-[11px] font-mono">
-                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">Output: $/sec audio</span>
-                <span class="px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25">Formats: json · verbose_json · text · srt · vtt</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">Input: $/sec audio</span>
+                <span class="px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25">Output: $/1M tokens</span>
+                <span class="px-2 py-0.5 rounded-full bg-surface-2 text-text-muted border border-border-subtle">Formats: json · verbose_json · text · srt · vtt</span>
               </div>
               <code class="font-mono text-text-main text-[11px]">tinyasr-local</code>
             </div>

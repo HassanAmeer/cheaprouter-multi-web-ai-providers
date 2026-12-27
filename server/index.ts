@@ -275,12 +275,21 @@ db.exec(`
   ) VALUES (
     'tinyasr::tinyasr-local', NULL, 'tinyasr', '',
     'tinyasr-local', 'tinyasr-local', 'tinyasr-local', 'tinyasr-local',
-    0, 0, 0, 0.001,
-    '0', '0', '0.001',
-    'Built-in local INT4 STT (75 languages, ~45 MB RAM/pack). Output = $/sec audio.',
-    '{"stt":true,"billingMode":"stt","outputUnit":"second","builtin":true}',
+    0, 0.001, 0, 0,
+    '0.001', '0', '0',
+    'Built-in local INT4 STT (75 languages, ~45 MB RAM/pack). Input = $/sec audio, Output = $/1M tokens.',
+    '{"stt":true,"billingMode":"stt","inputUnit":"second","builtin":true}',
     1, 0, datetime('now')
   );
+  UPDATE pipe_models SET
+    originalInputPrice = CASE WHEN COALESCE(originalInputPrice, 0) = 0 AND COALESCE(originalOutputPrice, 0) > 0 THEN originalOutputPrice ELSE originalInputPrice END,
+    forShowInputPrice = CASE WHEN COALESCE(CAST(forShowInputPrice AS REAL), 0) = 0 AND COALESCE(CAST(forShowOutputPrice AS REAL), 0) > 0 THEN forShowOutputPrice ELSE forShowInputPrice END,
+    originalOutputPrice = CASE WHEN COALESCE(originalInputPrice, 0) = 0 AND COALESCE(originalOutputPrice, 0) > 0 THEN 0 ELSE originalOutputPrice END,
+    forShowOutputPrice = CASE WHEN COALESCE(CAST(forShowInputPrice AS REAL), 0) = 0 AND COALESCE(CAST(forShowOutputPrice AS REAL), 0) > 0 THEN '0' ELSE forShowOutputPrice END,
+    offerMsg = 'Built-in local INT4 STT (75 languages, ~45 MB RAM/pack). Input = $/sec audio, Output = $/1M tokens.',
+    capabilities = '{"stt":true,"billingMode":"stt","inputUnit":"second","builtin":true}'
+  WHERE refidfromprojmodel = 'tinyasr::tinyasr-local'
+    AND (capabilities IS NULL OR json_extract(capabilities, '$.inputUnit') IS NULL);
 
   CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,
@@ -6057,8 +6066,94 @@ Bun.serve({
           }
 
           const form = formData ?? (await req.formData())
+          const sessionId = String(req.headers.get('x-stt-session-id') || form.get('session_id') || '').trim()
+          const isFinalize =
+            ['1', 'true', 'yes'].includes(String(req.headers.get('x-stt-finalize') || form.get('finalize') || '').trim().toLowerCase())
+
+          // In-memory STT session accumulator (single DB write on end, drop timeout, failure, or shutdown)
+          const gAny = globalThis as unknown as {
+            __sttSessionBuffers?: Map<string, {
+              userId: string | null
+              apiKeyId: string | null
+              model: string
+              comboName: string | null
+              audioSeconds: number
+              outputTokens: number
+              costMicros: number
+              latencyMs: number
+              chunks: number
+              updatedAt: number
+            }>
+            __sttSessionHooksInit?: boolean
+          }
+          if (!gAny.__sttSessionBuffers) gAny.__sttSessionBuffers = new Map()
+          const sttBuffers = gAny.__sttSessionBuffers
+          const flushSttSession = (sid: string) => {
+            const acc = sttBuffers.get(sid)
+            if (!acc) return null
+            sttBuffers.delete(sid)
+            try {
+              db.prepare(
+                'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              ).run(
+                `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                acc.userId,
+                acc.apiKeyId,
+                'built-in',
+                acc.model,
+                Math.round(Math.max(0, acc.audioSeconds) * 10) / 10,
+                acc.outputTokens,
+                0,
+                0,
+                acc.costMicros,
+                acc.latencyMs,
+                200,
+                acc.comboName,
+                new Date().toISOString(),
+              )
+            } catch {
+              // non-fatal usage logging error
+            }
+            return acc
+          }
+          const STT_SESSION_IDLE_MS = 2 * 60 * 1000
+          if (!gAny.__sttSessionHooksInit) {
+            gAny.__sttSessionHooksInit = true
+            // Background sweep: flush dropped/idle sessions even if no new STT calls arrive
+            setInterval(() => {
+              const cutoff = Date.now() - STT_SESSION_IDLE_MS
+              for (const [k, v] of sttBuffers.entries()) {
+                if (v.updatedAt <= cutoff) flushSttSession(k)
+              }
+            }, 30_000).unref?.()
+            // Graceful shutdown flush: preserve active session billing on SIGINT / SIGTERM
+            const flushAllOnExit = () => {
+              for (const k of Array.from(sttBuffers.keys())) flushSttSession(k)
+            }
+            process.once('SIGINT', () => { flushAllOnExit(); process.exit(0) })
+            process.once('SIGTERM', () => { flushAllOnExit(); process.exit(0) })
+          }
+          const nowMs = Date.now()
+          for (const [k, v] of sttBuffers.entries()) {
+            if (nowMs - v.updatedAt > STT_SESSION_IDLE_MS) flushSttSession(k)
+          }
+
           const file = form.get('file')
+          // Allow finalize-only call (no audio chunk) to flush an open streaming session in 1 DB write
           if (!(file instanceof File)) {
+            if (sessionId && isFinalize) {
+              const flushed = flushSttSession(sessionId)
+              return json({
+                ok: true,
+                text: '',
+                session_id: sessionId,
+                session_flushed: Boolean(flushed),
+                session_chunks: flushed?.chunks ?? 0,
+                session_total_duration: flushed ? Math.round(flushed.audioSeconds * 100) / 100 : 0,
+                session_total_tokens: flushed?.outputTokens ?? 0,
+                costMicros: flushed?.costMicros ?? 0,
+              })
+            }
             return json({ error: { message: 'Missing multipart field "file"', type: 'invalid_request_error' } }, 400)
           }
           const audioBuffer = Buffer.from(await file.arrayBuffer())
@@ -6097,15 +6192,37 @@ Bun.serve({
             modelId: packId,
           })
 
-          // Compute billing cost from Pipe Models output price ($/sec audio)
+          // Compute billing cost from Pipe Models:
+          // STT Input = $/sec audio (forShowInputPrice), Output = $/1M text tokens (forShowOutputPrice, optional)
           const isFreePipe = pipeRow && Number(pipeRow.isFree) === 1
-          const outRatePerSec = isFreePipe
+          const parseRate = (v: unknown): number => {
+            const n = Number(v)
+            return Number.isFinite(n) && n >= 0 ? n : NaN
+          }
+          const inCustom = parseRate(pipeRow?.forShowInputPrice)
+          const inOrig = parseRate(pipeRow?.originalInputPrice)
+          const outCustom = parseRate(pipeRow?.forShowOutputPrice)
+          const outOrig = parseRate(pipeRow?.originalOutputPrice)
+          const inRatePerSec = isFreePipe
             ? 0
-            : Number(pipeRow?.forShowOutputPrice ?? pipeRow?.originalOutputPrice ?? (tinyCfg.pricePerMinuteUsd || 0) / 60) || 0
-          const costUsd = Math.max(0, (out.duration || 0) * outRatePerSec)
-          const costMicros = Math.round(costUsd * 1_000_000)
+            : !Number.isNaN(inCustom)
+              ? inCustom
+              : !Number.isNaN(inOrig)
+                ? inOrig
+                : (tinyCfg.pricePerMinuteUsd || 0) / 60
+          const outRatePer1M = isFreePipe
+            ? 0
+            : !Number.isNaN(outCustom)
+              ? outCustom
+              : !Number.isNaN(outOrig)
+                ? outOrig
+                : 0
+          const outTokens = Math.ceil(String(out.text || '').length / 4)
+          const inputCostUsd = Math.max(0, (out.duration || 0) * inRatePerSec)
+          const outputCostUsd = Math.max(0, (outTokens / 1_000_000) * outRatePer1M)
+          const costMicros = Math.round((inputCostUsd + outputCostUsd) * 1_000_000)
+          const reqLatencyMs = Date.now() - started
 
-          // Record usage in usage_logs for Admin/User panels, Analytics, Plan Usage & Budgets (mirrors Pokka TTS)
           const publicModelName =
             !requestedModel ||
             requestedModel.toLowerCase().startsWith('tinyasr/') ||
@@ -6113,27 +6230,55 @@ Bun.serve({
             requestedModel.toLowerCase() === tinyAlias.toLowerCase()
               ? tinyAlias
               : requestedModel
-          try {
-            db.prepare(
-              'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            ).run(
-              `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              userRow?.id ? String(userRow.id) : null,
-              keyRow?.id ? String(keyRow.id) : null,
-              'built-in',
-              publicModelName,
-              Math.round(Math.max(0, out.duration || 0) * 10) / 10,
-              Math.ceil(String(out.text || '').length / 4),
-              0,
-              0,
-              costMicros,
-              Date.now() - started,
-              200,
-              String(matchedCombo?.name || '') || null,
-              new Date().toISOString(),
-            )
-          } catch {
-            // non-fatal usage logging error
+
+          let flushedSession: { chunks: number; audioSeconds: number; outputTokens: number; costMicros: number } | null = null
+          if (sessionId) {
+            const prev = sttBuffers.get(sessionId) || {
+              userId: userRow?.id ? String(userRow.id) : null,
+              apiKeyId: keyRow?.id ? String(keyRow.id) : null,
+              model: publicModelName,
+              comboName: String(matchedCombo?.name || '') || null,
+              audioSeconds: 0,
+              outputTokens: 0,
+              costMicros: 0,
+              latencyMs: 0,
+              chunks: 0,
+              updatedAt: Date.now(),
+            }
+            prev.audioSeconds += Math.max(0, out.duration || 0)
+            prev.outputTokens += outTokens
+            prev.costMicros += costMicros
+            prev.latencyMs += reqLatencyMs
+            prev.chunks += 1
+            prev.updatedAt = Date.now()
+            sttBuffers.set(sessionId, prev)
+            if (isFinalize) {
+              flushedSession = flushSttSession(sessionId)
+            }
+          } else {
+            // Single-shot request: write 1 row to usage_logs immediately
+            try {
+              db.prepare(
+                'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              ).run(
+                `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                userRow?.id ? String(userRow.id) : null,
+                keyRow?.id ? String(keyRow.id) : null,
+                'built-in',
+                publicModelName,
+                Math.round(Math.max(0, out.duration || 0) * 10) / 10,
+                outTokens,
+                0,
+                0,
+                costMicros,
+                reqLatencyMs,
+                200,
+                String(matchedCombo?.name || '') || null,
+                new Date().toISOString(),
+              )
+            } catch {
+              // non-fatal usage logging error
+            }
           }
 
           const respHeaders: Record<string, string> = {
@@ -6142,6 +6287,8 @@ Bun.serve({
             'X-Model': out.model,
             'X-Pack-Id': out.packId,
             'X-Cost-Micros': String(costMicros),
+            'X-Billing-Mode': 'input_per_second',
+            ...(sessionId ? { 'X-Stt-Session-Id': sessionId, 'X-Stt-Session-Flushed': isFinalize ? '1' : '0' } : {}),
           }
 
           if (responseFormat === 'text') {
@@ -6213,6 +6360,9 @@ Bun.serve({
               gen_s: out.genSeconds,
               rt: out.rt,
               costMicros,
+              billing_mode: 'input_per_second',
+              ...(sessionId ? { session_id: sessionId, session_flushed: Boolean(flushedSession) } : {}),
+              ...(flushedSession ? { session_chunks: flushedSession.chunks, session_total_duration: Math.round(flushedSession.audioSeconds * 100) / 100, session_total_costMicros: flushedSession.costMicros } : {}),
               words: out.words,
               model: out.model,
               packId: out.packId,
@@ -6221,6 +6371,35 @@ Bun.serve({
             respHeaders,
           )
         } catch (err) {
+          // If a streaming session fails mid-way or on finalize, flush any previously accumulated chunks safely
+          try {
+            const errSid = String(req.headers.get('x-stt-session-id') || formData?.get('session_id') || '').trim()
+            const gFlush = (globalThis as unknown as { __sttSessionBuffers?: Map<string, any> }).__sttSessionBuffers
+            if (errSid && gFlush?.has(errSid)) {
+              const acc = gFlush.get(errSid)
+              gFlush.delete(errSid)
+              db.prepare(
+                'INSERT INTO usage_logs (id, userId, apiKeyId, provider, model, promptTokens, completionTokens, cachedTokens, savedTokens, costMicros, latencyMs, status, comboName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              ).run(
+                `ul_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                acc.userId,
+                acc.apiKeyId,
+                'built-in',
+                acc.model,
+                Math.round(Math.max(0, acc.audioSeconds) * 10) / 10,
+                acc.outputTokens,
+                0,
+                0,
+                acc.costMicros,
+                acc.latencyMs,
+                503,
+                acc.comboName,
+                new Date().toISOString(),
+              )
+            }
+          } catch {
+            // non-fatal flush error
+          }
           return json(
             { error: { message: err instanceof Error ? err.message : String(err), type: 'tinyasr_error' } },
             503
