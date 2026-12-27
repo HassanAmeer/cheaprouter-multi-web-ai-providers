@@ -3,7 +3,9 @@
   import {
     SPOKEN_TTS_LANGUAGES,
     SPOKEN_TTS_LANGUAGE_NAMES,
+    SPOKEN_TTS_LANGUAGE_FLAGS,
     SPOKEN_TTS_REGION_NAMES,
+    SPOKEN_TTS_REGION_FLAGS,
     SPOKEN_TTS_NATIVE_VOICES,
     SPOKEN_TTS_SAMPLE_TEXTS,
     SPOKEN_TTS_STREAM_CHUNK_OPTIONS,
@@ -26,11 +28,24 @@
     try { localStorage.setItem('spoken_tts_theme', theme) } catch {}
   }
 
+  const AMBIENT_PARTICLES = Array.from({ length: 150 }, (_, i) => {
+    const s = ['h-1 w-1', 'h-1.5 w-1.5', 'h-1 w-1', 'h-1.5 w-1.5 blur-[1px]', 'h-2 w-2 blur-[1px]'][i % 5]
+    const c = ['bg-zinc-100', 'bg-zinc-200', 'bg-zinc-300', 'bg-zinc-400', 'bg-rose-100'][(i * 3) % 5]
+    const l = `${((i * 37.3 + (i % 7) * 4.1) % 97) + 1.5}%`
+    const t = `${((i * 19.7 + Math.floor(i / 10) * 2.3) % 96) + 2}%`
+    const d = `${(7.0 + ((i * 17) % 45) / 10).toFixed(1)}s`
+    const dl = `${(((i * 13) % 36) / 10).toFixed(1)}s`
+    const dr = `${((i % 2 === 0 ? 1 : -1) * (8 + (i % 9)))}px`
+    const o = (0.24 + ((i * 7) % 28) / 100).toFixed(2)
+    return { l, t, s, c, d, dl, dr, o }
+  })
+
   // ── Studio State ────────────────────────────────────────────────
-  let selectedLang = $state('ur')
+  let selectedLang = $state('en')
   let selectedRegion = $state('')
-  let selectedVoice = $state('ur')
-  let text = $state(SPOKEN_TTS_SAMPLE_TEXTS.ur)
+  let selectedVoice = $state('en-us-f')
+  let voiceFilter = $state<'all' | 'Male' | 'Female' | 'clone'>('all')
+  let text = $state(SPOKEN_TTS_SAMPLE_TEXTS.en)
   let temp = $state(0.25)
   let speed = $state(1.0)
   let sentencePause = $state(0.22)
@@ -41,6 +56,18 @@
   let splitSentences = $state(true)
   let streamChunkTokens = $state('')
   let openDropdown = $state<'lang' | 'region' | 'voice' | 'chunk' | 'cloneLang' | null>(null)
+  let cloneLangExpanded = $state(false)
+  let allLangsExpanded = $state(false)
+
+  const QUICK_CLONE_LANGS = ['en', 'ur', 'hi', 'ar']
+  const quickCloneLangList = $derived.by(() =>
+    QUICK_CLONE_LANGS.includes(cloneLang) ? QUICK_CLONE_LANGS : [cloneLang, ...QUICK_CLONE_LANGS.slice(0, 3)],
+  )
+  const visibleStep2Langs = $derived.by(() => {
+    if (allLangsExpanded) return SPOKEN_TTS_LANGUAGES
+    const top = SPOKEN_TTS_LANGUAGES.slice(0, 10)
+    return top.includes(selectedLang) ? top : [selectedLang, ...top.slice(0, 9)]
+  })
 
   let generating = $state(false)
   let streaming = $state(false)
@@ -55,9 +82,16 @@
 
   // ── Voice Cloning State ─────────────────────────────────────────
   let cloneName = $state('')
-  let cloneLang = $state('ur')
+  let cloneLang = $state('en')
   let cloneFile = $state<File | null>(null)
+  let cloneDragOver = $state(false)
   let clonePreviewUrl = $state('')
+  let clonePlayerEl = $state<HTMLAudioElement | null>(null)
+  let clonePlaying = $state(false)
+  let cloneCurrentSec = $state(0)
+  let cloneDurationSec = $state(0)
+  let cloneMuted = $state(false)
+  let cloneWaveformPeaks = $state<number[]>([])
   let cloneRecording = $state(false)
   let cloneRecordSec = $state(0)
   let cloneSaving = $state(false)
@@ -70,12 +104,396 @@
   let recTimer: ReturnType<typeof setInterval> | null = null
   let recChunks: Blob[] = []
 
+  // ── Chrome Built-in Speech-to-Text (Web Speech API) ─────────────
+  const STT_LANGUAGES: Array<{ code: string; label: string; flag: string }> = [
+    { code: 'en-US', label: 'English (US)', flag: '🇺🇸' },
+    { code: 'en-GB', label: 'English (UK)', flag: '🇬🇧' },
+    { code: 'en-AU', label: 'English (Australia)', flag: '🇦🇺' },
+    { code: 'en-IN', label: 'English (India)', flag: '🇮🇳' },
+    { code: 'ur-PK', label: 'Urdu (Pakistan)', flag: '🇵🇰' },
+    { code: 'ur-IN', label: 'Urdu (India)', flag: '🇮🇳' },
+    { code: 'hi-IN', label: 'Hindi (India)', flag: '🇮🇳' },
+    { code: 'ar-SA', label: 'Arabic (Saudi Arabia)', flag: '🇸🇦' },
+    { code: 'ar-AE', label: 'Arabic (UAE)', flag: '🇦🇪' },
+    { code: 'ar-EG', label: 'Arabic (Egypt)', flag: '🇪🇬' },
+    { code: 'fa-IR', label: 'Persian (Iran)', flag: '🇮🇷' },
+    { code: 'bn-BD', label: 'Bengali (Bangladesh)', flag: '🇧🇩' },
+    { code: 'bn-IN', label: 'Bengali (India)', flag: '🇮🇳' },
+    { code: 'tr-TR', label: 'Turkish', flag: '🇹🇷' },
+    { code: 'fr-FR', label: 'French', flag: '🇫🇷' },
+    { code: 'de-DE', label: 'German', flag: '🇩🇪' },
+    { code: 'es-ES', label: 'Spanish (Spain)', flag: '🇪🇸' },
+    { code: 'es-MX', label: 'Spanish (Mexico)', flag: '🇲🇽' },
+    { code: 'it-IT', label: 'Italian', flag: '🇮🇹' },
+    { code: 'pt-BR', label: 'Portuguese (Brazil)', flag: '🇧🇷' },
+    { code: 'pt-PT', label: 'Portuguese (Portugal)', flag: '🇵🇹' },
+    { code: 'ru-RU', label: 'Russian', flag: '🇷🇺' },
+    { code: 'zh-CN', label: 'Chinese (Mandarin)', flag: '🇨🇳' },
+    { code: 'zh-HK', label: 'Cantonese (Hong Kong)', flag: '🇭🇰' },
+    { code: 'ja-JP', label: 'Japanese', flag: '🇯🇵' },
+    { code: 'ko-KR', label: 'Korean', flag: '🇰🇷' },
+    { code: 'cs-CZ', label: 'Czech', flag: '🇨🇿' },
+    { code: 'uk-UA', label: 'Ukrainian', flag: '🇺🇦' },
+    { code: 'id-ID', label: 'Indonesian', flag: '🇮🇩' },
+    { code: 'pl-PL', label: 'Polish', flag: '🇵🇱' },
+    { code: 'nl-NL', label: 'Dutch', flag: '🇳🇱' },
+    { code: 'vi-VN', label: 'Vietnamese', flag: '🇻🇳' },
+    { code: 'sv-SE', label: 'Swedish', flag: '🇸🇪' },
+    { code: 'th-TH', label: 'Thai', flag: '🇹🇭' },
+    { code: 'pa-PK', label: 'Punjabi (Shahmukhi)', flag: '🇵🇰' },
+    { code: 'pa-Guru-IN', label: 'Punjabi (Gurmukhi)', flag: '🇮🇳' },
+  ]
+
+  let sttListening = $state(false)
+  let sttLang = $state('en-US')
+  let sttLangOpen = $state(false)
+  let sttInterim = $state('')
+  let sttError = $state('')
+  let sttInterimEl = $state<HTMLDivElement | null>(null)
+  let sttBaseText = ''
+
+  $effect(() => {
+    void sttInterim
+    if (sttInterimEl) {
+      sttInterimEl.scrollLeft = sttInterimEl.scrollWidth
+    }
+  })
+  let sttFinalBuffer = ''
+  let sttRecognition: {
+    lang: string
+    continuous: boolean
+    interimResults: boolean
+    maxAlternatives: number
+    start: () => void
+    stop: () => void
+    abort: () => void
+    onstart: (() => void) | null
+    onresult: ((ev: any) => void) | null
+    onerror: ((ev: any) => void) | null
+    onend: (() => void) | null
+  } | null = null
+
+  const activeSttLang = $derived(STT_LANGUAGES.find((l) => l.code === sttLang) || STT_LANGUAGES[0])
+
+  function stopStt() {
+    if (sttRecognition) {
+      try { sttRecognition.stop() } catch {}
+    }
+    sttListening = false
+    sttInterim = ''
+  }
+
+  function startStt() {
+    sttError = ''
+    sttInterim = ''
+    const w = window as unknown as Record<string, any>
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition
+    if (!SpeechRec) {
+      sttError = 'Speech-to-text requires Chrome, Edge, or a Chromium browser with Web Speech API support.'
+      return
+    }
+    try {
+      if (sttRecognition) {
+        try { sttRecognition.abort() } catch {}
+      }
+      const rec = new SpeechRec()
+      rec.lang = sttLang
+      rec.continuous = true
+      rec.interimResults = true
+      rec.maxAlternatives = 1
+
+      sttBaseText = text.trim() ? `${text.trim()} ` : ''
+      sttFinalBuffer = ''
+
+      rec.onstart = () => {
+        sttListening = true
+        sttError = ''
+      }
+
+      rec.onresult = (event: any) => {
+        let interim = ''
+        let finals = ''
+        for (let i = 0; i < event.results.length; i++) {
+          const transcript = String(event.results[i][0]?.transcript || '')
+          if (event.results[i].isFinal) {
+            finals += `${transcript.trim()} `
+          } else {
+            interim += transcript
+          }
+        }
+        sttFinalBuffer = finals
+        sttInterim = interim.trim()
+        const combined = `${sttBaseText}${sttFinalBuffer}${sttInterim}`.trim()
+        text = combined
+      }
+
+      rec.onerror = (event: any) => {
+        const code = String(event?.error || '')
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          sttError = 'Microphone permission blocked. Allow mic access in your browser address bar and try again.'
+        } else if (code === 'no-speech') {
+          sttError = 'No speech detected. Click the mic and speak clearly.'
+        } else if (code !== 'aborted') {
+          sttError = `Speech recognition error (${code || 'unknown'}).`
+        }
+        sttListening = false
+        sttInterim = ''
+      }
+
+      rec.onend = () => {
+        sttListening = false
+        sttInterim = ''
+        sttRecognition = null
+      }
+
+      sttRecognition = rec
+      rec.start()
+    } catch (e) {
+      sttError = e instanceof Error ? e.message : 'Unable to start speech recognition.'
+      sttListening = false
+    }
+  }
+
+  function toggleStt() {
+    sttLangOpen = false
+    if (sttListening) {
+      stopStt()
+    } else {
+      startStt()
+    }
+  }
+
+  function pickSttLang(code: string) {
+    sttLang = code
+    sttLangOpen = false
+    if (sttListening) {
+      stopStt()
+      setTimeout(() => startStt(), 140)
+    }
+  }
+
   const MAX_RECORD_SEC = 10
   let maxRecordSec = $state<5 | 10>(10)
 
-  // ── Live Usage Counters (persisted locally + ticks up on actions) ─
+  // ── Live Usage Counters (persisted locally + smooth rolling odometer) ─
   let totalCloned = $state(12840)
   let totalGenerated = $state(84920)
+  let onlineUsers = $state(642)
+  let lastOnlineUsers = $state(588)
+
+  const DIGIT_STRIP = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+  function splitCounterChars(val: number): string[] {
+    return val.toLocaleString().split('')
+  }
+
+  const generatedChars = $derived(splitCounterChars(totalGenerated))
+  const onlineChars = $derived(splitCounterChars(onlineUsers))
+
+  // ── Left-Edge Vertical Dock State (scroll-triggered past hero) ──
+  let activeBottomTab = $state<'clone' | 'generate' | 'stream' | 'api'>('clone')
+  let showLeftDock = $state(false)
+  let apiCopied = $state(false)
+  let aiPromptCopied = $state(false)
+  let advancedOpen = $state(false)
+  let activeApiEndpoint = $state<'speech' | 'stream' | 'clone'>('speech')
+
+  const apiEndpoints: Array<{
+    id: 'speech' | 'stream' | 'clone'
+    method: 'POST'
+    path: string
+    title: string
+    desc: string
+    snippet: string
+  }> = [
+    {
+      id: 'speech',
+      method: 'POST',
+      path: '/v1/audio/speech',
+      title: 'Generate Speech (WAV)',
+      desc: 'Generate full lossless WAV audio with any built-in or cloned voice.',
+      snippet: `curl -X POST https://api.spokentts.com/v1/audio/speech \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"spoken-tts-25","voice":"en-us-f","input":"Hello world!"}' \\
+  --output speech.wav`,
+    },
+    {
+      id: 'stream',
+      method: 'POST',
+      path: '/v1/audio/stream',
+      title: 'Live Stream (NDJSON)',
+      desc: 'Low-latency chunk-by-chunk NDJSON audio streaming for real-time apps.',
+      snippet: `curl -N -X POST https://api.spokentts.com/v1/audio/stream \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"spoken-tts-25","voice":"en-us-m","input":"Streaming live audio!","chunk_size":"auto"}'`,
+    },
+    {
+      id: 'clone',
+      method: 'POST',
+      path: '/v1/voices/clone',
+      title: 'Clone Voice Profile',
+      desc: 'Upload a clean 5-10s audio clip to create a reusable cloned voice.',
+      snippet: `curl -X POST https://api.spokentts.com/v1/voices/clone \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -F "name=My Custom Voice" \\
+  -F "language=en" \\
+  -F "sample=@reference.wav"`,
+    },
+  ]
+
+  const selectedApiEndpoint = $derived(
+    apiEndpoints.find((e) => e.id === activeApiEndpoint) ?? apiEndpoints[0]
+  )
+
+  const pricingPlans = [
+    {
+      name: 'Free',
+      price: '$0',
+      period: '/mo',
+      tagline: 'For trying voices & personal projects',
+      featured: false,
+      cta: 'Start Free',
+      features: [
+        '10,000 characters / month',
+        'Access to spoken-tts-25 voices',
+        'Standard WAV downloads',
+        '2 saved voice clones',
+        'Community support',
+      ],
+    },
+    {
+      name: 'Pro',
+      price: '$19',
+      period: '/mo',
+      tagline: 'For creators, podcasts & live apps',
+      featured: true,
+      badge: 'Most Popular',
+      cta: 'Get Pro',
+      features: [
+        '500,000 characters / month',
+        'Priority NDJSON live streaming',
+        'Unlimited voice clones',
+        'Full REST API & Bearer keys',
+        'Commercial usage license',
+      ],
+    },
+    {
+      name: 'Enterprise',
+      price: '$99',
+      period: '/mo',
+      tagline: 'For teams scaling production audio',
+      featured: false,
+      cta: 'Contact Sales',
+      features: [
+        '5,000,000 characters / month',
+        'Dedicated low-latency cluster',
+        'Custom voice model training',
+        'Team seats & usage analytics',
+        '99.9% uptime SLA & support',
+      ],
+    },
+  ]
+
+  function handleBottomTab(tab: 'clone' | 'generate' | 'stream' | 'api') {
+    activeBottomTab = tab
+    if (tab === 'clone') {
+      document.getElementById('cloning')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } else if (tab === 'generate') {
+      document.getElementById('step-generate')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } else if (tab === 'stream') {
+      const dock = document.querySelector('.action-dock')
+      if (dock) {
+        dock.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      } else {
+        document.getElementById('step-generate')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    } else if (tab === 'api') {
+      document.getElementById('api')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+
+  function copyApiSnippet() {
+    try {
+      navigator.clipboard?.writeText(selectedApiEndpoint.snippet)
+      apiCopied = true
+      setTimeout(() => (apiCopied = false), 1800)
+    } catch {}
+  }
+
+  function copyFullAiPrompt() {
+    const prompt = `Integrate SpokenTTS API (model: spoken-tts-25) into my project.
+
+Base URL: https://api.spokentts.com
+Auth Header: Authorization: Bearer YOUR_API_KEY
+
+Endpoints:
+1. POST /v1/audio/speech — Generate full lossless WAV audio.
+2. POST /v1/audio/stream — Real-time NDJSON chunk-by-chunk audio streaming.
+3. POST /v1/voices/clone — Upload a 5-10s sample to create a reusable cloned voice.
+
+Active Example (${selectedApiEndpoint.path}):
+${selectedApiEndpoint.snippet}`
+    try {
+      navigator.clipboard?.writeText(prompt)
+      aiPromptCopied = true
+      setTimeout(() => (aiPromptCopied = false), 2000)
+    } catch {}
+  }
+
+  // ── Floating Bottom-Right Contact Support / Live Chat Sheet ──────
+  type SupportMsg = { id: number; from: 'user' | 'support'; text: string; time: string }
+  let supportOpen = $state(false)
+  let supportDraft = $state('')
+  let supportScrollEl = $state<HTMLDivElement | null>(null)
+  let supportMessages = $state<SupportMsg[]>([
+    {
+      id: 1,
+      from: 'support',
+      text: 'Hi! Need help with Voice Cloning, languages, or audio export? Drop your message here.',
+      time: 'Now',
+    },
+  ])
+
+  function nowTimeLabel(): string {
+    try {
+      return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    } catch {
+      return 'Now'
+    }
+  }
+
+  function sendSupportMessage(preset?: string) {
+    const content = (preset ?? supportDraft).trim()
+    if (!content) return
+    const next: SupportMsg[] = [
+      ...supportMessages,
+      { id: Date.now(), from: 'user', text: content, time: nowTimeLabel() },
+    ]
+    supportMessages = next
+    supportDraft = ''
+    try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(next.slice(-40))) } catch {}
+    setTimeout(() => {
+      const ack: SupportMsg = {
+        id: Date.now() + 1,
+        from: 'support',
+        text: 'Thanks! Your message has been received. Our support team will reply shortly.',
+        time: nowTimeLabel(),
+      }
+      supportMessages = [...supportMessages, ack]
+      try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(supportMessages.slice(-40))) } catch {}
+    }, 650)
+  }
+
+  $effect(() => {
+    const _len = supportMessages.length
+    if (supportOpen && supportScrollEl) {
+      queueMicrotask(() => {
+        if (supportScrollEl) supportScrollEl.scrollTop = supportScrollEl.scrollHeight
+      })
+    }
+  })
 
   function bumpCounter(kind: 'clone' | 'generate') {
     if (kind === 'clone') {
@@ -93,7 +511,7 @@
 
   const wordCount = $derived(text.trim() ? text.trim().split(/\s+/).length : 0)
   const estTokens = $derived(Math.ceil(text.length / 4))
-  const effectiveVoice = $derived(customVoiceId.trim() || selectedVoice)
+  const effectiveVoice = $derived(selectedVoice)
 
   const availableRegions = $derived.by(() => {
     const set = new Set<string>()
@@ -107,9 +525,13 @@
     SPOKEN_TTS_NATIVE_VOICES.filter((v) => {
       if (v.lang !== selectedLang) return false
       if (selectedRegion && v.variety !== selectedRegion) return false
+      if (voiceFilter === 'Male' || voiceFilter === 'Female') return v.gender === voiceFilter
+      if (voiceFilter === 'clone') return false
       return true
     }),
   )
+
+  const showClonesInVoiceList = $derived(voiceFilter === 'all' || voiceFilter === 'clone')
 
   const selectedVoiceLabel = $derived.by(() => {
     const native = SPOKEN_TTS_NATIVE_VOICES.find((v) => v.id === selectedVoice)
@@ -334,13 +756,95 @@
   }
 
   // ── Voice Cloning Handlers ──────────────────────────────────────
-  function setCloneFile(f: File | null) {
+  function formatAudioTime(sec: number): string {
+    if (!Number.isFinite(sec) || sec < 0) return '0:00'
+    const total = Math.floor(sec)
+    const m = Math.floor(total / 60)
+    const s = total % 60
+    return `${m}:${String(s).padStart(2, '0')}`
+  }
+
+  const DEFAULT_WAVE_PEAKS = Array.from({ length: 48 }, (_, i) => {
+    const wave = Math.abs(Math.sin(i * 0.42) * 0.6 + Math.cos(i * 0.19) * 0.4)
+    return Math.max(0.18, Math.min(0.96, wave))
+  })
+
+  async function extractWaveformPeaks(f: File, bars = 48) {
+    cloneWaveformPeaks = DEFAULT_WAVE_PEAKS
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      if (!AudioCtx) return
+      const ctx = new AudioCtx()
+      const buf = await f.arrayBuffer()
+      const decoded = await ctx.decodeAudioData(buf.slice(0))
+      if (Number.isFinite(decoded.duration) && decoded.duration > 0) {
+        cloneDurationSec = decoded.duration
+      }
+      const data = decoded.getChannelData(0)
+      const blockSize = Math.max(1, Math.floor(data.length / bars))
+      const raw: number[] = []
+      let maxPeak = 0.01
+      for (let i = 0; i < bars; i++) {
+        let sum = 0
+        const start = i * blockSize
+        const end = Math.min(data.length, start + blockSize)
+        for (let j = start; j < end; j++) {
+          const v = Math.abs(data[j])
+          if (v > sum) sum = v
+        }
+        raw.push(sum)
+        if (sum > maxPeak) maxPeak = sum
+      }
+      cloneWaveformPeaks = raw.map((p) => Math.max(0.14, Math.min(1, p / maxPeak)))
+      void ctx.close().catch(() => {})
+    } catch {
+      cloneWaveformPeaks = DEFAULT_WAVE_PEAKS
+    }
+  }
+
+  function setCloneFile(f: File | null, knownDurationSec = 0) {
+    if (clonePlayerEl) {
+      clonePlayerEl.pause()
+    }
+    clonePlaying = false
+    cloneCurrentSec = 0
+    cloneDurationSec = knownDurationSec > 0 ? knownDurationSec : 0
+    cloneWaveformPeaks = f ? DEFAULT_WAVE_PEAKS : []
     if (clonePreviewUrl) {
       URL.revokeObjectURL(clonePreviewUrl)
       clonePreviewUrl = ''
     }
     cloneFile = f
-    if (f) clonePreviewUrl = URL.createObjectURL(f)
+    if (f) {
+      clonePreviewUrl = URL.createObjectURL(f)
+      void extractWaveformPeaks(f, 48)
+    }
+  }
+
+  function seekCloneWaveform(e: MouseEvent) {
+    if (!clonePlayerEl || cloneDurationSec <= 0) return
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    const target = ratio * cloneDurationSec
+    clonePlayerEl.currentTime = target
+    cloneCurrentSec = target
+  }
+
+  function toggleClonePreviewPlay() {
+    if (!clonePlayerEl) return
+    if (clonePlayerEl.paused) {
+      void clonePlayerEl.play().catch(() => {})
+    } else {
+      clonePlayerEl.pause()
+    }
+  }
+
+  function seekClonePreview(e: Event) {
+    const val = Number((e.currentTarget as HTMLInputElement).value)
+    if (clonePlayerEl && Number.isFinite(val)) {
+      clonePlayerEl.currentTime = val
+      cloneCurrentSec = val
+    }
   }
 
   async function toggleCloneRecord() {
@@ -364,10 +868,11 @@
           clearInterval(recTimer)
           recTimer = null
         }
+        const recordedLen = cloneRecordSec
         cloneRecording = false
         const blob = new Blob(recChunks, { type: rec.mimeType || 'audio/webm' })
         const file = new File([blob], `voice-sample-${Date.now()}.webm`, { type: blob.type })
-        setCloneFile(file)
+        setCloneFile(file, recordedLen)
       }
       rec.start()
       cloneRecording = true
@@ -503,13 +1008,53 @@
       const g = Number(localStorage.getItem('spoken_tts_generated') || 0)
       if (c > totalCloned) totalCloned = c
       if (g > totalGenerated) totalGenerated = g
+      const savedChat = localStorage.getItem('spoken_tts_support_chat')
+      if (savedChat) {
+        const parsed = JSON.parse(savedChat)
+        if (Array.isArray(parsed) && parsed.length > 0) supportMessages = parsed
+      }
     } catch {}
     void loadRemoteClones()
     const tick = setInterval(() => {
-      totalGenerated += 1
-      try { localStorage.setItem('spoken_tts_generated', String(totalGenerated)) } catch {}
-    }, 2000)
-    return () => clearInterval(tick)
+      // Natural voice counter bursts: sometimes +1, sometimes rapid +2..+5 step-ups
+      const burstRoll = Math.random()
+      const burstSize = burstRoll < 0.55 ? 1 : burstRoll < 0.85 ? 2 : Math.floor(Math.random() * 3) + 3
+      for (let i = 0; i < burstSize; i++) {
+        setTimeout(() => {
+          totalGenerated += 1
+          try { localStorage.setItem('spoken_tts_generated', String(totalGenerated)) } catch {}
+        }, i * 190)
+      }
+
+      // Dynamic Online Users: min 200, max 1500 (~75% weighted around 300-800, occasional 1000-1500 spikes)
+      lastOnlineUsers = onlineUsers
+      const swingRoll = Math.random()
+      let nextOnline = onlineUsers
+      if (swingRoll < 0.14) {
+        // Rare peak wave (950-1500)
+        nextOnline = 950 + Math.floor(Math.random() * 551)
+      } else if (swingRoll < 0.24) {
+        // Occasional dip wave (200-340)
+        nextOnline = 200 + Math.floor(Math.random() * 141)
+      } else if (swingRoll < 0.78) {
+        // Steady middle band (~300-800)
+        const target = 300 + Math.floor(Math.random() * 501)
+        nextOnline = Math.round(onlineUsers + (target - onlineUsers) * 0.45)
+      } else {
+        nextOnline = onlineUsers + (Math.floor(Math.random() * 75) - 34)
+      }
+      onlineUsers = Math.max(200, Math.min(1500, nextOnline))
+    }, 2600)
+    const onScroll = () => {
+      showLeftDock = window.scrollY > 420
+    }
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      clearInterval(tick)
+      window.removeEventListener('scroll', onScroll)
+      stopStt()
+    }
   })
 
   const features = [
@@ -621,6 +1166,34 @@
       <div class="tts-hero-red-tint" aria-hidden="true"></div>
       <div class="tts-hero-artwork-fade" aria-hidden="true"></div>
     </div>
+
+    <!-- Concave smile-curve bridge matching the hero table bottom arc -->
+    <div class="hero-curve-bridge pointer-events-none absolute inset-x-0 -bottom-px z-10 w-full leading-none" aria-hidden="true">
+      <svg class="block h-16 w-full sm:h-24 lg:h-32" viewBox="0 0 1440 150" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="tableCurveRim" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color={theme === 'light' ? 'rgba(225,29,72,0)' : 'rgba(244,63,94,0)'} />
+            <stop offset="22%" stop-color={theme === 'light' ? 'rgba(225,29,72,0.22)' : 'rgba(244,63,94,0.34)'} />
+            <stop offset="50%" stop-color={theme === 'light' ? 'rgba(225,29,72,0.42)' : 'rgba(251,113,133,0.68)'} />
+            <stop offset="78%" stop-color={theme === 'light' ? 'rgba(225,29,72,0.22)' : 'rgba(244,63,94,0.34)'} />
+            <stop offset="100%" stop-color={theme === 'light' ? 'rgba(225,29,72,0)' : 'rgba(244,63,94,0)'} />
+          </linearGradient>
+        </defs>
+        <!-- Filled curved lip lifting left/right sides UP and dipping center DOWN -->
+        <path
+          class="hero-curve-fill"
+          d="M 0,10 Q 720,264 1440,10 L 1440,150 L 0,150 Z"
+          fill={theme === 'light' ? '#f1e6ec' : '#0f0003'}
+        />
+        <!-- Soft glowing rim echoing the curved table LED edge -->
+        <path
+          d="M 0,10 Q 720,264 1440,10"
+          fill="none"
+          stroke="url(#tableCurveRim)"
+          stroke-width={theme === 'light' ? '2' : '2.2'}
+        />
+      </svg>
+    </div>
   </section>
 
   <!-- ══════════ FULL-WIDTH LOWER CANVAS WITH CONTINUOUS AMBIENT PARTICLES ══════════ -->
@@ -628,71 +1201,10 @@
     <!-- Plush velvet / micro-felt fiber layer matching the mascot table surface -->
     <div class="plush-felt-layer pointer-events-none absolute inset-0 z-0" aria-hidden="true"></div>
     <!-- Seamless top gradient bridge so hero bottom melts smoothly into felt canvas -->
-    <div class="plush-seam-fade pointer-events-none absolute inset-x-0 top-0 z-0 h-44 sm:h-56" aria-hidden="true"></div>
-    <!-- Full-section drifting ambient particles spanning 100% width down to footer -->
+    <div class="plush-seam-fade pointer-events-none absolute inset-x-0 top-0 z-0 h-28 sm:h-36" aria-hidden="true"></div>
+    <!-- Full-section drifting ambient particles spanning 100% width down to footer (150 particles · 4x speed) -->
     <div class="pointer-events-none absolute inset-0 z-0" aria-hidden="true">
-      {#each [
-        { l: '3%', t: '3%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.4s', dl: '0s', dr: '14px', o: '0.48' },
-        { l: '8%', t: '9%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '9.2s', dl: '1.1s', dr: '-12px', o: '0.38' },
-        { l: '14%', t: '5%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.0s', dl: '2.3s', dr: '11px', o: '0.44' },
-        { l: '21%', t: '12%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-300', d: '10.6s', dl: '0.5s', dr: '-16px', o: '0.30' },
-        { l: '29%', t: '6%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.6s', dl: '1.8s', dr: '13px', o: '0.45' },
-        { l: '36%', t: '14%', s: 'h-1.5 w-1.5', c: 'bg-zinc-400', d: '9.8s', dl: '2.9s', dr: '-10px', o: '0.36' },
-        { l: '44%', t: '4%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.3s', dl: '0.3s', dr: '15px', o: '0.42' },
-        { l: '51%', t: '10%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-200', d: '9.5s', dl: '1.6s', dr: '-14px', o: '0.28' },
-        { l: '58%', t: '6%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '7.9s', dl: '3.1s', dr: '12px', o: '0.44' },
-        { l: '65%', t: '13%', s: 'h-1.5 w-1.5', c: 'bg-zinc-100', d: '8.8s', dl: '0.8s', dr: '-13px', o: '0.38' },
-        { l: '73%', t: '4%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.5s', dl: '2.4s', dr: '16px', o: '0.46' },
-        { l: '80%', t: '11%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '10.1s', dl: '1.3s', dr: '-11px', o: '0.34' },
-        { l: '88%', t: '6%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.4s', dl: '0.6s', dr: '14px', o: '0.45' },
-        { l: '95%', t: '10%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-400', d: '9.6s', dl: '2.7s', dr: '-12px', o: '0.30' },
-        { l: '5%', t: '21%', s: 'h-1.5 w-1.5', c: 'bg-zinc-200', d: '10.2s', dl: '1.4s', dr: '15px', o: '0.36' },
-        { l: '17%', t: '24%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '8.1s', dl: '2.8s', dr: '-12px', o: '0.44' },
-        { l: '26%', t: '20%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '9.0s', dl: '0.2s', dr: '10px', o: '0.40' },
-        { l: '39%', t: '25%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '10.8s', dl: '1.9s', dr: '-14px', o: '0.32' },
-        { l: '50%', t: '22%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.7s', dl: '2.5s', dr: '12px', o: '0.42' },
-        { l: '62%', t: '26%', s: 'h-1.5 w-1.5', c: 'bg-zinc-400', d: '9.4s', dl: '0.9s', dr: '-15px', o: '0.34' },
-        { l: '71%', t: '21%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.2s', dl: '3.3s', dr: '13px', o: '0.44' },
-        { l: '83%', t: '25%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-200', d: '10.4s', dl: '1.2s', dr: '-11px', o: '0.28' },
-        { l: '92%', t: '22%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '7.8s', dl: '0.4s', dr: '14px', o: '0.40' },
-        { l: '7%', t: '36%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.6s', dl: '1.7s', dr: '-12px', o: '0.42' },
-        { l: '15%', t: '40%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '10.9s', dl: '0.6s', dr: '16px', o: '0.30' },
-        { l: '24%', t: '34%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.9s', dl: '2.1s', dr: '-10px', o: '0.40' },
-        { l: '34%', t: '38%', s: 'h-1.5 w-1.5', c: 'bg-zinc-400', d: '9.3s', dl: '1.0s', dr: '13px', o: '0.32' },
-        { l: '47%', t: '35%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.4s', dl: '2.6s', dr: '-14px', o: '0.42' },
-        { l: '56%', t: '41%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-300', d: '11.0s', dl: '0.3s', dr: '11px', o: '0.26' },
-        { l: '67%', t: '36%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.5s', dl: '1.8s', dr: '-13px', o: '0.40' },
-        { l: '76%', t: '39%', s: 'h-1.5 w-1.5', c: 'bg-zinc-300', d: '9.1s', dl: '3.0s', dr: '12px', o: '0.34' },
-        { l: '86%', t: '35%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.3s', dl: '0.9s', dr: '-15px', o: '0.42' },
-        { l: '96%', t: '41%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-400', d: '10.0s', dl: '2.2s', dr: '10px', o: '0.30' },
-        { l: '4%', t: '52%', s: 'h-1.5 w-1.5', c: 'bg-zinc-200', d: '9.7s', dl: '1.5s', dr: '14px', o: '0.34' },
-        { l: '13%', t: '56%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '8.2s', dl: '0.5s', dr: '-11px', o: '0.38' },
-        { l: '22%', t: '51%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-200', d: '10.5s', dl: '2.9s', dr: '13px', o: '0.26' },
-        { l: '32%', t: '57%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '7.8s', dl: '1.2s', dr: '-14px', o: '0.38' },
-        { l: '42%', t: '50%', s: 'h-1.5 w-1.5', c: 'bg-zinc-400', d: '9.6s', dl: '2.0s', dr: '12px', o: '0.30' },
-        { l: '53%', t: '55%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '8.5s', dl: '0.7s', dr: '-10px', o: '0.38' },
-        { l: '63%', t: '52%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '10.3s', dl: '1.6s', dr: '15px', o: '0.28' },
-        { l: '74%', t: '57%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '7.6s', dl: '2.4s', dr: '-12px', o: '0.38' },
-        { l: '84%', t: '51%', s: 'h-1.5 w-1.5', c: 'bg-zinc-300', d: '9.2s', dl: '0.4s', dr: '11px', o: '0.32' },
-        { l: '94%', t: '56%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '8.0s', dl: '1.9s', dr: '-13px', o: '0.38' },
-        { l: '9%', t: '69%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '8.7s', dl: '0.8s', dr: '13px', o: '0.34' },
-        { l: '19%', t: '73%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '10.1s', dl: '2.2s', dr: '-12px', o: '0.26' },
-        { l: '30%', t: '68%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '7.9s', dl: '1.3s', dr: '11px', o: '0.36' },
-        { l: '41%', t: '74%', s: 'h-1.5 w-1.5', c: 'bg-zinc-400', d: '9.5s', dl: '2.8s', dr: '-15px', o: '0.28' },
-        { l: '51%', t: '69%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '8.3s', dl: '0.3s', dr: '14px', o: '0.34' },
-        { l: '61%', t: '75%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-300', d: '11.2s', dl: '1.7s', dr: '-10px', o: '0.24' },
-        { l: '70%', t: '70%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '8.6s', dl: '2.6s', dr: '12px', o: '0.36' },
-        { l: '81%', t: '74%', s: 'h-1.5 w-1.5', c: 'bg-zinc-300', d: '9.0s', dl: '0.5s', dr: '-13px', o: '0.28' },
-        { l: '91%', t: '68%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '7.7s', dl: '1.4s', dr: '10px', o: '0.34' },
-        { l: '6%', t: '84%', s: 'h-1.5 w-1.5 blur-[1px]', c: 'bg-zinc-300', d: '10.4s', dl: '1.0s', dr: '12px', o: '0.24' },
-        { l: '18%', t: '89%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '8.9s', dl: '2.3s', dr: '-11px', o: '0.30' },
-        { l: '28%', t: '83%', s: 'h-1 w-1', c: 'bg-zinc-100', d: '9.4s', dl: '0.6s', dr: '13px', o: '0.28' },
-        { l: '40%', t: '90%', s: 'h-1.5 w-1.5', c: 'bg-zinc-400', d: '8.2s', dl: '1.8s', dr: '-14px', o: '0.24' },
-        { l: '54%', t: '86%', s: 'h-2 w-2 blur-[1px]', c: 'bg-zinc-200', d: '10.8s', dl: '2.5s', dr: '10px', o: '0.22' },
-        { l: '66%', t: '91%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '7.8s', dl: '0.9s', dr: '-12px', o: '0.28' },
-        { l: '78%', t: '85%', s: 'h-1.5 w-1.5', c: 'bg-zinc-200', d: '9.6s', dl: '1.5s', dr: '14px', o: '0.26' },
-        { l: '89%', t: '92%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '8.4s', dl: '2.1s', dr: '-11px', o: '0.26' },
-      ] as pt, idx (idx)}
+      {#each AMBIENT_PARTICLES as pt, idx (idx)}
         <span
           class="ambient-particle {pt.s} {pt.c}"
           style="left: {pt.l}; top: {pt.t}; --p-dur: {pt.d}; --p-delay: {pt.dl}; --p-drift: {pt.dr}; --p-opacity: {pt.o};"
@@ -701,7 +1213,7 @@
     </div>
 
   <!-- ══════════ 3-STEP WORKFLOW (LEFT) + VISUAL GLASS CARDS (RIGHT) ══════════ -->
-  <section id="studio" class="relative z-10 mx-auto w-full max-w-[1720px] px-6 sm:px-10 lg:px-16 pt-24 pb-24 sm:pt-32 sm:pb-28">
+  <section id="studio" class="relative z-10 mx-auto w-full max-w-[1720px] px-6 sm:px-10 lg:px-16 pt-48 pb-24 sm:pt-60 lg:pt-72 sm:pb-28">
     <!-- Subtle ambient crimson rim spotlights echoing the hero table glow -->
     <div class="pointer-events-none absolute -left-24 top-28 h-[420px] w-[420px] rounded-full bg-rose-700/15 blur-[130px]" aria-hidden="true"></div>
     <div class="pointer-events-none absolute -right-20 top-48 h-[380px] w-[380px] rounded-full bg-red-600/15 blur-[130px]" aria-hidden="true"></div>
@@ -722,9 +1234,9 @@
     </div>
 
     <div class="relative z-10 grid grid-cols-1 gap-16 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px] lg:items-start lg:gap-20 xl:gap-28 2xl:gap-36">
-      <!-- ── LEFT COLUMN: Connected 3-Step Workflow ── -->
+      <!-- ── LEFT COLUMN: Connected 2-Step Workflow ── -->
       <div class="relative min-w-0">
-        <!-- ── STEP 1: Choose or Record Voice ── -->
+        <!-- ── STEP 01: Cloning (Optional) — Choose/Record & Save Voice Clone ── -->
         <div id="cloning" class="relative grid grid-cols-1 gap-5 pb-20 md:grid-cols-[56px_1fr] md:gap-10">
           <!-- Left Node Column -->
           <div class="flex items-center gap-3 md:flex-col md:items-center">
@@ -732,276 +1244,1130 @@
               <span>01</span>
             </div>
             <div class="hidden step-node-line md:block" aria-hidden="true"></div>
-            <span class="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-200 md:hidden">Step 01 · Choose Voice</span>
+            <span class="text-[11px] font-semibold uppercase tracking-[0.16em] text-rose-200 md:hidden">Step 01 · Cloning (Optional)</span>
           </div>
 
-        <div class="studio-step-glass rounded-3xl p-6 sm:p-8 space-y-5">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2.5">
-                <span class="hidden md:inline rounded-md border border-rose-400/25 bg-rose-500/10 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-[0.16em] text-rose-200">Step 01</span>
-                <h3 class="text-lg font-semibold tracking-tight text-white">Choose or Record Voice</h3>
-                <span class="rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400">Optional</span>
+          <div class="min-w-0 space-y-3.5">
+            <!-- Outside-card Step Header: Cloning (Optional) -->
+            <div class="flex flex-wrap items-end justify-between gap-3 px-1">
+              <div>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <span class="hidden md:inline-flex items-center rounded-md border border-rose-400/30 bg-rose-500/12 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-[0.16em] text-rose-200">Step 01</span>
+                  <h3 class="text-xl font-bold tracking-tight text-white sm:text-2xl">Cloning <span class="font-medium text-rose-300/85">(Optional)</span></h3>
+                </div>
+                <p class="mt-1 text-xs text-zinc-400">Add a 5–10s sample to clone any voice, or skip straight to Step 02 for built-in voices.</p>
               </div>
-              <p class="mt-1 text-xs text-zinc-400">Upload an MP3/WAV clip or record your voice for cloning.</p>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-black/35 px-3 py-1 font-mono text-[11px] text-zinc-300">
+                <span class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
+                <span>{clones.length} saved</span>
+              </span>
             </div>
-            <!-- 5s / 10s Quality Toggle -->
-            <div class="inline-flex rounded-xl border border-white/10 bg-black/45 p-1 text-[11px]">
-              <button
-                type="button"
-                onclick={() => (maxRecordSec = 5)}
-                class="rounded-lg px-2.5 py-1 font-medium cursor-pointer transition-colors {maxRecordSec === 5 ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-white'}"
-              >
-                5s Normal
-              </button>
-              <button
-                type="button"
-                onclick={() => (maxRecordSec = 10)}
-                class="rounded-lg px-2.5 py-1 font-medium cursor-pointer transition-colors {maxRecordSec === 10 ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-white'}"
-              >
-                10s Best
-              </button>
-            </div>
-          </div>
 
-          <div class="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onclick={() => void toggleCloneRecord()}
-              class="flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors {cloneRecording ? 'border-red-500/60 bg-red-500/20 text-red-200' : 'border-white/20 bg-white/[0.08] text-zinc-200 hover:bg-white/15'}"
-            >
-              <span class="h-2 w-2 rounded-full {cloneRecording ? 'bg-red-400 animate-pulse' : 'bg-zinc-300'}"></span>
-              <span>{cloneRecording ? `Stop (${cloneRecordSec.toFixed(1)}s / ${maxRecordSec}s)` : `Record Mic (max ${maxRecordSec}s)`}</span>
-            </button>
+            <!-- Step 01 Glass Card with Related Decorative SVG Background -->
+            <div class="studio-step-glass relative overflow-hidden rounded-3xl p-6 sm:p-8 space-y-6">
+              <!-- Subtle masked studio dot-matrix texture -->
+              <div class="studio-dot-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+              <!-- Subtle top specular travelling highlight -->
+              <div class="card-top-specular pointer-events-none absolute inset-x-0 top-0 h-px" aria-hidden="true"></div>
+              <!-- Corner Studio Analyzer HUD Brackets -->
+              <svg class="pointer-events-none absolute left-3 top-3 h-5 w-5 text-rose-300/30 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M1 7V2a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute right-3 top-3 h-5 w-5 text-rose-300/30 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M19 7V2a1 1 0 0 0-1-1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute left-3 bottom-3 h-5 w-5 text-rose-300/22 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M1 13v5a1 1 0 0 0 1 1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute right-3 bottom-3 h-5 w-5 text-rose-300/22 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M19 13v5a1 1 0 0 1-1 1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <!-- Ambient crimson spotlight halos -->
+              <div class="pointer-events-none absolute -right-12 top-16 h-60 w-60 rounded-full bg-rose-600/15 blur-[85px]" aria-hidden="true"></div>
+              <div class="pointer-events-none absolute -left-12 bottom-10 h-52 w-52 rounded-full bg-rose-700/10 blur-[76px]" aria-hidden="true"></div>
+              <!-- Full-width flowing soundwave vector across upper card -->
+              <svg class="pointer-events-none absolute left-0 right-0 top-8 h-24 w-full text-rose-300/22 select-none" viewBox="0 0 960 100" preserveAspectRatio="none" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="genFullWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                    <stop offset="22%" stop-color="currentColor" stop-opacity="0.45" />
+                    <stop offset="55%" stop-color="currentColor" stop-opacity="0.7" />
+                    <stop offset="85%" stop-color="currentColor" stop-opacity="0.45" />
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path class="wave-flow-anim" d="M 0 54 Q 90 14, 180 54 T 360 54 T 540 54 T 720 54 T 960 54" stroke="url(#genFullWaveGrad)" stroke-width="1.35" stroke-dasharray="14 8" />
+                <path class="wave-flow-anim-slow" d="M 0 62 Q 110 92, 220 62 T 440 62 T 660 62 T 960 62" stroke="url(#genFullWaveGrad)" stroke-width="1" opacity="0.5" />
+              </svg>
+              <!-- Bottom-left subtle acoustic ribbon vector -->
+              <svg class="pointer-events-none absolute -left-6 bottom-0 h-32 w-[440px] text-rose-300/[0.13] select-none" viewBox="0 0 440 130" fill="none" aria-hidden="true">
+                <path d="M 0 96 C 64 52, 132 122, 210 82 C 282 44, 344 106, 440 66" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                <path d="M 0 112 C 78 66, 150 132, 232 94 C 304 60, 358 118, 440 82" stroke="currentColor" stroke-width="0.9" stroke-dasharray="5 6" />
+                <circle cx="96" cy="84" r="2.2" fill="currentColor" />
+                <circle cx="210" cy="82" r="2.8" fill="currentColor" />
+                <circle cx="332" cy="74" r="2" fill="currentColor" />
+              </svg>
+              <!-- Subtle top specular travelling highlight -->
+              <div class="card-top-specular pointer-events-none absolute inset-x-0 top-0 h-px" aria-hidden="true"></div>
+              <!-- Corner Studio Analyzer HUD Brackets (ultra-subtle vector polish) -->
+              <svg class="pointer-events-none absolute left-3 top-3 h-5 w-5 text-rose-300/30 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M1 7V2a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute right-3 top-3 h-5 w-5 text-rose-300/30 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M19 7V2a1 1 0 0 0-1-1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute left-3 bottom-3 h-5 w-5 text-rose-300/22 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M1 13v5a1 1 0 0 0 1 1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute right-3 bottom-3 h-5 w-5 text-rose-300/22 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M19 13v5a1 1 0 0 1-1 1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <!-- Ambient crimson spotlight halo behind mic orb & upload zone -->
+              <div class="pointer-events-none absolute -right-12 top-16 h-56 w-56 rounded-full bg-rose-600/15 blur-[80px]" aria-hidden="true"></div>
+              <div class="pointer-events-none absolute -left-12 bottom-6 h-48 w-48 rounded-full bg-rose-700/10 blur-[72px]" aria-hidden="true"></div>
+              <!-- Bottom-left subtle acoustic ribbon vector balancing the lower half -->
+              <svg class="pointer-events-none absolute -left-6 bottom-0 h-32 w-[420px] text-rose-300/[0.14] select-none" viewBox="0 0 420 130" fill="none" aria-hidden="true">
+                <path d="M 0 96 C 64 52, 132 122, 210 82 C 282 44, 344 106, 420 68" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                <path d="M 0 110 C 78 66, 150 132, 232 94 C 304 60, 358 118, 420 84" stroke="currentColor" stroke-width="0.9" stroke-dasharray="5 6" />
+                <circle cx="96" cy="84" r="2.2" fill="currentColor" />
+                <circle cx="210" cy="82" r="2.8" fill="currentColor" />
+                <circle cx="316" cy="76" r="2" fill="currentColor" />
+              </svg>
 
-            <label class="studio-input rounded-xl px-4 py-2.5 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer">
-              <span>{cloneFile ? 'Change Audio File' : 'Upload MP3 / WAV'}</span>
-              <input type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac" class="hidden" onchange={(e) => {
-                const fs = (e.currentTarget as HTMLInputElement).files
-                setCloneFile(fs && fs[0] ? fs[0] : null)
-              }} />
-            </label>
-          </div>
+              <!-- Full-width flowing soundwave vector across card (balances left & right) -->
+              <svg class="pointer-events-none absolute left-0 right-0 top-10 h-28 w-full text-rose-300/25 select-none" viewBox="0 0 960 120" preserveAspectRatio="none" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="fullCardWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                    <stop offset="20%" stop-color="currentColor" stop-opacity="0.45" />
+                    <stop offset="55%" stop-color="currentColor" stop-opacity="0.7" />
+                    <stop offset="85%" stop-color="currentColor" stop-opacity="0.45" />
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path class="wave-flow-anim" d="M 0 68 Q 90 22, 180 68 T 360 68 T 540 68 T 720 68 T 960 68" stroke="url(#fullCardWaveGrad)" stroke-width="1.35" stroke-dasharray="14 8" />
+                <path class="wave-flow-anim-slow" d="M 0 74 Q 110 108, 220 74 T 440 74 T 660 74 T 960 74" stroke="url(#fullCardWaveGrad)" stroke-width="1" opacity="0.55" />
+              </svg>
 
-          {#if cloneRecording}
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-              <div class="h-full bg-gradient-to-r from-zinc-400 to-zinc-100 transition-all" style="width: {Math.min(100, (cloneRecordSec / maxRecordSec) * 100)}%"></div>
-            </div>
-          {/if}
+              <!-- Decorative Background SVG: Studio Mic + Concentric Voiceprint Rings + Cloning Waves -->
+              <svg class="step-card-bg-svg pointer-events-none absolute -right-10 -top-6 h-[290px] w-[420px] select-none" viewBox="0 0 420 290" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="cloneWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                    <stop offset="45%" stop-color="currentColor" stop-opacity="0.65" />
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0.15" />
+                  </linearGradient>
+                  <radialGradient id="cloneRingFade" cx="72%" cy="45%" r="55%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0.28" />
+                    <stop offset="60%" stop-color="currentColor" stop-opacity="0.10" />
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+                  </radialGradient>
+                </defs>
+                <!-- Voiceprint concentric rings -->
+                <circle cx="305" cy="130" r="118" stroke="url(#cloneRingFade)" stroke-width="1" stroke-dasharray="5 6" />
+                <circle cx="305" cy="130" r="88" stroke="currentColor" stroke-opacity="0.14" stroke-width="1.2" />
+                <circle cx="305" cy="130" r="58" stroke="currentColor" stroke-opacity="0.18" stroke-width="1.2" />
+                <!-- Flowing dual cloning waveforms -->
+                <path d="M 10 132 Q 55 96, 100 132 T 190 132 T 275 132 T 370 132" stroke="url(#cloneWaveGrad)" stroke-width="1.8" stroke-linecap="round" />
+                <path d="M 28 132 Q 72 162, 118 132 T 208 132 T 292 132 T 388 132" stroke="url(#cloneWaveGrad)" stroke-width="1.3" stroke-linecap="round" opacity="0.65" />
+                <!-- Vertical voiceprint bars -->
+                <g stroke="currentColor" stroke-opacity="0.16" stroke-width="3" stroke-linecap="round">
+                  <line x1="210" y1="122" x2="210" y2="142" />
+                  <line x1="222" y1="112" x2="222" y2="152" />
+                  <line x1="234" y1="126" x2="234" y2="138" />
+                  <line x1="246" y1="104" x2="246" y2="160" />
+                  <line x1="258" y1="118" x2="258" y2="146" />
+                  <line x1="352" y1="118" x2="352" y2="146" />
+                  <line x1="364" y1="108" x2="364" y2="156" />
+                  <line x1="376" y1="124" x2="376" y2="140" />
+                </g>
+                <!-- Subtle studio mic silhouette -->
+                <g stroke="currentColor" stroke-opacity="0.22" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="291" y="96" width="28" height="46" rx="14" />
+                  <path d="M279 128a26 26 0 0 0 52 0" />
+                  <line x1="305" y1="154" x2="305" y2="174" />
+                  <line x1="289" y1="174" x2="321" y2="174" />
+                </g>
+                <!-- Spark nodes -->
+                <circle cx="164" cy="96" r="3" fill="currentColor" fill-opacity="0.28" />
+                <circle cx="352" cy="74" r="2.5" fill="currentColor" fill-opacity="0.26" />
+                <circle cx="248" cy="188" r="2.5" fill="currentColor" fill-opacity="0.22" />
+              </svg>
 
-          {#if clonePreviewUrl}
-            <div class="studio-subcard rounded-xl p-3 space-y-2">
-              <div class="flex items-center justify-between text-xs text-zinc-300">
-                <span class="truncate font-mono">{cloneFile?.name || 'Recorded sample'}</span>
-                <button type="button" onclick={() => setCloneFile(null)} class="text-zinc-200 hover:underline cursor-pointer">Remove</button>
+              <!-- Card Heading + Upgraded 5s/10s Buttons -->
+              <div class="relative z-10 flex flex-wrap items-center justify-between gap-4">
+                <h4 class="text-lg font-semibold tracking-tight text-white">Voice Cloning</h4>
+
+                <!-- Upgraded 5s / 10s Duration Segmented Cards -->
+                <div class="dur-toggle-group inline-flex items-stretch gap-1.5 rounded-2xl p-1.5" role="group" aria-label="Recording duration">
+                  <button
+                    type="button"
+                    onclick={() => (maxRecordSec = 5)}
+                    class="dur-toggle-btn flex items-center gap-2 rounded-xl px-3.5 py-2 text-left cursor-pointer {maxRecordSec === 5 ? 'dur-toggle-active' : ''}"
+                  >
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04]">
+                      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="9"></circle>
+                        <polyline points="12 7 12 12 15 14"></polyline>
+                      </svg>
+                    </span>
+                    <span class="leading-tight">
+                      <span class="block font-mono text-xs font-bold">5s</span>
+                      <span class="block text-[10px] opacity-75">Normal</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (maxRecordSec = 10)}
+                    class="dur-toggle-btn flex items-center gap-2 rounded-xl px-3.5 py-2 text-left cursor-pointer {maxRecordSec === 10 ? 'dur-toggle-active' : ''}"
+                  >
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04]">
+                      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z"></path>
+                      </svg>
+                    </span>
+                    <span class="leading-tight">
+                      <span class="block font-mono text-xs font-bold">10s</span>
+                      <span class="block text-[10px] opacity-75">Best</span>
+                    </span>
+                  </button>
+                </div>
               </div>
-              <audio controls src={clonePreviewUrl} class="w-full h-9"></audio>
-            </div>
-          {/if}
-        </div>
-      </div>
 
-      <!-- ── STEP 2: Save Voice Clone (Optional) ── -->
-      <div class="relative grid grid-cols-1 gap-4 pb-16 md:grid-cols-[52px_1fr] md:gap-8">
-        <!-- Left Node Column -->
-        <div class="flex items-center gap-3 md:flex-col md:items-center">
-          <div class="step-node-badge relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-mono text-sm font-bold text-zinc-100">
-            <span>02</span>
-          </div>
-          <div class="hidden step-node-line md:block" aria-hidden="true"></div>
-          <span class="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-200 md:hidden">Step 02 · Clone Voice</span>
-        </div>
-
-        <div class="studio-step-glass rounded-3xl p-6 sm:p-8 space-y-5">
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div class="flex items-center gap-2.5">
-                <span class="hidden md:inline rounded-md border border-rose-400/25 bg-rose-500/10 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-[0.16em] text-rose-200">Step 02</span>
-                <h3 class="text-lg font-semibold tracking-tight text-white">Save Voice Clone</h3>
-                <span class="rounded-full border border-white/[0.1] bg-white/[0.04] px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-300">Optional</span>
-              </div>
-              <p class="mt-1 text-xs text-zinc-400">Clone voices like Obama, Elon Musk &amp; more — name your sample to reuse it anytime, or skip straight to Step 03.</p>
-            </div>
-            <span class="rounded-full border border-white/[0.06] bg-black/35 px-2.5 py-1 font-mono text-[11px] text-zinc-400">{clones.length} saved</span>
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-            <label class="space-y-1">
-              <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Voice Name *</span>
-              <input
-                type="text"
-                bind:value={cloneName}
-                placeholder="e.g. my-studio-voice"
-                class="studio-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-zinc-600"
-              />
-            </label>
-
-            <div class="relative space-y-1">
-              <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Language</span>
-              <button
-                type="button"
-                onclick={() => (openDropdown = openDropdown === 'cloneLang' ? null : 'cloneLang')}
-                class="studio-input flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm text-white cursor-pointer"
-              >
-                <span>{SPOKEN_TTS_LANGUAGE_NAMES[cloneLang] || cloneLang} - <span class="font-mono text-zinc-400">{cloneLang}</span></span>
-                <span class="text-zinc-400 text-xs">▾</span>
-              </button>
-              {#if openDropdown === 'cloneLang'}
-                <div class="custom-scroll studio-popover absolute left-0 right-0 z-40 mt-1.5 max-h-48 overflow-y-auto rounded-xl p-1.5">
-                  {#each SPOKEN_TTS_LANGUAGES as lg (lg)}
-                    <button type="button" onclick={() => { cloneLang = lg; openDropdown = null }} class="flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-left text-xs cursor-pointer {cloneLang === lg ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}">
-                      <span>{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg} - {lg}</span>
-                    </button>
+              <!-- Full-width Infinite Horizontal Scrolling Celebrity & Leader Photo Marquee -->
+              <div class="relative z-10 avatar-marquee-wrap overflow-hidden rounded-xl py-1" aria-label="Example voices you can clone">
+                <div class="avatar-marquee-track flex w-max items-center gap-2.5">
+                  {#each [0, 1] as pass (pass)}
+                    {#each [
+                      { name: 'Obama', img: '/avatar-obama.jpg' },
+                      { name: 'Elon Musk', img: '/avatar-elon.jpg' },
+                      { name: 'Iron Man', img: '/avatar-iron.jpg' },
+                      { name: 'Imran Khan', img: '/avatar-imran.jpg' },
+                      { name: 'Modi', img: '/avatar-modi.jpg' },
+                      { name: 'MBS (Saudi)', img: '/avatar-mbs.jpg' },
+                      { name: 'Pezeshkian', img: '/avatar-iran.jpg' },
+                      { name: 'Trump', img: '/avatar-trump.jpg' },
+                      { name: 'Erdogan', img: '/avatar-erdogan.jpg' },
+                      { name: 'Putin', img: '/avatar-putin.jpg' },
+                    ] as celeb (`${pass}-${celeb.name}`)}
+                      <div class="inline-flex shrink-0 items-center gap-2 rounded-full border border-rose-400/20 bg-black/40 py-1 pl-1 pr-3 backdrop-blur-sm">
+                        <span class="relative h-7 w-7 shrink-0 overflow-hidden rounded-full ring-1 ring-rose-400/50">
+                          <img src={celeb.img} alt={celeb.name} class="h-full w-full object-cover object-top brightness-90 contrast-105" loading="lazy" />
+                          <span class="pointer-events-none absolute inset-0 rounded-full shadow-[inset_0_0_6px_rgba(15,0,4,0.55)]"></span>
+                        </span>
+                        <span class="text-[11px] font-medium text-zinc-200 whitespace-nowrap">{celeb.name}</span>
+                      </div>
+                    {/each}
                   {/each}
                 </div>
-              {/if}
-            </div>
+              </div>
 
-            <button
-              type="button"
-              onclick={() => void saveClone()}
-              disabled={cloneSaving}
-              class="btn-crimson h-[42px] rounded-xl px-5 text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
-            >
-              {cloneSaving ? 'Cloning…' : 'Save Clone (Free)'}
-            </button>
-          </div>
-
-          {#if cloneError}<div class="text-xs text-red-300">{cloneError}</div>{/if}
-          {#if cloneNotice}<div class="text-xs text-zinc-200">{cloneNotice}</div>{/if}
-
-          {#if clones.length > 0}
-            <div class="custom-scroll max-h-56 overflow-y-auto divide-y divide-white/[0.06] rounded-2xl border border-white/[0.07] bg-black/30">
-              {#each clones as cl (cl.id)}
-                <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-                  <div class="min-w-0">
-                    <div class="truncate font-mono text-sm font-medium text-white">{cl.name}</div>
-                    <div class="text-[11px] text-zinc-500">{SPOKEN_TTS_LANGUAGE_NAMES[cl.lang] || cl.lang} · {cl.createdAt}</div>
+              <!-- Upload Audio Card  |  wave · OR · wave  |  Record Audio Card -->
+              <div class="relative z-10 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:items-center lg:gap-5">
+                <!-- 1. Left: Drag & Drop Upload Audio Card (Dashed border matching ref) -->
+                <label
+                  class="capture-tile capture-tile-upload group flex h-full min-h-[96px] items-center gap-4 rounded-2xl px-5 py-4 text-left cursor-pointer {cloneDragOver ? 'capture-tile-dragover' : ''}"
+                  ondragover={(e) => {
+                    e.preventDefault()
+                    cloneDragOver = true
+                  }}
+                  ondragleave={() => (cloneDragOver = false)}
+                  ondrop={(e) => {
+                    e.preventDefault()
+                    cloneDragOver = false
+                    const fs = e.dataTransfer?.files
+                    if (fs && fs[0]) setCloneFile(fs[0])
+                  }}
+                >
+                  <div class="ref-upload-icon-box flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl">
+                    <svg class="h-5 w-5 transition-transform duration-200 group-hover:-translate-y-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
                   </div>
-                  <div class="flex items-center gap-1.5">
-                    <button type="button" onclick={() => playClone(cl)} class="rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/15 cursor-pointer">
-                      {playingCloneId === cl.id ? 'Stop' : 'Play'}
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-[15px] font-semibold tracking-tight text-white">{cloneDragOver ? 'Drop Audio File Here' : cloneFile ? 'Change Audio File' : 'Upload Audio'}</span>
+                      <span class="ref-format-pill rounded-full px-2.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide">MP3 / WAV / M4A</span>
+                    </div>
+                    <p class="mt-1 truncate text-xs text-zinc-400">
+                      {cloneFile ? cloneFile.name : 'Click or drag & drop audio'}
+                    </p>
+                  </div>
+                  <input type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac" class="hidden" onchange={(e) => {
+                    const fs = (e.currentTarget as HTMLInputElement).files
+                    setCloneFile(fs && fs[0] ? fs[0] : null)
+                  }} />
+                </label>
+
+                <!-- 2. Center: Symmetrical Animated Wave Bars flanking glowing OR Circle -->
+                <div class="flex items-center justify-center gap-2.5 py-1" aria-hidden="true">
+                  <div class="flex items-center gap-[3px] h-9">
+                    {#each [6, 10, 16, 10, 24, 14, 28, 12, 18] as h, idx (idx)}
+                      <span
+                        class="or-wave-bar"
+                        style="--bar-h: {h}px; animation-delay: {idx * 0.11}s;"
+                      ></span>
+                    {/each}
+                  </div>
+                  <span class="ref-or-circle flex h-10 w-10 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-bold uppercase tracking-wider">OR</span>
+                  <div class="flex items-center gap-[3px] h-9">
+                    {#each [18, 12, 28, 14, 24, 10, 16, 10, 6] as h, idx (idx)}
+                      <span
+                        class="or-wave-bar"
+                        style="--bar-h: {h}px; animation-delay: {(8 - idx) * 0.11}s;"
+                      ></span>
+                    {/each}
+                  </div>
+                </div>
+
+                <!-- 3. Right: Record Audio Card with Glowing Double-Ring Mic & Live Animated Waveform -->
+                <button
+                  type="button"
+                  onclick={() => void toggleCloneRecord()}
+                  aria-label={cloneRecording ? 'Stop recording' : 'Record audio sample'}
+                  class="capture-tile ref-record-card group flex h-full min-h-[96px] w-full items-center gap-4 rounded-2xl px-5 py-4 text-left cursor-pointer {cloneRecording ? 'capture-tile-recording' : ''}"
+                >
+                  <div class="ref-mic-ring relative flex h-14 w-14 shrink-0 items-center justify-center rounded-full {cloneRecording ? 'ref-mic-ring-active' : ''}">
+                    {#if cloneRecording}
+                      <span class="absolute inset-0 rounded-full bg-rose-500/35 animate-ping"></span>
+                      <span class="absolute -inset-1.5 rounded-full border border-rose-400/50 animate-pulse"></span>
+                      <svg class="relative h-5 w-5 text-white" viewBox="0 0 24 24" fill="currentColor">
+                        <rect x="7" y="7" width="10" height="10" rx="2.5"></rect>
+                      </svg>
+                    {:else}
+                      <span class="mic-idle-ring pointer-events-none absolute -inset-1 rounded-full border border-rose-400/40" aria-hidden="true"></span>
+                      <svg class="relative h-6 w-6 text-rose-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+                        <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                        <line x1="12" y1="19" x2="12" y2="22"></line>
+                        <line x1="8" y1="22" x2="16" y2="22"></line>
+                      </svg>
+                    {/if}
+                  </div>
+
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[15px] font-semibold tracking-tight text-white">
+                      {cloneRecording ? 'Stop Recording' : 'Record Audio'}
+                    </div>
+                    <div class="mt-0.5 text-xs {cloneRecording ? 'font-mono text-rose-200' : 'text-zinc-400'}">
+                      {cloneRecording ? `${cloneRecordSec.toFixed(1)}s / ${maxRecordSec}s live…` : `Speak for ${maxRecordSec === 5 ? '5s' : '5–10s'}`}
+                    </div>
+                  </div>
+
+                  <!-- Animated Crimson Soundwave Bars on right side of Record Card -->
+                  <div class="flex shrink-0 items-center gap-[3px] h-10 pr-1" aria-hidden="true">
+                    {#each [8, 14, 10, 22, 16, 30, 18, 28, 14, 22, 12, 16, 8] as h, idx (idx)}
+                      <span
+                        class="rec-card-wave-bar {cloneRecording ? 'rec-card-wave-live' : ''}"
+                        style="--bar-h: {h}px; animation-delay: {idx * 0.08}s;"
+                      ></span>
+                    {/each}
+                  </div>
+                </button>
+              </div>
+
+              {#if cloneRecording}
+                <div class="relative z-10 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                  <div class="h-full bg-gradient-to-r from-rose-500 via-red-400 to-rose-200 transition-all shadow-[0_0_14px_rgba(244,63,94,0.75)]" style="width: {Math.min(100, (cloneRecordSec / maxRecordSec) * 100)}%"></div>
+                </div>
+              {/if}
+
+              {#if clonePreviewUrl}
+                <div class="relative z-10 studio-subcard custom-audio-card rounded-2xl p-4 space-y-3">
+                  <!-- Hidden native element driving playback -->
+                  <audio
+                    bind:this={clonePlayerEl}
+                    src={clonePreviewUrl}
+                    muted={cloneMuted}
+                    preload="metadata"
+                    class="hidden"
+                    onloadedmetadata={(e) => {
+                      const d = (e.currentTarget as HTMLAudioElement).duration
+                      if (Number.isFinite(d) && d > 0) cloneDurationSec = d
+                    }}
+                    ondurationchange={(e) => {
+                      const d = (e.currentTarget as HTMLAudioElement).duration
+                      if (Number.isFinite(d) && d > 0) cloneDurationSec = d
+                    }}
+                    ontimeupdate={(e) => {
+                      const el = e.currentTarget as HTMLAudioElement
+                      cloneCurrentSec = el.currentTime
+                      if (Number.isFinite(el.duration) && el.duration > 0) cloneDurationSec = el.duration
+                    }}
+                    onplay={() => (clonePlaying = true)}
+                    onpause={() => (clonePlaying = false)}
+                    onended={() => {
+                      clonePlaying = false
+                      cloneCurrentSec = 0
+                    }}
+                  ></audio>
+
+                  <div class="flex items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="h-2 w-2 shrink-0 rounded-full {clonePlaying ? 'bg-rose-400 animate-ping' : 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.85)]'}"></span>
+                      <span class="truncate font-mono text-zinc-200">{cloneFile?.name || 'Recorded sample'}</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={clonePreviewUrl}
+                        download={cloneFile?.name || 'voice-sample.webm'}
+                        title="Download sample"
+                        aria-label="Download sample"
+                        class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-300 hover:border-rose-400/45 hover:text-white hover:bg-rose-500/15 transition-colors"
+                      >
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                          <polyline points="7 10 12 15 17 10"></polyline>
+                          <line x1="12" y1="15" x2="12" y2="3"></line>
+                        </svg>
+                      </a>
+                      <button
+                        type="button"
+                        onclick={() => setCloneFile(null)}
+                        title="Delete sample"
+                        aria-label="Delete sample"
+                        class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-400 hover:border-red-400/50 hover:text-red-300 hover:bg-red-500/15 cursor-pointer transition-colors"
+                      >
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="3 6 5 6 21 6"></polyline>
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                          <path d="M10 11v6M14 11v6"></path>
+                          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Sleek Custom Dark/Light Theme Waveform Audio Player -->
+                  <div class="custom-audio-bar flex items-center gap-3 rounded-xl px-3 py-2.5">
+                    <button
+                      type="button"
+                      onclick={toggleClonePreviewPlay}
+                      aria-label={clonePlaying ? 'Pause sample' : 'Play sample'}
+                      class="custom-audio-play flex h-9 w-9 shrink-0 items-center justify-center rounded-full cursor-pointer"
+                    >
+                      {#if clonePlaying}
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+                          <rect x="6" y="5" width="4.5" height="14" rx="1.2"></rect>
+                          <rect x="13.5" y="5" width="4.5" height="14" rx="1.2"></rect>
+                        </svg>
+                      {:else}
+                        <svg class="h-4 w-4 translate-x-[1px]" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M7 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 7 5.2z"></path>
+                        </svg>
+                      {/if}
                     </button>
-                    <button type="button" onclick={() => { selectedVoice = cl.id; document.getElementById('step-generate')?.scrollIntoView({ behavior: 'smooth' }) }} class="rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer">
-                      Use in Step 3
-                    </button>
-                    <a href={cl.audioUrl} download="{cl.name}.wav" class="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10">
-                      WAV
-                    </a>
-                    <button type="button" onclick={() => removeClone(cl.id)} class="rounded-lg px-2 py-1 text-[11px] text-zinc-500 hover:text-red-400 cursor-pointer">
-                      ✕
+
+                    <span class="font-mono text-[11px] text-zinc-300 tabular-nums shrink-0 min-w-[66px]">
+                      {formatAudioTime(cloneCurrentSec)} <span class="text-zinc-500">/</span> {formatAudioTime(cloneDurationSec)}
+                    </span>
+
+                    <!-- Interactive Clickable Waveform Bars Progress Scrubber -->
+                    <div
+                      role="slider"
+                      tabindex="0"
+                      aria-label="Audio waveform scrubber"
+                      aria-valuemin={0}
+                      aria-valuemax={cloneDurationSec || 1}
+                      aria-valuenow={cloneCurrentSec}
+                      onclick={seekCloneWaveform}
+                      onkeydown={(e) => {
+                        if (!clonePlayerEl || cloneDurationSec <= 0) return
+                        if (e.key === 'ArrowRight') clonePlayerEl.currentTime = Math.min(cloneDurationSec, cloneCurrentSec + 0.5)
+                        if (e.key === 'ArrowLeft') clonePlayerEl.currentTime = Math.max(0, cloneCurrentSec - 0.5)
+                      }}
+                      class="waveform-scrubber relative flex h-10 flex-1 items-center gap-[2.5px] cursor-pointer select-none"
+                    >
+                      {#each (cloneWaveformPeaks.length > 0 ? cloneWaveformPeaks : DEFAULT_WAVE_PEAKS) as peak, idx (idx)}
+                        {@const barsTotal = cloneWaveformPeaks.length > 0 ? cloneWaveformPeaks.length : DEFAULT_WAVE_PEAKS.length}
+                        {@const progress = cloneDurationSec > 0 ? cloneCurrentSec / cloneDurationSec : 0}
+                        {@const played = idx / barsTotal <= progress}
+                        {@const isHead = Math.abs(idx / barsTotal - progress) < 1.5 / barsTotal && clonePlaying}
+                        <span
+                          class="waveform-bar flex-1 rounded-full {played ? 'waveform-bar-played' : 'waveform-bar-idle'} {isHead ? 'waveform-bar-head' : ''}"
+                          style="height: {Math.round(peak * 34)}px;"
+                        ></span>
+                      {/each}
+                    </div>
+
+                    <button
+                      type="button"
+                      onclick={() => (cloneMuted = !cloneMuted)}
+                      aria-label={cloneMuted ? 'Unmute' : 'Mute'}
+                      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-300 hover:text-white hover:border-rose-400/40 cursor-pointer transition-colors"
+                    >
+                      {#if cloneMuted}
+                        <svg class="h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                          <line x1="23" y1="9" x2="17" y2="15"></line>
+                          <line x1="17" y1="9" x2="23" y2="15"></line>
+                        </svg>
+                      {:else}
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                        </svg>
+                      {/if}
                     </button>
                   </div>
                 </div>
-              {/each}
+              {/if}
+
+              <!-- Merged Clone Save Section -->
+              <div class="relative z-10 border-t border-white/[0.08] pt-5 space-y-4">
+                <!-- Subtle related vector motif behind Save Clone Profile -->
+                <svg class="pointer-events-none absolute -right-4 bottom-0 h-28 w-56 opacity-[0.14] text-rose-300 select-none" viewBox="0 0 220 110" fill="none" aria-hidden="true">
+                  <path d="M 10 88 Q 55 48, 110 74 T 212 36" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 5" />
+                  <circle cx="152" cy="58" r="24" stroke="currentColor" stroke-width="1" stroke-opacity="0.5" />
+                  <circle cx="152" cy="58" r="12" stroke="currentColor" stroke-width="1" />
+                  <path d="M180 26l6-6m0 0h-5m5 0v5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+
+                <div class="relative z-10 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,320px)_1fr_auto] lg:items-end">
+                  <label class="space-y-1.5">
+                    <span class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">
+                      <svg class="h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="8" r="4"></circle>
+                        <path d="M5 20a7 7 0 0 1 14 0"></path>
+                      </svg>
+                      <span>Voice Name *</span>
+                    </span>
+                    <div class="relative">
+                      <span class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/12 text-rose-200">
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                          <line x1="7" y1="7" x2="7.01" y2="7"></line>
+                        </svg>
+                      </span>
+                      <input
+                        type="text"
+                        bind:value={cloneName}
+                        placeholder="e.g. my-studio-voice"
+                        class="studio-input h-[44px] w-full rounded-xl pl-11 pr-3.5 text-sm font-mono text-white placeholder:text-zinc-600"
+                      />
+                    </div>
+                  </label>
+
+                  <!-- Balanced Middle Studio Spec Chips (fills dead space cleanly) -->
+                  <div class="hidden lg:flex flex-wrap items-center justify-center gap-2 pb-1.5">
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm">
+                      <svg class="h-3 w-3 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12h2M6 8v8M10 5v14M14 9v6M18 11v2M22 12h0"/></svg>
+                      <span>24kHz · Zero-Shot</span>
+                    </span>
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm">
+                      <span class="h-1.5 w-1.5 rounded-full {cloneFile ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-rose-400/70'}"></span>
+                      <span>{cloneFile ? 'Sample Ready' : 'Waiting Audio'}</span>
+                    </span>
+                  </div>
+
+                  <div class="flex justify-end">
+                    <button
+                      type="button"
+                      onclick={() => void saveClone()}
+                      disabled={cloneSaving}
+                      class="btn-crimson btn-crimson-sheen inline-flex h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl px-6 text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
+                    >
+                      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 5v14M5 12h14"></path>
+                      </svg>
+                      <span>{cloneSaving ? 'Saving…' : 'Save'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Reference-style LANGUAGE Flag Card Row with Checkmark Badge, Active Wave & Expand Arrow -->
+                <div class="relative z-10 space-y-2.5 pt-1">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                      <svg class="h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="9"></circle>
+                        <line x1="3" y1="12" x2="21" y2="12"></line>
+                        <path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>
+                      </svg>
+                      <span>Language</span>
+                    </span>
+                    <span class="text-xs text-zinc-400">Selected: <strong class="font-semibold text-white">{SPOKEN_TTS_LANGUAGE_NAMES[cloneLang] || cloneLang}</strong></span>
+                  </div>
+
+                  <div class="relative flex items-center gap-2.5">
+                    <div class="grid flex-1 grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-7">
+                      {#each (SPOKEN_TTS_LANGUAGES.slice(0, 7).includes(cloneLang) ? SPOKEN_TTS_LANGUAGES.slice(0, 7) : [cloneLang, ...SPOKEN_TTS_LANGUAGES.slice(0, 6)]) as lg (lg)}
+                        <button
+                          type="button"
+                          onclick={() => (cloneLang = lg)}
+                          class="ref-lang-card relative flex flex-col items-start justify-center rounded-xl px-3 py-2.5 text-left cursor-pointer {cloneLang === lg ? 'ref-lang-card-active' : ''}"
+                        >
+                          {#if cloneLang === lg}
+                            <span class="ref-lang-check flex h-4 w-4 items-center justify-center rounded-full" aria-hidden="true">
+                              <svg class="h-2.5 w-2.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="20 6 9 17 4 12"></polyline>
+                              </svg>
+                            </span>
+                          {/if}
+                          <div class="flex items-center gap-1.5">
+                            <span class="text-base leading-none">{SPOKEN_TTS_LANGUAGE_FLAGS[lg] || '🌐'}</span>
+                            <span class="font-mono text-xs font-bold uppercase tracking-wide">{lg}</span>
+                          </div>
+                          <div class="mt-1 flex w-full items-center gap-1.5">
+                            <span class="truncate text-[11px] opacity-80">{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg}</span>
+                            {#if cloneLang === lg}
+                              <span class="mini-lang-wave ml-auto inline-flex items-center gap-[1.5px] h-3 shrink-0" aria-hidden="true">
+                                <span style="animation-delay:0s"></span>
+                                <span style="animation-delay:0.15s"></span>
+                                <span style="animation-delay:0.3s"></span>
+                                <span style="animation-delay:0.1s"></span>
+                              </span>
+                            {/if}
+                          </div>
+                        </button>
+                      {/each}
+                    </div>
+
+                    <!-- Circular Arrow Button to Expand All 25 Languages -->
+                    <button
+                      type="button"
+                      onclick={() => (cloneLangExpanded = !cloneLangExpanded)}
+                      aria-expanded={cloneLangExpanded}
+                      title={cloneLangExpanded ? 'Hide extra languages' : 'View all 25 languages'}
+                      class="ref-lang-arrow-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-full cursor-pointer {cloneLangExpanded ? 'ref-lang-arrow-open' : ''}"
+                    >
+                      <svg class="h-4 w-4 transition-transform duration-300 {cloneLangExpanded ? 'rotate-90' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="9 18 15 12 9 6"></polyline>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Smooth Accordion Reveal Grid for All 25 Clone Languages -->
+                <div class="lang-expand-panel {cloneLangExpanded ? 'lang-expand-open' : ''}">
+                  <div class="overflow-hidden">
+                    <div class="lang-expand-drawer grid grid-cols-2 gap-2 rounded-2xl p-3 sm:grid-cols-4 md:grid-cols-5">
+                      {#each SPOKEN_TTS_LANGUAGES as lg (lg)}
+                        <button
+                          type="button"
+                          onclick={() => { cloneLang = lg; cloneLangExpanded = false }}
+                          class="ref-lang-card relative flex flex-col items-start justify-center rounded-xl px-3 py-2 text-left cursor-pointer {cloneLang === lg ? 'ref-lang-card-active' : ''}"
+                        >
+                          {#if cloneLang === lg}
+                            <span class="ref-lang-check flex h-4 w-4 items-center justify-center rounded-full" aria-hidden="true">
+                              <svg class="h-2.5 w-2.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="20 6 9 17 4 12"></polyline>
+                              </svg>
+                            </span>
+                          {/if}
+                          <div class="flex items-center gap-1.5">
+                            <span class="text-base leading-none">{SPOKEN_TTS_LANGUAGE_FLAGS[lg] || '🌐'}</span>
+                            <span class="font-mono text-xs font-bold uppercase">{lg}</span>
+                          </div>
+                          <span class="mt-0.5 truncate text-[11px] opacity-80">{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg}</span>
+                        </button>
+                      {/each}
+                    </div>
+                  </div>
+                </div>
+
+                {#if cloneError}<div class="text-xs text-red-300">{cloneError}</div>{/if}
+                {#if cloneNotice}<div class="text-xs text-zinc-200">{cloneNotice}</div>{/if}
+
+                {#if clones.length > 0}
+                  <div class="custom-scroll max-h-56 overflow-y-auto divide-y divide-white/[0.06] rounded-2xl border border-white/[0.07] bg-black/30">
+                    {#each clones as cl (cl.id)}
+                      <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                        <div class="flex items-center gap-3 min-w-0">
+                          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-rose-400/35 bg-rose-500/15 text-sm">{SPOKEN_TTS_LANGUAGE_FLAGS[cl.lang] || '🎙️'}</span>
+                          <div class="min-w-0">
+                            <div class="truncate font-mono text-sm font-medium text-white">{cl.name}</div>
+                            <div class="text-[11px] text-zinc-500">{SPOKEN_TTS_LANGUAGE_NAMES[cl.lang] || cl.lang} · {cl.createdAt}</div>
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                          <button type="button" onclick={() => playClone(cl)} class="rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/15 cursor-pointer">
+                            {playingCloneId === cl.id ? 'Stop' : 'Play'}
+                          </button>
+                          <button type="button" onclick={() => { selectedVoice = cl.id; document.getElementById('step-generate')?.scrollIntoView({ behavior: 'smooth' }) }} class="rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer">
+                            Use in Step 2
+                          </button>
+                          <a href={cl.audioUrl} download="{cl.name}.wav" class="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10">
+                            WAV
+                          </a>
+                          <button type="button" onclick={() => removeClone(cl.id)} class="rounded-lg px-2 py-1 text-[11px] text-zinc-500 hover:text-red-400 cursor-pointer">
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             </div>
-          {/if}
-        </div>
-      </div>
-
-      <!-- ── STEP 3: Generate Speech & Live Streaming ── -->
-      <div id="step-generate" class="relative grid grid-cols-1 gap-4 md:grid-cols-[52px_1fr] md:gap-8">
-        <!-- Left Node Column -->
-        <div class="flex items-center gap-3 md:flex-col md:items-center">
-          <div class="step-node-badge relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-mono text-sm font-bold text-zinc-100">
-            <span>03</span>
           </div>
-          <span class="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-200 md:hidden">Step 03 · Generate Speech</span>
         </div>
 
-        <div class="studio-step-glass rounded-3xl p-6 sm:p-8 space-y-6">
-          <div>
-            <div class="flex items-center gap-2.5">
-              <span class="hidden md:inline rounded-md border border-rose-400/25 bg-rose-500/10 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-[0.16em] text-rose-200">Step 03</span>
-              <h3 class="text-lg font-semibold tracking-tight text-white">Generate Speech &amp; Live Stream</h3>
+        <!-- ── STEP 02: Generate Speech & Live Streaming ── -->
+        <div id="step-generate" class="relative grid grid-cols-1 gap-5 md:grid-cols-[56px_1fr] md:gap-10">
+          <!-- Left Node Column -->
+          <div class="flex items-center gap-3 md:flex-col md:items-center">
+            <div class="step-node-badge relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-mono text-sm font-bold text-zinc-100">
+              <span>02</span>
             </div>
-            <p class="mt-1.5 text-xs text-zinc-400">Use your cloned voice or any built-in language &amp; accent — powered by <code class="font-mono text-rose-200">spoken-tts-25</code>.</p>
+            <span class="text-[11px] font-semibold uppercase tracking-[0.16em] text-rose-200 md:hidden">Step 02 · Generate Speech</span>
           </div>
 
-          <!-- Row 1: Language / Region / Voice -->
-          <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-            <!-- Language -->
-            <div class="relative space-y-1.5">
-              <span class="block text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">Language</span>
+          <div class="min-w-0 space-y-3.5">
+            <!-- Outside-card Step Header -->
+            <div class="flex flex-wrap items-end justify-between gap-3 px-1">
+              <div>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <span class="hidden md:inline-flex items-center rounded-md border border-rose-400/30 bg-rose-500/12 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-[0.16em] text-rose-200">Step 02</span>
+                  <h3 class="text-xl font-bold tracking-tight text-white sm:text-2xl">Generate Speech &amp; Live Stream</h3>
+                </div>
+                <p class="mt-1 text-xs text-zinc-400">Use your cloned voice or any built-in language &amp; accent — powered by <code class="font-mono text-rose-200">spoken-tts-25</code>.</p>
+              </div>
+            </div>
+
+            <div class="studio-step-glass relative overflow-hidden rounded-3xl p-6 sm:p-8 space-y-6">
+              <!-- Subtle masked studio dot-matrix texture -->
+              <div class="studio-dot-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+              <!-- Subtle top specular travelling highlight -->
+              <div class="card-top-specular pointer-events-none absolute inset-x-0 top-0 h-px" aria-hidden="true"></div>
+              <!-- Corner Studio Analyzer HUD Brackets -->
+              <svg class="pointer-events-none absolute left-3 top-3 h-5 w-5 text-rose-300/30 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M1 7V2a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute right-3 top-3 h-5 w-5 text-rose-300/30 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M19 7V2a1 1 0 0 0-1-1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute left-3 bottom-3 h-5 w-5 text-rose-300/22 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M1 13v5a1 1 0 0 0 1 1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <svg class="pointer-events-none absolute right-3 bottom-3 h-5 w-5 text-rose-300/22 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M19 13v5a1 1 0 0 1-1 1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <!-- Ambient crimson spotlight halos -->
+              <div class="pointer-events-none absolute -right-12 top-16 h-60 w-60 rounded-full bg-rose-600/15 blur-[85px]" aria-hidden="true"></div>
+              <div class="pointer-events-none absolute -left-12 bottom-10 h-52 w-52 rounded-full bg-rose-700/10 blur-[76px]" aria-hidden="true"></div>
+              <!-- Full-width flowing soundwave vector across upper card -->
+              <svg class="pointer-events-none absolute left-0 right-0 top-8 h-24 w-full text-rose-300/22 select-none" viewBox="0 0 960 100" preserveAspectRatio="none" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="genFullWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                    <stop offset="22%" stop-color="currentColor" stop-opacity="0.45" />
+                    <stop offset="55%" stop-color="currentColor" stop-opacity="0.7" />
+                    <stop offset="85%" stop-color="currentColor" stop-opacity="0.45" />
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path class="wave-flow-anim" d="M 0 54 Q 90 14, 180 54 T 360 54 T 540 54 T 720 54 T 960 54" stroke="url(#genFullWaveGrad)" stroke-width="1.35" stroke-dasharray="14 8" />
+                <path class="wave-flow-anim-slow" d="M 0 62 Q 110 92, 220 62 T 440 62 T 660 62 T 960 62" stroke="url(#genFullWaveGrad)" stroke-width="1" opacity="0.5" />
+              </svg>
+              <!-- Bottom-left subtle acoustic ribbon vector -->
+              <svg class="pointer-events-none absolute -left-6 bottom-0 h-32 w-[440px] text-rose-300/[0.13] select-none" viewBox="0 0 440 130" fill="none" aria-hidden="true">
+                <path d="M 0 96 C 64 52, 132 122, 210 82 C 282 44, 344 106, 440 66" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                <path d="M 0 112 C 78 66, 150 132, 232 94 C 304 60, 358 118, 440 82" stroke="currentColor" stroke-width="0.9" stroke-dasharray="5 6" />
+                <circle cx="96" cy="84" r="2.2" fill="currentColor" />
+                <circle cx="210" cy="82" r="2.8" fill="currentColor" />
+                <circle cx="332" cy="74" r="2" fill="currentColor" />
+              </svg>
+              <!-- Decorative Background SVG: Equalizer Bars + Live Signal Arc + Speaker Waves -->
+              <svg class="step-card-bg-svg pointer-events-none absolute -right-8 -top-4 h-[260px] w-[420px] select-none" viewBox="0 0 420 260" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="genWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                    <stop offset="50%" stop-color="currentColor" stop-opacity="0.55" />
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0.12" />
+                  </linearGradient>
+                </defs>
+                <!-- Sweeping live stream waves -->
+                <path d="M 0 110 C 75 40, 155 170, 240 96 C 305 38, 355 130, 420 82" stroke="url(#genWaveGrad)" stroke-width="1.6" stroke-linecap="round" />
+                <path d="M 20 132 C 100 182, 185 56, 265 128 C 325 180, 368 88, 420 118" stroke="url(#genWaveGrad)" stroke-width="1.2" stroke-linecap="round" opacity="0.6" />
+                <!-- Stylized equalizer spectrum bars -->
+                <g fill="currentColor" fill-opacity="0.11">
+                  <rect x="218" y="78" width="5" height="44" rx="2.5" />
+                  <rect x="230" y="56" width="5" height="86" rx="2.5" />
+                  <rect x="242" y="88" width="5" height="28" rx="2.5" />
+                  <rect x="254" y="42" width="5" height="114" rx="2.5" />
+                  <rect x="266" y="68" width="5" height="62" rx="2.5" />
+                  <rect x="278" y="34" width="5" height="130" rx="2.5" />
+                  <rect x="290" y="60" width="5" height="78" rx="2.5" />
+                  <rect x="302" y="74" width="5" height="50" rx="2.5" />
+                  <rect x="314" y="48" width="5" height="102" rx="2.5" />
+                  <rect x="326" y="82" width="5" height="36" rx="2.5" />
+                </g>
+                <!-- Subtle broadcast / speaker icon outline -->
+                <g stroke="currentColor" stroke-opacity="0.18" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M352 74a34 34 0 0 1 0 48" />
+                  <path d="M366 60a54 54 0 0 1 0 76" />
+                  <circle cx="344" cy="98" r="5" fill="currentColor" fill-opacity="0.22" />
+                </g>
+              </svg>
+
+              <div class="relative z-10 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 class="text-base font-semibold tracking-tight text-white">Voice Script &amp; Stream Studio</h4>
+                  <p class="mt-0.5 text-xs text-zinc-400">Pick language, voice &amp; pacing, then generate WAV or stream audio live chunk-by-chunk.</p>
+                </div>
+                <span class="rounded-full border border-rose-400/25 bg-rose-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-rose-200">24kHz · NDJSON</span>
+              </div>
+
+          <!-- Sub-Section 1: LANGUAGE (with rotating wireframe globe vector) -->
+          <div class="gen-subsection relative z-10 space-y-3">
+            <svg class="gen-bg-vector -right-6 -top-6 h-32 w-32" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+              <g class="vec-globe-spin">
+                <circle cx="60" cy="60" r="46" />
+                <ellipse cx="60" cy="60" rx="22" ry="46" />
+                <ellipse cx="60" cy="60" rx="46" ry="18" />
+                <line x1="14" y1="60" x2="106" y2="60" />
+                <line x1="60" y1="14" x2="60" y2="106" />
+              </g>
+            </svg>
+            <div class="relative z-10 flex flex-wrap items-center justify-between gap-2">
+              <span class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                <span class="gen-section-icon-pill flex h-6 w-6 items-center justify-center rounded-lg">
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="9"></circle>
+                    <line x1="3" y1="12" x2="21" y2="12"></line>
+                    <path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>
+                  </svg>
+                </span>
+                <span>Language</span>
+              </span>
+              <span class="text-xs text-zinc-400">Selected: <strong class="font-semibold text-white">{SPOKEN_TTS_LANGUAGE_NAMES[selectedLang] || selectedLang}</strong></span>
+            </div>
+
+            <div class="relative z-10 flex items-center gap-2.5">
+              <div class="grid flex-1 grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-7">
+                {#each (SPOKEN_TTS_LANGUAGES.slice(0, 7).includes(selectedLang) ? SPOKEN_TTS_LANGUAGES.slice(0, 7) : [selectedLang, ...SPOKEN_TTS_LANGUAGES.slice(0, 6)]) as lg (lg)}
+                  <button
+                    type="button"
+                    onclick={() => pickLang(lg)}
+                    class="ref-lang-card relative flex flex-col items-start justify-center rounded-xl px-3 py-2.5 text-left cursor-pointer {selectedLang === lg ? 'ref-lang-card-active' : ''}"
+                  >
+                    {#if selectedLang === lg}
+                      <span class="ref-lang-check flex h-4 w-4 items-center justify-center rounded-full" aria-hidden="true">
+                        <svg class="h-2.5 w-2.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      </span>
+                    {/if}
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-base leading-none">{SPOKEN_TTS_LANGUAGE_FLAGS[lg] || '🌐'}</span>
+                      <span class="font-mono text-xs font-bold uppercase tracking-wide">{lg}</span>
+                    </div>
+                    <div class="mt-1 flex w-full items-center gap-1.5">
+                      <span class="truncate text-[11px] opacity-80">{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg}</span>
+                      {#if selectedLang === lg}
+                        <span class="mini-lang-wave ml-auto inline-flex items-center gap-[1.5px] h-3 shrink-0" aria-hidden="true">
+                          <span style="animation-delay:0s"></span>
+                          <span style="animation-delay:0.15s"></span>
+                          <span style="animation-delay:0.3s"></span>
+                          <span style="animation-delay:0.1s"></span>
+                        </span>
+                      {/if}
+                    </div>
+                  </button>
+                {/each}
+              </div>
+
+              <!-- Circular Arrow Button to Expand All 25 Languages -->
               <button
                 type="button"
-                onclick={() => (openDropdown = openDropdown === 'lang' ? null : 'lang')}
-                class="studio-input flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm text-white cursor-pointer"
+                onclick={() => (allLangsExpanded = !allLangsExpanded)}
+                aria-expanded={allLangsExpanded}
+                title={allLangsExpanded ? 'Hide extra languages' : 'View all 25 languages'}
+                class="ref-lang-arrow-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-full cursor-pointer {allLangsExpanded ? 'ref-lang-arrow-open' : ''}"
               >
-                <span class="truncate">{SPOKEN_TTS_LANGUAGE_NAMES[selectedLang] || selectedLang} - <span class="font-mono text-zinc-400">{selectedLang}</span></span>
-                <span class="text-zinc-400 text-xs">▾</span>
+                <svg class="h-4 w-4 transition-transform duration-300 {allLangsExpanded ? 'rotate-90' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>
               </button>
-              {#if openDropdown === 'lang'}
-                <div class="custom-scroll studio-popover absolute left-0 right-0 z-40 mt-1.5 max-h-60 overflow-y-auto rounded-xl p-1.5">
+            </div>
+
+            <!-- Smooth Accordion Reveal Grid for All 25 Languages -->
+            <div class="lang-expand-panel {allLangsExpanded ? 'lang-expand-open' : ''}">
+              <div class="overflow-hidden pt-1">
+                <div class="lang-expand-drawer grid grid-cols-2 gap-2 rounded-2xl p-3 sm:grid-cols-4 md:grid-cols-5">
                   {#each SPOKEN_TTS_LANGUAGES as lg (lg)}
                     <button
                       type="button"
-                      onclick={() => pickLang(lg)}
-                      class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs cursor-pointer transition-colors {selectedLang === lg ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}"
+                      onclick={() => { pickLang(lg); allLangsExpanded = false }}
+                      class="ref-lang-card relative flex flex-col items-start justify-center rounded-xl px-3 py-2 text-left cursor-pointer {selectedLang === lg ? 'ref-lang-card-active' : ''}"
                     >
-                      <span>{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg} - <span class="font-mono text-zinc-400">{lg}</span></span>
-                      {#if selectedLang === lg}<span class="text-zinc-200">✓</span>{/if}
+                      {#if selectedLang === lg}
+                        <span class="ref-lang-check flex h-4 w-4 items-center justify-center rounded-full" aria-hidden="true">
+                          <svg class="h-2.5 w-2.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="20 6 9 17 4 12"></polyline>
+                          </svg>
+                        </span>
+                      {/if}
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-base leading-none">{SPOKEN_TTS_LANGUAGE_FLAGS[lg] || '🌐'}</span>
+                        <span class="font-mono text-xs font-bold uppercase">{lg}</span>
+                      </div>
+                      <span class="mt-0.5 truncate text-[11px] opacity-80">{SPOKEN_TTS_LANGUAGE_NAMES[lg] || lg}</span>
                     </button>
                   {/each}
                 </div>
-              {/if}
+              </div>
             </div>
+          </div>
 
-            <!-- Region / Accent -->
-            <div class="relative space-y-1.5">
-              <span class="block text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">Region / Accent</span>
-              <button
-                type="button"
-                disabled={availableRegions.length === 0}
-                onclick={() => (openDropdown = openDropdown === 'region' ? null : 'region')}
-                class="studio-input flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <span class="truncate">{availableRegions.length === 0 ? 'Default' : selectedRegion ? (SPOKEN_TTS_REGION_NAMES[selectedRegion] || selectedRegion) : 'All regions'}</span>
-                <span class="text-zinc-400 text-xs">▾</span>
-              </button>
-              {#if openDropdown === 'region' && availableRegions.length > 0}
-                <div class="custom-scroll studio-popover absolute left-0 right-0 z-40 mt-1.5 max-h-52 overflow-y-auto rounded-xl p-1.5">
-                  <button type="button" onclick={() => pickRegion('')} class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs cursor-pointer {!selectedRegion ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}">
-                    <span>All regions</span>{#if !selectedRegion}<span class="text-zinc-200">✓</span>{/if}
+          <!-- Sub-Sections 2 & 3: Voice Type / Gender + Region / Accent (distinct animated panels) -->
+          <div class="relative z-10 grid grid-cols-1 gap-4 {availableRegions.length > 0 ? 'lg:grid-cols-[auto_1fr]' : ''}">
+            <!-- Sub-Section 2: Voice Type / Gender (with breathing identity aura vector) -->
+            <div class="gen-subsection space-y-3">
+              <svg class="gen-bg-vector -right-4 -bottom-5 h-28 w-28" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                <circle class="vec-aura-pulse" cx="52" cy="64" r="24" />
+                <circle class="vec-aura-pulse-delay" cx="76" cy="54" r="20" />
+                <path d="M88 40l12-12m-8 0h8v8" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M52 88v16m-7-7h14" stroke-linecap="round" />
+              </svg>
+              <div class="relative z-10 space-y-2.5">
+                <span class="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                  <span class="gen-section-icon-pill flex h-6 w-6 items-center justify-center rounded-lg">
+                    <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                      <circle cx="9" cy="7" r="4"></circle>
+                      <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                      <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+                    </svg>
+                  </span>
+                  <span>Voice Type / Gender</span>
+                </span>
+                <div class="cupertino-seg-track" role="tablist" aria-label="Voice type filter">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={voiceFilter === 'all'}
+                    onclick={() => (voiceFilter = 'all')}
+                    class="cupertino-seg-tab {voiceFilter === 'all' ? 'cupertino-seg-tab-active' : ''}"
+                  >
+                    <span class="voice-avatar-icon voice-type-badge-all flex h-5 w-5 items-center justify-center rounded-full">
+                      <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="7" height="7" rx="1.8"></rect>
+                        <rect x="14" y="3" width="7" height="7" rx="1.8"></rect>
+                        <rect x="3" y="14" width="7" height="7" rx="1.8"></rect>
+                        <rect x="14" y="14" width="7" height="7" rx="1.8"></rect>
+                      </svg>
+                    </span>
+                    <span>All</span>
                   </button>
-                  {#each availableRegions as reg (reg)}
-                    <button type="button" onclick={() => pickRegion(reg)} class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs cursor-pointer {selectedRegion === reg ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}">
-                      <span>{SPOKEN_TTS_REGION_NAMES[reg] || reg}</span>{#if selectedRegion === reg}<span class="text-zinc-200">✓</span>{/if}
-                    </button>
-                  {/each}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={voiceFilter === 'Male'}
+                    onclick={() => (voiceFilter = 'Male')}
+                    class="cupertino-seg-tab {voiceFilter === 'Male' ? 'cupertino-seg-tab-active' : ''}"
+                  >
+                    <span class="voice-avatar-icon voice-type-badge-male flex h-5 w-5 items-center justify-center rounded-full">
+                      <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="10" cy="14" r="5.5"></circle>
+                        <path d="M14 10l6-6"></path>
+                        <path d="M15 4h5v5"></path>
+                      </svg>
+                    </span>
+                    <span>Male</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={voiceFilter === 'Female'}
+                    onclick={() => (voiceFilter = 'Female')}
+                    class="cupertino-seg-tab {voiceFilter === 'Female' ? 'cupertino-seg-tab-active' : ''}"
+                  >
+                    <span class="voice-avatar-icon voice-type-badge-female flex h-5 w-5 items-center justify-center rounded-full">
+                      <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="9" r="5.5"></circle>
+                        <path d="M12 14.5v6.5"></path>
+                        <path d="M8.5 18h7"></path>
+                      </svg>
+                    </span>
+                    <span>Female</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={voiceFilter === 'clone'}
+                    onclick={() => (voiceFilter = 'clone')}
+                    class="cupertino-seg-tab {voiceFilter === 'clone' ? 'cupertino-seg-tab-active' : ''}"
+                  >
+                    <span class="voice-avatar-icon voice-type-badge-clone flex h-5 w-5 items-center justify-center rounded-full">
+                      <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"></path>
+                        <path d="M18.5 11a6.5 6.5 0 0 1-13 0"></path>
+                        <line x1="12" y1="17.5" x2="12" y2="21"></line>
+                        <path d="M4.5 7.5v3M19.5 7.5v3"></path>
+                      </svg>
+                    </span>
+                    <span>Clones</span>
+                    <span class="cupertino-seg-count rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none">{clones.length}</span>
+                  </button>
                 </div>
-              {/if}
+              </div>
             </div>
 
-            <!-- Voice (Native & Clones) -->
-            <div class="relative space-y-1.5">
-              <span class="block text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">Voice (Native &amp; Clones)</span>
-              <button
-                type="button"
-                onclick={() => (openDropdown = openDropdown === 'voice' ? null : 'voice')}
-                class="studio-input flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm text-white cursor-pointer"
-              >
-                <span class="truncate">{selectedVoiceLabel}</span>
-                <span class="text-zinc-400 text-xs">▾</span>
-              </button>
-              {#if openDropdown === 'voice'}
-                <div class="custom-scroll studio-popover absolute left-0 right-0 z-40 mt-1.5 max-h-64 overflow-y-auto rounded-xl p-1.5">
+            {#if availableRegions.length > 0}
+              <!-- Sub-Section 3: Region / Accent (with expanding radar pulse pin vector) -->
+              <div class="gen-subsection space-y-3">
+                <svg class="gen-bg-vector -right-3 -bottom-4 h-28 w-28" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+                  <circle class="vec-radar-pulse" cx="68" cy="74" r="24" />
+                  <circle class="vec-radar-pulse-delay" cx="68" cy="74" r="24" />
+                  <path d="M68 28a18 18 0 0 0-18 18c0 13 18 28 18 28s18-15 18-28a18 18 0 0 0-18-18z" />
+                  <circle cx="68" cy="46" r="5" />
+                </svg>
+                <div class="relative z-10 space-y-2.5">
+                  <span class="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                    <span class="gen-section-icon-pill flex h-6 w-6 items-center justify-center rounded-lg">
+                      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                        <circle cx="12" cy="10" r="3"></circle>
+                      </svg>
+                    </span>
+                    <span>Region / Accent</span>
+                  </span>
+                  <div class="cupertino-seg-track" role="tablist" aria-label="Region accent filter">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!selectedRegion}
+                      onclick={() => pickRegion('')}
+                      class="cupertino-seg-tab {!selectedRegion ? 'cupertino-seg-tab-active' : ''}"
+                    >
+                      <span>🌐</span>
+                      <span>All</span>
+                    </button>
+                    {#each availableRegions as reg (reg)}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={selectedRegion === reg}
+                        onclick={() => pickRegion(reg)}
+                        class="cupertino-seg-tab {selectedRegion === reg ? 'cupertino-seg-tab-active' : ''}"
+                      >
+                        <span class="text-sm leading-none">{SPOKEN_TTS_REGION_FLAGS[reg] || '🌐'}</span>
+                        <span>{reg}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Sub-Section 4: Choose Voice Name (with dancing equalizer waveform vector) -->
+          <div class="gen-subsection relative z-10 space-y-3 min-w-0">
+            <svg class="gen-bg-vector right-3 bottom-1 h-16 w-44" viewBox="0 0 176 64" fill="currentColor" aria-hidden="true">
+              <rect class="vec-eq-bar" x="8" y="18" width="5" height="40" rx="2.5" style="animation-delay:0s;" />
+              <rect class="vec-eq-bar" x="22" y="10" width="5" height="48" rx="2.5" style="animation-delay:0.25s;" />
+              <rect class="vec-eq-bar" x="36" y="22" width="5" height="36" rx="2.5" style="animation-delay:0.5s;" />
+              <rect class="vec-eq-bar" x="50" y="6" width="5" height="52" rx="2.5" style="animation-delay:0.15s;" />
+              <rect class="vec-eq-bar" x="64" y="16" width="5" height="42" rx="2.5" style="animation-delay:0.65s;" />
+              <rect class="vec-eq-bar" x="78" y="12" width="5" height="46" rx="2.5" style="animation-delay:0.35s;" />
+              <rect class="vec-eq-bar" x="92" y="24" width="5" height="34" rx="2.5" style="animation-delay:0.8s;" />
+              <rect class="vec-eq-bar" x="106" y="8" width="5" height="50" rx="2.5" style="animation-delay:0.1s;" />
+              <rect class="vec-eq-bar" x="120" y="18" width="5" height="40" rx="2.5" style="animation-delay:0.45s;" />
+              <rect class="vec-eq-bar" x="134" y="14" width="5" height="44" rx="2.5" style="animation-delay:0.7s;" />
+              <rect class="vec-eq-bar" x="148" y="22" width="5" height="36" rx="2.5" style="animation-delay:0.3s;" />
+              <rect class="vec-eq-bar" x="162" y="16" width="5" height="42" rx="2.5" style="animation-delay:0.55s;" />
+            </svg>
+            <div class="relative z-10 flex flex-wrap items-center justify-between gap-2">
+              <span class="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                <span class="gen-section-icon-pill flex h-6 w-6 items-center justify-center rounded-lg">
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="22"></line>
+                  </svg>
+                </span>
+                <span>Choose Voice Name</span>
+              </span>
+              <span class="text-xs text-zinc-400">Active: <strong class="font-semibold text-white">{selectedVoiceLabel}</strong></span>
+            </div>
+
+            <div class="relative z-10">
+
+              {#if filteredVoices.length === 0 && (!showClonesInVoiceList || clones.length === 0)}
+                {#if voiceFilter === 'clone'}
+                  <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-400/20 bg-violet-500/[0.06] px-4 py-3.5">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <span class="voice-type-badge-clone flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border">
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"></path>
+                          <path d="M18.5 11a6.5 6.5 0 0 1-13 0"></path>
+                          <line x1="12" y1="17.5" x2="12" y2="21"></line>
+                          <path d="M4.5 7.5v3M19.5 7.5v3"></path>
+                        </svg>
+                      </span>
+                      <div class="min-w-0">
+                        <p class="text-xs font-semibold text-white">No clones yet</p>
+                        <p class="text-[11px] text-zinc-400">Upload or record a short sample in Step 01 to clone your voice.</p>
+                      </div>
+                    </div>
+                    <a
+                      href="#cloning"
+                      class="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/35 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 hover:text-white transition-colors shrink-0"
+                    >
+                      <span>Create Clone</span>
+                      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="12" y1="19" x2="12" y2="5"></line>
+                        <polyline points="5 12 12 5 19 12"></polyline>
+                      </svg>
+                    </a>
+                  </div>
+                {:else}
+                  <div class="rounded-xl border border-white/[0.07] bg-black/25 px-4 py-3 text-xs text-zinc-400">
+                    No {voiceFilter} voices for {SPOKEN_TTS_LANGUAGE_NAMES[selectedLang] || selectedLang}. Try switching filter to "All".
+                  </div>
+                {/if}
+              {:else}
+                <div class="flex flex-wrap items-center gap-2">
                   {#each filteredVoices as v (v.id)}
-                    <button type="button" onclick={() => pickVoice(v.id)} class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs cursor-pointer {selectedVoice === v.id ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}">
-                      <span class="truncate">{v.label}</span>
-                      <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold {v.gender === 'Male' ? 'bg-white/10 text-zinc-200' : 'bg-white/10 text-zinc-300'}">{v.gender}</span>
+                    <button
+                      type="button"
+                      onclick={() => pickVoice(v.id)}
+                      class="voice-avatar-pill relative inline-flex items-center gap-2 rounded-xl py-1.5 pl-1.5 pr-3 text-xs cursor-pointer {selectedVoice === v.id ? 'voice-avatar-pill-active font-semibold' : ''}"
+                    >
+                      <span class="voice-avatar-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg {v.gender === 'Female' ? 'voice-type-badge-female' : 'voice-type-badge-male'}">
+                        {#if v.gender === 'Female'}
+                          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="9" r="5.5"></circle>
+                            <path d="M12 14.5v6.5"></path>
+                            <path d="M8.5 18h7"></path>
+                          </svg>
+                        {:else}
+                          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="10" cy="14" r="5.5"></circle>
+                            <path d="M14 10l6-6"></path>
+                            <path d="M15 4h5v5"></path>
+                          </svg>
+                        {/if}
+                      </span>
+                      <span class="truncate max-w-[190px]">{v.label.replace(' - ', ' · ')}</span>
+                      {#if selectedVoice === v.id}
+                        <span class="ml-0.5 text-[10px] text-rose-300">✓</span>
+                      {/if}
                     </button>
                   {/each}
-                  {#if clones.length > 0}
-                    <div class="my-1.5 flex items-center gap-2 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                      <span class="h-px flex-1 bg-white/10"></span>
-                      <span>Cloned Voices</span>
-                      <span class="h-px flex-1 bg-white/10"></span>
-                    </div>
+
+                  {#if showClonesInVoiceList}
                     {#each clones as cl (cl.id)}
-                      <button type="button" onclick={() => pickVoice(cl.id)} class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs cursor-pointer {selectedVoice === cl.id ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}">
-                        <span class="truncate font-mono">{cl.name}</span>
-                        <span class="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-zinc-200">Clone</span>
+                      <button
+                        type="button"
+                        onclick={() => pickVoice(cl.id)}
+                        class="voice-avatar-pill inline-flex items-center gap-2 rounded-xl py-1.5 pl-1.5 pr-3 text-xs cursor-pointer {selectedVoice === cl.id ? 'voice-avatar-pill-active font-semibold' : ''}"
+                      >
+                        <span class="voice-avatar-icon voice-type-badge-clone flex h-7 w-7 shrink-0 items-center justify-center rounded-lg">
+                          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"></path>
+                            <path d="M18.5 11a6.5 6.5 0 0 1-13 0"></path>
+                            <line x1="12" y1="17.5" x2="12" y2="21"></line>
+                            <path d="M4.5 7.5v3M19.5 7.5v3"></path>
+                          </svg>
+                        </span>
+                        <span class="truncate font-mono max-w-[140px]">{cl.name}</span>
+                        <span class="rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-rose-200">Clone</span>
                       </button>
                     {/each}
                   {/if}
@@ -1010,134 +2376,359 @@
             </div>
           </div>
 
-          <!-- Row 2: Text / Paragraph Input -->
-          <div class="space-y-2">
+          <!-- Row 2: Text / Paragraph Input + Chrome Built-in STT Mic -->
+          <div class="relative z-10 space-y-2.5 border-t border-white/[0.06] pt-4">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span class="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">Text / Paragraph Input</span>
-              <div class="flex items-center gap-2 font-mono text-[11px] text-zinc-400">
-                <span>{wordCount} words · {text.length} chars · ~{estTokens} tok</span>
-                <button type="button" onclick={() => (text = SPOKEN_TTS_SAMPLE_TEXTS[selectedLang] || '')} class="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1 font-sans text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer transition-colors">Load Sample</button>
-                <button type="button" onclick={() => (text = '')} class="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1 font-sans text-[11px] text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors">Clear</button>
+              <span class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                <svg class="h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line x1="8" y1="13" x2="16" y2="13"></line>
+                  <line x1="8" y1="17" x2="13" y2="17"></line>
+                </svg>
+                <span>Text / Paragraph Input</span>
+              </span>
+              <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-400">
+                <!-- Choose Language Button for Chrome Built-in STT -->
+                <div class="relative">
+                  <button
+                    type="button"
+                    onclick={() => (sttLangOpen = !sttLangOpen)}
+                    aria-expanded={sttLangOpen}
+                    title="Choose speech-to-text language"
+                    class="stt-lang-btn inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium cursor-pointer transition-colors"
+                  >
+                    <span class="text-sm leading-none">{activeSttLang.flag}</span>
+                    <span class="hidden sm:inline">Choose Language:</span>
+                    <strong class="font-semibold">{activeSttLang.code}</strong>
+                    <svg class="h-3 w-3 opacity-75 transition-transform duration-200 {sttLangOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
+                  {#if sttLangOpen}
+                    <div class="stt-lang-menu absolute right-0 top-full z-40 mt-2 w-[340px] sm:w-[540px] max-w-[92vw] rounded-2xl p-2.5 shadow-2xl">
+                      <div class="mb-2 flex items-center justify-between px-1.5 pb-1.5 border-b border-white/[0.08]">
+                        <span class="font-sans text-[10px] font-semibold uppercase tracking-[0.14em] opacity-75">Speech Recognition Languages</span>
+                        <span class="font-mono text-[10px] opacity-60">{STT_LANGUAGES.length}</span>
+                      </div>
+                      <div class="grid grid-cols-2 sm:grid-cols-3 gap-1 max-h-[65vh] overflow-y-auto sm:max-h-none sm:overflow-visible">
+                        {#each STT_LANGUAGES as item (item.code)}
+                          <button
+                            type="button"
+                            onclick={() => pickSttLang(item.code)}
+                            class="stt-lang-option flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left font-sans text-[11px] cursor-pointer transition-colors {sttLang === item.code ? 'stt-lang-option-active font-semibold' : ''}"
+                          >
+                            <span class="flex items-center gap-1.5 truncate">
+                              <span class="text-sm leading-none shrink-0">{item.flag}</span>
+                              <span class="truncate">{item.label}</span>
+                            </span>
+                            <span class="font-mono text-[9px] opacity-55 shrink-0">{item.code}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+
+                <button type="button" onclick={() => { stopStt(); text = '' }} class="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1 font-sans text-[11px] text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer transition-colors">
+                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  <span>Clear</span>
+                </button>
               </div>
             </div>
-            <textarea
-              bind:value={text}
-              rows="4"
-              dir={selectedLang === 'ur' || selectedLang === 'ar' || selectedLang === 'fa' ? 'rtl' : 'ltr'}
-              placeholder="Type or paste a paragraph to convert into lifelike speech…"
-              class="studio-input w-full resize-y rounded-2xl p-4 text-[15px] leading-relaxed text-white placeholder:text-zinc-600"
-            ></textarea>
+
+            {#if sttListening}
+              <div class="stt-speak-banner h-10 flex flex-nowrap items-center justify-between gap-2.5 rounded-xl px-3.5 text-xs">
+                <!-- Matching plush felt texture + floating particles -->
+                <div class="stt-banner-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+                <div class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+                  {#each [
+                    { l: '8%', t: '62%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '6.2s', dl: '0s', dr: '10px', o: '0.4' },
+                    { l: '22%', t: '76%', s: 'h-1.5 w-1.5', c: 'bg-rose-200', d: '7.4s', dl: '0.8s', dr: '-8px', o: '0.32' },
+                    { l: '38%', t: '58%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '5.8s', dl: '1.4s', dr: '12px', o: '0.36' },
+                    { l: '54%', t: '80%', s: 'h-1 w-1', c: 'bg-zinc-200', d: '6.9s', dl: '0.4s', dr: '-10px', o: '0.35' },
+                    { l: '71%', t: '64%', s: 'h-1.5 w-1.5', c: 'bg-rose-200', d: '7.8s', dl: '1.1s', dr: '8px', o: '0.3' },
+                    { l: '86%', t: '74%', s: 'h-1 w-1', c: 'bg-zinc-300', d: '6.5s', dl: '1.9s', dr: '-9px', o: '0.38' },
+                  ] as pt, idx (idx)}
+                    <span
+                      class="ambient-particle {pt.s} {pt.c}"
+                      style="left: {pt.l}; top: {pt.t}; --p-dur: {pt.d}; --p-delay: {pt.dl}; --p-drift: {pt.dr}; --p-opacity: {pt.o};"
+                    ></span>
+                  {/each}
+                </div>
+
+                <div class="relative z-10 flex flex-nowrap items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                  <span class="relative flex h-2.5 w-2.5 shrink-0">
+                    <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75"></span>
+                    <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+                  </span>
+                  <span class="font-semibold tracking-wide whitespace-nowrap shrink-0">You can speak now</span>
+                  <span class="stt-banner-lang-pill rounded-full px-2 py-0.5 font-mono text-[10px] opacity-90 whitespace-nowrap shrink-0">{activeSttLang.flag} {activeSttLang.label}</span>
+                  {#if sttInterim}
+                    <div
+                      bind:this={sttInterimEl}
+                      class="stt-interim-scroll flex-1 min-w-0 overflow-x-auto whitespace-nowrap italic opacity-80 px-1.5"
+                      title={sttInterim}
+                    >
+                      “{sttInterim}”
+                    </div>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  onclick={stopStt}
+                  class="stt-banner-stop-btn relative z-10 shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors"
+                >
+                  Stop
+                </button>
+              </div>
+            {:else if sttError}
+              <div class="rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
+                <span>{sttError}</span>
+                <button type="button" onclick={() => (sttError = '')} class="text-amber-300/80 hover:text-amber-100 cursor-pointer">✕</button>
+              </div>
+            {/if}
+
+            <div class="relative">
+              <textarea
+                bind:value={text}
+                rows="4"
+                dir={selectedLang === 'ur' || selectedLang === 'ar' || selectedLang === 'fa' || sttLang.startsWith('ur') || sttLang.startsWith('ar') || sttLang.startsWith('fa') ? 'rtl' : 'ltr'}
+                placeholder="Type, paste, or click the mic button to speak your paragraph…"
+                class="studio-input w-full resize-y rounded-2xl p-4 pr-14 text-[15px] leading-relaxed text-white placeholder:text-zinc-600"
+              ></textarea>
+
+              <!-- Top-Right Corner Mic Button (Chrome Built-in STT) -->
+              <button
+                type="button"
+                onclick={toggleStt}
+                title={sttListening ? 'Stop listening' : `Speak to type (${activeSttLang.label})`}
+                aria-label={sttListening ? 'Stop speech to text' : 'Start speech to text'}
+                aria-pressed={sttListening}
+                class="stt-mic-btn absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer {sttListening ? 'stt-mic-active' : ''}"
+              >
+                {#if sttListening}
+                  <span class="stt-mic-ring" aria-hidden="true"></span>
+                {/if}
+                <svg class="relative z-10 h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="22"></line>
+                  <line x1="8" y1="22" x2="16" y2="22"></line>
+                </svg>
+              </button>
+            </div>
           </div>
 
-          <!-- Row 3 & 4: Advanced Studio Parameters (Borderless open layout) -->
-          <div class="border-t border-white/[0.07] pt-5 space-y-5">
-            <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-              <label class="space-y-1">
-                <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Custom Voice ID</span>
-                <input
-                  type="text"
-                  bind:value={customVoiceId}
-                  placeholder="e.g. clone:myvoice"
-                  class="studio-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-600"
-                />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Seed (Optional)</span>
-                <input
-                  type="text"
-                  bind:value={seed}
-                  placeholder="auto"
-                  class="studio-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-600"
-                />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Sentence Pause (s)</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="3"
-                  step="0.05"
-                  bind:value={sentencePause}
-                  class="studio-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
-                />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Paragraph Pause (s)</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="5"
-                  step="0.05"
-                  bind:value={paragraphPause}
-                  class="studio-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
-                />
-              </label>
-            </div>
+          <!-- Row 3 & 4: Collapsible Advanced Controls -->
+          <div class="relative z-10 border-t border-white/[0.07] pt-4">
+            <button
+              type="button"
+              onclick={() => (advancedOpen = !advancedOpen)}
+              aria-expanded={advancedOpen}
+              class="advanced-toggle-btn flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition-all"
+            >
+              <span class="flex items-center gap-2.5">
+                <span class="advanced-toggle-icon flex h-7 w-7 items-center justify-center rounded-xl">
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="4" y1="21" x2="4" y2="14"></line>
+                    <line x1="4" y1="10" x2="4" y2="3"></line>
+                    <line x1="12" y1="21" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12" y2="3"></line>
+                    <line x1="20" y1="21" x2="20" y2="16"></line>
+                    <line x1="20" y1="12" x2="20" y2="3"></line>
+                    <line x1="1" y1="14" x2="7" y2="14"></line>
+                    <line x1="9" y1="8" x2="15" y2="8"></line>
+                    <line x1="17" y1="16" x2="23" y2="16"></line>
+                  </svg>
+                </span>
+                <span class="text-xs font-semibold uppercase tracking-[0.14em]">Advanced</span>
+                <span class="hidden text-[11px] font-mono text-zinc-400 sm:inline">Seed · Pauses · Temp · Speed · Switches</span>
+              </span>
+              <svg
+                class="h-4 w-4 shrink-0 text-rose-300/80 transition-transform duration-300 {advancedOpen ? 'rotate-180' : ''}"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
 
-            <div class="grid grid-cols-1 gap-4 border-t border-white/[0.06] pt-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
-              <label class="space-y-2">
-                <div class="flex justify-between text-[11px]"><span class="uppercase tracking-[0.1em] text-zinc-400">Temperature</span><span class="font-mono text-zinc-200">{temp.toFixed(2)}</span></div>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  bind:value={temp}
-                  class="studio-slider"
-                  style="background: linear-gradient(to right, #71717a 0%, #e4e4e7 {temp * 100}%, rgba(255,255,255,0.12) {temp * 100}%, rgba(255,255,255,0.12) 100%);"
-                />
-              </label>
-              <label class="space-y-2">
-                <div class="flex justify-between text-[11px]"><span class="uppercase tracking-[0.1em] text-zinc-400">Playback Speed</span><span class="font-mono text-zinc-200">{speed.toFixed(2)}x</span></div>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="2"
-                  step="0.05"
-                  bind:value={speed}
-                  class="studio-slider"
-                  style="background: linear-gradient(to right, #71717a 0%, #e4e4e7 {((speed - 0.5) / 1.5) * 100}%, rgba(255,255,255,0.12) {((speed - 0.5) / 1.5) * 100}%, rgba(255,255,255,0.12) 100%);"
-                />
-              </label>
-              <div class="flex flex-wrap items-center gap-5 pb-0.5 text-xs text-zinc-300">
-                <label class="flex items-center gap-2 cursor-pointer select-none">
-                  <input type="checkbox" bind:checked={trimSilence} class="h-4 w-4 rounded accent-zinc-300 cursor-pointer" />
-                  <span>Trim Silence</span>
-                </label>
-                <label class="flex items-center gap-2 cursor-pointer select-none">
-                  <input type="checkbox" bind:checked={splitSentences} class="h-4 w-4 rounded accent-zinc-300 cursor-pointer" />
-                  <span>Split Sentences</span>
-                </label>
+            <div class="advanced-collapse-panel {advancedOpen ? 'advanced-collapse-open' : ''}">
+              <div class="overflow-hidden">
+                <div class="space-y-5 pt-4">
+                  <!-- 1. Input Fields: Seed, Sentence Pause, Paragraph Pause -->
+                  <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                    <label class="block space-y-1.5">
+                      <span class="block pl-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Seed (Optional)</span>
+                      <input
+                        type="text"
+                        bind:value={seed}
+                        placeholder="auto"
+                        class="cupertino-simple-input w-full rounded-full px-4 py-2.5 font-mono text-xs placeholder:text-zinc-500"
+                      />
+                    </label>
+
+                    <label class="block space-y-1.5">
+                      <span class="block pl-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Sentence Pause (s)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="3"
+                        step="0.05"
+                        bind:value={sentencePause}
+                        class="cupertino-simple-input w-full rounded-full px-4 py-2.5 font-mono text-xs"
+                      />
+                    </label>
+
+                    <label class="block space-y-1.5">
+                      <span class="block pl-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Paragraph Pause (s)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="5"
+                        step="0.05"
+                        bind:value={paragraphPause}
+                        class="cupertino-simple-input w-full rounded-full px-4 py-2.5 font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+
+                  <!-- 2. Progress Bars: Temperature & Playback Speed -->
+                  <div class="grid grid-cols-1 gap-4 border-t border-white/[0.06] pt-4 sm:grid-cols-2">
+                    <!-- Thick Monochrome Temperature Bar with Unified Attached Thermometer Icon -->
+                    <div class="space-y-2">
+                      <div class="flex items-center justify-between text-[11px]">
+                        <span class="pl-1 font-semibold uppercase tracking-[0.1em] text-zinc-400">Temperature</span>
+                        <span class="cupertino-value-pill rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold">{temp.toFixed(2)}</span>
+                      </div>
+                      <div class="cupertino-thick-wrap">
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          aria-label="Temperature"
+                          bind:value={temp}
+                          class="cupertino-range-native"
+                        />
+                        <div class="cupertino-thick-fill" style="width: {temp * 100}%;" aria-hidden="true">
+                          <span class="cupertino-thick-tip-icon">
+                            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path>
+                            </svg>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Thick Monochrome Playback Speed Bar with Unified Attached Speedometer Icon -->
+                    <div class="space-y-2">
+                      <div class="flex items-center justify-between text-[11px]">
+                        <span class="pl-1 font-semibold uppercase tracking-[0.1em] text-zinc-400">Playback Speed</span>
+                        <span class="cupertino-value-pill rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold">{speed.toFixed(2)}×</span>
+                      </div>
+                      <div class="cupertino-thick-wrap">
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="2"
+                          step="0.05"
+                          aria-label="Playback Speed"
+                          bind:value={speed}
+                          class="cupertino-range-native"
+                        />
+                        <div class="cupertino-thick-fill" style="width: {((speed - 0.5) / 1.5) * 100}%;" aria-hidden="true">
+                          <span class="cupertino-thick-tip-icon">
+                            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="m12 14 4-4"></path>
+                              <path d="M3.34 19a10 10 0 1 1 17.32 0"></path>
+                            </svg>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 3. Switch Buttons: Trim Silence & Split Sentences -->
+                  <div class="grid grid-cols-1 gap-3 border-t border-white/[0.06] pt-4 sm:grid-cols-2">
+                    <label class="cupertino-switch-row flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5 cursor-pointer select-none">
+                      <span class="text-xs font-medium text-zinc-200 whitespace-nowrap">Trim Silence</span>
+                      <input type="checkbox" bind:checked={trimSilence} class="cupertino-switch-input sr-only" />
+                      <span class="cupertino-switch" aria-hidden="true">
+                        <span class="cupertino-switch-knob"></span>
+                      </span>
+                    </label>
+
+                    <label class="cupertino-switch-row flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5 cursor-pointer select-none">
+                      <span class="text-xs font-medium text-zinc-200 whitespace-nowrap">Split Sentences</span>
+                      <input type="checkbox" bind:checked={splitSentences} class="cupertino-switch-input sr-only" />
+                      <span class="cupertino-switch" aria-hidden="true">
+                        <span class="cupertino-switch-knob"></span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Row 5: Action Bar -->
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_230px_1fr] sm:items-end">
+          <!-- Row 5: Unified Studio Command Dock -->
+          <div class="action-dock relative z-10 grid grid-cols-1 gap-2 rounded-2xl p-2 sm:grid-cols-[1fr_auto_1fr] sm:items-center sm:rounded-full">
             <button
               type="button"
               onclick={() => void generateSpeech()}
               disabled={generating || streaming || !text.trim()}
-              class="btn-crimson flex h-12 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold text-white disabled:opacity-45 cursor-pointer"
+              class="dock-btn-generate btn-crimson-sheen flex h-12 items-center justify-center gap-2 rounded-xl px-6 text-sm font-semibold disabled:opacity-45 cursor-pointer sm:rounded-full"
             >
-              {#if generating}Generating… {(elapsedMs / 1000).toFixed(1)}s{:else if lastGenMs > 0}Generate Speech (WAV) · {(lastGenMs / 1000).toFixed(2)}s{:else}Generate Speech (WAV){/if}
+              <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path>
+              </svg>
+              <span>{#if generating}Generating… {(elapsedMs / 1000).toFixed(1)}s{:else if lastGenMs > 0}Generate WAV · {(lastGenMs / 1000).toFixed(2)}s{:else}Generate Speech (WAV){/if}</span>
             </button>
 
-            <div class="relative space-y-1">
-              <span class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Stream Chunk Size</span>
+            <div class="relative">
               <button
                 type="button"
                 onclick={() => (openDropdown = openDropdown === 'chunk' ? null : 'chunk')}
-                class="studio-input flex h-12 w-full items-center justify-between rounded-xl px-3.5 text-xs text-zinc-200 cursor-pointer"
+                aria-expanded={openDropdown === 'chunk'}
+                title="Stream Chunk Size"
+                class="dock-chunk-pill flex h-12 w-full items-center justify-between gap-2.5 rounded-xl px-4 text-xs font-medium cursor-pointer sm:w-[215px] sm:rounded-full {openDropdown === 'chunk' ? 'dock-chunk-pill-open' : ''}"
               >
-                <span class="truncate">{SPOKEN_TTS_STREAM_CHUNK_OPTIONS.find((o) => o.value === streamChunkTokens)?.label || 'Auto (Recommended)'}</span>
-                <span class="text-zinc-400">▾</span>
+                <span class="dock-btn-stream-felt pointer-events-none absolute inset-0" aria-hidden="true"></span>
+                <span class="relative z-10 flex items-center gap-2 min-w-0">
+                  <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="4" y1="6" x2="20" y2="6"></line>
+                    <line x1="7" y1="12" x2="17" y2="12"></line>
+                    <line x1="10" y1="18" x2="14" y2="18"></line>
+                  </svg>
+                  <span class="truncate">{SPOKEN_TTS_STREAM_CHUNK_OPTIONS.find((o) => o.value === streamChunkTokens)?.label || 'Auto (Recommended)'}</span>
+                </span>
+                <svg class="relative z-10 h-3.5 w-3.5 shrink-0 opacity-75 transition-transform duration-200 {openDropdown === 'chunk' ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
               </button>
               {#if openDropdown === 'chunk'}
-                <div class="studio-popover absolute bottom-14 left-0 right-0 z-40 rounded-xl p-1.5">
+                <div class="dock-popover absolute bottom-14 left-0 right-0 z-40 rounded-2xl p-1.5 space-y-0.5">
+                  <span class="dock-btn-stream-felt pointer-events-none absolute inset-0" aria-hidden="true"></span>
+                  <div class="relative z-10 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.14em] text-zinc-400">Stream Chunk Size</div>
                   {#each SPOKEN_TTS_STREAM_CHUNK_OPTIONS as o (o.value)}
-                    <button type="button" onclick={() => { streamChunkTokens = o.value; openDropdown = null }} class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs cursor-pointer {streamChunkTokens === o.value ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'}">
-                      <span>{o.label}</span>{#if streamChunkTokens === o.value}<span class="text-zinc-200">✓</span>{/if}
+                    <button
+                      type="button"
+                      onclick={() => { streamChunkTokens = o.value; openDropdown = null }}
+                      class="relative z-10 flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition-colors cursor-pointer {streamChunkTokens === o.value ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/7'}"
+                    >
+                      <span>{o.label}</span>
+                      {#if streamChunkTokens === o.value}
+                        <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      {/if}
                     </button>
                   {/each}
                 </div>
@@ -1148,10 +2739,16 @@
               type="button"
               onclick={() => void streamLive()}
               disabled={generating || streaming || !text.trim()}
-              class="btn-crimson-ghost flex h-12 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold text-rose-100 disabled:opacity-45 cursor-pointer"
+              class="dock-btn-stream flex h-12 items-center justify-center gap-2 rounded-xl px-6 text-sm font-semibold disabled:opacity-45 cursor-pointer sm:rounded-full"
             >
-              <span class="h-2 w-2 rounded-full bg-rose-400 {streaming ? 'animate-ping' : 'shadow-[0_0_8px_rgba(251,113,133,0.9)]'}"></span>
-              <span>{streaming ? 'Streaming Live…' : 'Stream Live (NDJSON)'}</span>
+              <span class="dock-btn-stream-felt pointer-events-none absolute inset-0" aria-hidden="true"></span>
+              <span class="relative z-10 flex h-2.5 w-2.5 shrink-0">
+                {#if streaming}
+                  <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-80"></span>
+                {/if}
+                <span class="relative inline-flex h-2.5 w-2.5 rounded-full {streaming ? 'bg-rose-400' : 'bg-rose-300/90 shadow-[0_0_8px_rgba(251,113,133,0.75)]'}"></span>
+              </span>
+              <span class="relative z-10">{streaming ? 'Streaming…' : 'Live Stream'}</span>
             </button>
           </div>
 
@@ -1201,177 +2798,691 @@
               {/if}
             </div>
           {/if}
+            </div>
+          </div>
         </div>
-      </div>
       </div>
 
       <!-- ── RIGHT COLUMN: Glass Counter + Avatar Clone Showcase + Highlights + Locked Prompt Card ── -->
       <aside aria-label="Generated voices counter and studio highlights" class="lg:sticky lg:top-24 space-y-6">
-        <!-- 1. Live Curved Counter Glass Card -->
-        <div class="side-glass-card counter-halo relative flex flex-col items-center text-center rounded-3xl px-5 py-6">
-          <svg class="w-full max-w-[330px] h-auto overflow-visible" viewBox="0 0 500 135" role="img" aria-label="{totalGenerated.toLocaleString()}+ Generated Voices">
-            <defs>
-              <linearGradient id="spokenCounterGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color={theme === 'light' ? '#be123c' : '#fda4af'} />
-                <stop offset="50%" stop-color={theme === 'light' ? '#18181b' : '#ffffff'} />
-                <stop offset="100%" stop-color={theme === 'light' ? '#e11d48' : '#fb7185'} />
-              </linearGradient>
-              <path id="counterSmileArc" d="M 30,28 Q 250,118 470,28" fill="none" />
-            </defs>
-            {#key totalGenerated}
-              <text
-                class="counter-tick-anim"
-                fill="url(#spokenCounterGrad)"
-                font-family="'JetBrains Mono', ui-monospace, monospace"
-                font-size="60"
-                font-weight="900"
-                letter-spacing="1"
-              >
-                <textPath href="#counterSmileArc" startOffset="50%" text-anchor="middle">
-                  {totalGenerated.toLocaleString()}+
-                </textPath>
-              </text>
-            {/key}
-            <path
-              d="M 88,68 Q 250,148 412,68"
+        <!-- 1. Borderless Felt-Textured Card: Diagonal Top-Left / Bottom-Right with Background Animated SVG Watermarks -->
+        <div class="generated-voices-card relative flex flex-col rounded-3xl px-6 py-6 overflow-hidden">
+          <!-- Plush felt texture layer matching main canvas -->
+          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <!-- Ambient crimson glow halo -->
+          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+
+          <!-- TOP-LEFT: Generated Voices (oversized animated Mic SVG in background top-right) -->
+          <div class="relative z-10 flex w-full flex-col items-start text-left pb-6">
+            <svg
+              class="gv-voice-icon gv-bg-watermark pointer-events-none absolute -top-5 -right-5 h-32 w-40 overflow-visible"
+              viewBox="0 0 80 48"
               fill="none"
-              stroke="url(#spokenCounterGrad)"
-              stroke-width="4.5"
-              stroke-linecap="round"
-              opacity="0.92"
-            />
-          </svg>
-          <span class="mt-2 text-sm font-bold tracking-wide text-white">Generated Voices</span>
-          <span class="mt-1.5 inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.18em] text-rose-200/80">
-            <span class="relative flex h-2 w-2">
-              <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75"></span>
-              <span class="relative inline-flex h-2 w-2 rounded-full bg-rose-400"></span>
-            </span>
-            <span>Live · Updates every 2s</span>
-          </span>
-        </div>
+              aria-hidden="true"
+            >
+              <path class="gv-arc-slow" d="M23 15 C19 20, 19 28, 23 33" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              <path class="gv-arc-slow-delay" d="M16 10 C10 18, 10 30, 16 38" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              <path class="gv-arc-slow" d="M57 15 C61 20, 61 28, 57 33" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              <path class="gv-arc-slow-delay" d="M64 10 C70 18, 70 30, 64 38" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              <rect x="31" y="7" width="18" height="26" rx="9" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.08" />
+              <rect x="35.5" y="16" width="2.2" height="8" rx="1.1" fill="currentColor" class="gv-slow-speak-bar" style="animation-delay: 0s;" />
+              <rect x="39" y="12.5" width="2.2" height="15" rx="1.1" fill="currentColor" class="gv-slow-speak-bar" style="animation-delay: 0.45s;" />
+              <rect x="42.5" y="16" width="2.2" height="8" rx="1.1" fill="currentColor" class="gv-slow-speak-bar" style="animation-delay: 0.9s;" />
+              <path d="M29 24 C29 31.2 33.9 37 40 37 C46.1 37 51 31.2 51 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+              <path d="M40 37 V42.5 M34 42.5 H46" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
 
-        <!-- 2. Iconic Voices Clone Showcase Card (Cropped directly from Hero) -->
-        <div class="side-glass-card rounded-3xl p-5 space-y-4">
-          <div class="flex items-center justify-between gap-2">
-            <p class="text-[10px] font-mono font-semibold uppercase tracking-[0.2em] text-rose-200">Ready to Clone</p>
-            <span class="rounded-full border border-rose-400/25 bg-rose-500/10 px-2 py-0.5 font-mono text-[10px] text-rose-200">5–10s Sample</span>
-          </div>
-          <div class="grid grid-cols-3 gap-3 text-center">
-            {#each [
-              { name: 'Obama', tag: 'Keynote', img: '/avatar-obama.jpg' },
-              { name: 'Elon Musk', tag: 'Founder', img: '/avatar-elon.jpg' },
-              { name: 'Iron Man', tag: 'Cinema', img: '/avatar-iron.jpg' },
-            ] as person (person.name)}
-              <div class="group flex flex-col items-center gap-2 rounded-2xl border border-white/[0.06] bg-black/35 p-2.5 transition-all hover:-translate-y-0.5 hover:border-rose-400/40 hover:bg-rose-950/25">
-                <img
-                  src={person.img}
-                  alt="{person.name} clone sample"
-                  class="h-14 w-14 rounded-full object-cover ring-2 ring-rose-400/45 shadow-[0_0_18px_rgba(244,63,94,0.3)] transition-all group-hover:ring-rose-300/80"
-                />
-                <div class="leading-tight">
-                  <div class="text-[11px] font-semibold text-white">{person.name}</div>
-                  <div class="text-[10px] text-zinc-400">{person.tag}</div>
-                </div>
+            <div class="relative z-10 flex flex-col items-start">
+              <div
+                class="gv-odometer font-mono text-[2.45rem] leading-none font-black tracking-tight tabular-nums flex items-center"
+                aria-label="{totalGenerated.toLocaleString()}+ Generated Voices"
+              >
+                {#each generatedChars as ch, idx (generatedChars.length - idx)}
+                  {#if ch === ','}
+                    <span class="gv-odo-sep">,</span>
+                  {:else}
+                    <span class="gv-odo-col" aria-hidden="true">
+                      <span
+                        class="gv-odo-reel"
+                        style="transform: translateY(-{Number(ch) * 10}%);"
+                      >
+                        {#each DIGIT_STRIP as d (d)}
+                          <span class="gv-odo-digit">{d}</span>
+                        {/each}
+                      </span>
+                    </span>
+                  {/if}
+                {/each}
+                <span class="gv-hero-plus ml-0.5 text-2xl font-extrabold">+</span>
               </div>
-            {/each}
+              <span class="mt-2 text-[11px] font-bold uppercase tracking-[0.2em] text-white/90 gv-title">Generated Voices</span>
+            </div>
           </div>
-          <p class="text-[11px] text-zinc-400 leading-relaxed">
-            Upload any clean 5–10s clip in Step 01 or record your mic to clone styles, download WAV &amp; reuse anywhere.
-          </p>
-        </div>
 
-        <!-- 3. What You Can Do Glass Card -->
-        <div class="side-glass-card rounded-3xl p-5 space-y-4 text-left">
-          <p class="text-[10px] font-mono font-semibold uppercase tracking-[0.2em] text-rose-200">What You Can Do</p>
-          <ul class="space-y-3 text-xs text-zinc-300 leading-relaxed">
-            <li class="flex items-start gap-3">
-              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/10 text-rose-200">
-                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
-                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
-                  <line x1="12" y1="19" x2="12" y2="23"></line>
-                </svg>
-              </span>
-              <span>Clone iconic voices like <strong class="font-semibold text-white">Obama, Elon Musk</strong> &amp; custom creators.</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/10 text-rose-200">
-                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                  <polyline points="7 10 12 15 17 10"></polyline>
-                  <line x1="12" y1="15" x2="12" y2="3"></line>
-                </svg>
-              </span>
-              <span><strong class="font-semibold text-white">Download WAV</strong> audio directly with zero cost.</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/10 text-rose-200">
-                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="4" y1="21" x2="4" y2="14"></line>
-                  <line x1="4" y1="10" x2="4" y2="3"></line>
-                  <line x1="12" y1="21" x2="12" y2="12"></line>
-                  <line x1="12" y1="8" x2="12" y2="3"></line>
-                  <line x1="20" y1="21" x2="20" y2="16"></line>
-                  <line x1="20" y1="12" x2="20" y2="3"></line>
-                </svg>
-              </span>
-              <span><strong class="font-semibold text-white">Choose voice path,</strong> language, region &amp; pauses.</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-400/25 bg-rose-500/10 text-rose-200">
-                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M2 12h3l2-6 4 12 3-9 2 3h6"></path>
-                </svg>
-              </span>
-              <span>Stream live <strong class="font-semibold text-white">NDJSON chunks</strong> with low latency.</span>
-            </li>
-          </ul>
-        </div>
+          <!-- Clean horizontal hairline divider -->
+          <div class="gv-divider relative z-10 h-px w-full" aria-hidden="true"></div>
 
-        <!-- 4. RIGHT-SIDE LOCKED CARD: COPY AI PROMPTS (Ruby Glass + Shimmer Effect) -->
-        <div class="space-y-2.5">
-          <div class="flex items-center justify-between gap-2 px-1">
-            <span class="text-[10px] font-mono font-semibold uppercase tracking-[0.18em] text-rose-200">Copy AI Prompts</span>
-            <span class="font-mono text-[10px] text-zinc-400">25+ Presets</span>
-          </div>
-          <div class="prompt-shimmer-card rounded-3xl p-6 min-h-[225px]">
-            <!-- Dimmed preview layer underneath the lock -->
-            <div class="select-none space-y-3.5 opacity-35 blur-[1.5px]" aria-hidden="true">
-              <div class="rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[11px] text-zinc-300 leading-relaxed">
-                "Clone a calm keynote voice inspired by Obama or Elon Musk. Steady pacing (1.0x), pause 420ms, export WAV, path /voices/keynote.wav…"
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[10px] text-zinc-500">Language, accent &amp; path flags</span>
-                <span class="rounded-lg bg-zinc-200 px-3 py-1.5 text-[10px] font-semibold text-black">Copy</span>
-              </div>
+          <!-- BOTTOM-RIGHT: Online Users (oversized animated Users SVG in background bottom-left) -->
+          <div class="relative z-10 flex w-full flex-col items-end text-right pt-6">
+            <div class="gv-bg-watermark pointer-events-none absolute -bottom-5 -left-5 flex h-28 w-36 items-center justify-center" aria-hidden="true">
+              <span class="gv-online-ring absolute h-24 w-24 rounded-full"></span>
+              <span class="gv-online-ring-2 absolute h-24 w-24 rounded-full"></span>
+              <svg class="gv-users-icon relative z-10 h-24 w-32" viewBox="0 0 64 44" fill="none">
+                <circle cx="17" cy="18" r="5" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1" opacity="0.72" />
+                <path d="M8.5 34.5 C8.5 29.8 12.3 26 17 26 C19.5 26 21.8 27 23.3 28.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.72" />
+                <circle cx="47" cy="18" r="5" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1" opacity="0.72" />
+                <path d="M55.5 34.5 C55.5 29.8 51.7 26 47 26 C44.5 26 42.2 27 40.7 28.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.72" />
+                <circle cx="32" cy="14.5" r="6.5" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.14" />
+                <path d="M20.5 35.5 C20.5 29.1 25.6 24 32 24 C38.4 24 43.5 29.1 43.5 35.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="currentColor" fill-opacity="0.08" />
+                <circle cx="41.5" cy="9.5" r="3" class="gv-online-dot-svg" />
+              </svg>
             </div>
 
-            <!-- Crisp Centered Lock Overlay -->
-            <div class="prompt-lock-overlay absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/55 px-4 py-5 text-center backdrop-blur-[2px]">
-              <div class="prompt-lock-icon flex h-11 w-11 items-center justify-center rounded-full border border-zinc-300/35 bg-zinc-900/90 text-zinc-100 shadow-[0_0_24px_rgba(255,255,255,0.12)]">
-                <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                </svg>
+            <div class="relative z-10 flex flex-col items-end">
+              <div
+                class="gv-odometer gv-odometer-online font-mono text-[2.25rem] leading-none font-extrabold tracking-tight tabular-nums flex items-center"
+                aria-label="{onlineUsers.toLocaleString()} Online Users"
+              >
+                {#each onlineChars as ch, idx (onlineChars.length - idx)}
+                  {#if ch === ','}
+                    <span class="gv-odo-sep gv-odo-sep-online">,</span>
+                  {:else}
+                    <span class="gv-odo-col" aria-hidden="true">
+                      <span
+                        class="gv-odo-reel gv-odo-reel-online"
+                        style="transform: translateY(-{Number(ch) * 10}%);"
+                      >
+                        {#each DIGIT_STRIP as d (d)}
+                          <span class="gv-odo-digit">{d}</span>
+                        {/each}
+                      </span>
+                    </span>
+                  {/if}
+                {/each}
               </div>
-              <h4 class="mt-3 text-sm font-semibold tracking-tight text-white">Copy AI Prompts Locked</h4>
-              <p class="mt-1 text-[11px] text-zinc-400">This is allowed for only paid plans.</p>
+              <span class="mt-2 text-[11px] font-bold uppercase tracking-[0.2em] text-rose-200/85 gv-stat-label">Online Users</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. For Social Media Also (NO outer card box; theme-matched icon tiles only) -->
+        <div class="space-y-3 px-1">
+          <p class="text-[10px] font-mono font-semibold uppercase tracking-[0.2em] text-rose-200">For Social Media Also</p>
+
+          <div class="grid grid-cols-4 gap-3">
+            <!-- YouTube -->
+            <div class="social-icon-box rounded-[20px] text-red-400" title="YouTube" aria-label="YouTube">
+              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.88.51 9.38.51 9.38.51s7.5 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4l6.2 3.6-6.2 3.6z"/>
+              </svg>
+            </div>
+
+            <!-- TikTok -->
+            <div class="social-icon-box rounded-[20px] text-zinc-100" title="TikTok" aria-label="TikTok">
+              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5.8 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.84-.1z"/>
+              </svg>
+            </div>
+
+            <!-- Facebook -->
+            <div class="social-icon-box rounded-[20px] text-blue-400" title="Facebook" aria-label="Facebook">
+              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M24 12.07C24 5.41 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.32l-.53 3.5h-2.8V24C19.62 23.1 24 18.1 24 12.07z"/>
+              </svg>
+            </div>
+
+            <!-- Threads -->
+            <div class="social-icon-box rounded-[20px] text-zinc-100" title="Threads" aria-label="Threads">
+              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 12a7 7 0 1 0-2.6 5.45"/>
+                <path d="M16.5 11.5v1a2.5 2.5 0 0 0 5 0v-.5a9.5 9.5 0 1 0-3.6 7.45"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. RIGHT-SIDE: Locked AI Prompts moved to #api section -->
+      </aside>
+    </div>
+  </section>
+
+  <!-- ══════════ DEDICATED API SECTION ══════════ -->
+  <section id="api" class="relative z-10 mx-auto max-w-6xl px-5 py-14">
+    <div class="mb-8 text-center">
+      <p class="text-[11px] font-mono font-semibold uppercase tracking-[0.2em] text-rose-300/85">Developer API</p>
+      <h2 class="mt-2 text-3xl font-bold tracking-tight text-white sm:text-4xl">Build with the SpokenTTS API</h2>
+      <p class="mx-auto mt-2.5 max-w-xl text-sm text-zinc-400">
+        Integrate free text-to-speech, real-time NDJSON streaming, and cloned voices into any app using <code class="font-mono text-rose-200">spoken-tts-25</code>.
+      </p>
+    </div>
+
+    <!-- Outer relative wrapper so organic root/branch tendrils extend OUTSIDE the card into the background -->
+    <div class="relative">
+      <!-- FULL-WIDTH REALISTIC LAVA / LIGHTNING CRACKS (feTurbulence + feDisplacementMap matching reference) -->
+      <svg
+        class="api-lava-veins pointer-events-none absolute left-1/2 -top-28 -bottom-[520px] z-0 hidden h-[calc(100%+640px)] w-screen -translate-x-1/2 sm:block"
+        viewBox="0 0 1920 1120"
+        preserveAspectRatio="none"
+        fill="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <!-- Realistic organic jagged crack displacement -->
+          <filter id="lavaCrack" x="-15%" y="-15%" width="130%" height="130%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.022 0.038" numOctaves="4" seed="7" result="noise" />
+            <feDisplacementMap in="SourceGraphic" in2="noise" scale="26" xChannelSelector="R" yChannelSelector="G" result="displaced" />
+            <feGaussianBlur in="displaced" stdDeviation="4.5" result="glowWide" />
+            <feGaussianBlur in="displaced" stdDeviation="1.4" result="glowTight" />
+            <feMerge>
+              <feMergeNode in="glowWide" />
+              <feMergeNode in="glowTight" />
+              <feMergeNode in="displaced" />
+            </feMerge>
+          </filter>
+          <!-- Subtle ambient ember haze behind burst points -->
+          <radialGradient id="emberLeft" cx="0.28" cy="0.42" r="0.34">
+            <stop offset="0%" stop-color="#dc2626" stop-opacity="0.34" />
+            <stop offset="55%" stop-color="#7f1d1d" stop-opacity="0.14" />
+            <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="emberRight" cx="0.72" cy="0.42" r="0.34">
+            <stop offset="0%" stop-color="#dc2626" stop-opacity="0.34" />
+            <stop offset="55%" stop-color="#7f1d1d" stop-opacity="0.14" />
+            <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="lavaGradLeft" x1="1" y1="0.5" x2="0" y2="0.3">
+            <stop offset="0%" stop-color="#ef4444" stop-opacity="1" />
+            <stop offset="32%" stop-color="#dc2626" stop-opacity="0.92" />
+            <stop offset="72%" stop-color="#991b1b" stop-opacity="0.52" />
+            <stop offset="100%" stop-color="#450a0a" stop-opacity="0" />
+          </linearGradient>
+          <linearGradient id="lavaGradRight" x1="0" y1="0.5" x2="1" y2="0.3">
+            <stop offset="0%" stop-color="#ef4444" stop-opacity="1" />
+            <stop offset="32%" stop-color="#dc2626" stop-opacity="0.92" />
+            <stop offset="72%" stop-color="#991b1b" stop-opacity="0.52" />
+            <stop offset="100%" stop-color="#450a0a" stop-opacity="0" />
+          </linearGradient>
+          <linearGradient id="lavaGradDown" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ef4444" stop-opacity="0.95" />
+            <stop offset="48%" stop-color="#b91c1c" stop-opacity="0.68" />
+            <stop offset="100%" stop-color="#450a0a" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+
+        <!-- Ambient crimson ember clouds flanking card -->
+        <rect x="0" y="0" width="960" height="1120" fill="url(#emberLeft)" />
+        <rect x="960" y="0" width="960" height="1120" fill="url(#emberRight)" />
+
+        <!-- ALL LAVA / LIGHTNING CRACKS WITH REAL FRACTAL DISPLACEMENT -->
+        <g filter="url(#lavaCrack)" stroke-linecap="round" stroke-linejoin="round">
+          <!-- ── LEFT TOP BURST (bursting up-left from top-left edge of card) ── -->
+          <path d="M515 290 L445 215 L360 175 L255 110 L170 40 L95 -10" stroke="url(#lavaGradLeft)" stroke-width="4.2" />
+          <path d="M515 290 L445 215 L360 175 L255 110 L170 40 L95 -10" stroke="#090204" stroke-width="1.8" stroke-dasharray="14 26" class="api-lava-flow" opacity="0.72" />
+          <!-- Forked hairline veins -->
+          <path d="M445 215 L390 120 L315 55 L260 5" stroke="url(#lavaGradLeft)" stroke-width="1.9" opacity="0.88" />
+          <path d="M360 175 L290 210 L215 225 L140 205" stroke="url(#lavaGradLeft)" stroke-width="1.7" opacity="0.78" />
+          <path d="M255 110 L175 135 L95 120 L25 90" stroke="url(#lavaGradLeft)" stroke-width="1.4" opacity="0.7" />
+          <path d="M495 365 L405 338 L315 352 L225 322" stroke="url(#lavaGradLeft)" stroke-width="2.1" opacity="0.8" />
+          <path d="M555 242 L512 162 L448 102 L410 42" stroke="url(#lavaGradLeft)" stroke-width="1.6" opacity="0.74" />
+
+          <!-- ── LEFT LOWER BURST (bursting down-left & running past Pricing cards) ── -->
+          <path d="M505 510 L425 568 L342 645 L242 745 L145 835 L40 935" stroke="url(#lavaGradLeft)" stroke-width="4.2" />
+          <path d="M505 510 L425 568 L342 645 L242 745 L145 835 L40 935" stroke="#090204" stroke-width="1.8" stroke-dasharray="14 26" class="api-lava-flow-slow" opacity="0.72" />
+          <!-- Forked lower veins -->
+          <path d="M425 568 L330 562 L225 588 L110 572 L20 605" stroke="url(#lavaGradLeft)" stroke-width="1.8" opacity="0.76" />
+          <path d="M342 645 L395 740 L372 845 L402 955 L348 1065" stroke="url(#lavaGradDown)" stroke-width="2.6" />
+          <path d="M342 645 L395 740 L372 845 L402 955 L348 1065" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="12 28" class="api-lava-flow" opacity="0.9" />
+          <path d="M242 745 L155 772 L75 760 L15 805" stroke="url(#lavaGradLeft)" stroke-width="1.35" opacity="0.62" />
+
+          <!-- ── RIGHT TOP BURST (bursting up-right from top-right edge of card) ── -->
+          <path d="M1405 290 L1475 215 L1560 175 L1665 110 L1750 40 L1825 -10" stroke="url(#lavaGradRight)" stroke-width="4.2" />
+          <path d="M1405 290 L1475 215 L1560 175 L1665 110 L1750 40 L1825 -10" stroke="#090204" stroke-width="1.8" stroke-dasharray="14 26" class="api-lava-flow-rev" opacity="0.72" />
+          <!-- Forked hairline veins -->
+          <path d="M1475 215 L1530 120 L1605 55 L1660 5" stroke="url(#lavaGradRight)" stroke-width="1.9" opacity="0.88" />
+          <path d="M1560 175 L1630 210 L1705 225 L1780 205" stroke="url(#lavaGradRight)" stroke-width="1.7" opacity="0.78" />
+          <path d="M1665 110 L1745 135 L1825 120 L1895 90" stroke="url(#lavaGradRight)" stroke-width="1.4" opacity="0.7" />
+          <path d="M1425 365 L1515 338 L1605 352 L1695 322" stroke="url(#lavaGradRight)" stroke-width="2.1" opacity="0.8" />
+          <path d="M1365 242 L1408 162 L1472 102 L1510 42" stroke="url(#lavaGradRight)" stroke-width="1.6" opacity="0.74" />
+
+          <!-- ── RIGHT LOWER BURST (bursting down-right & running past Pricing cards) ── -->
+          <path d="M1415 510 L1495 568 L1578 645 L1678 745 L1775 835 L1880 935" stroke="url(#lavaGradRight)" stroke-width="4.2" />
+          <path d="M1415 510 L1495 568 L1578 645 L1678 745 L1775 835 L1880 935" stroke="#090204" stroke-width="1.8" stroke-dasharray="14 26" class="api-lava-flow-slow-rev" opacity="0.72" />
+          <!-- Forked lower veins -->
+          <path d="M1495 568 L1590 562 L1695 588 L1810 572 L1900 605" stroke="url(#lavaGradRight)" stroke-width="1.8" opacity="0.76" />
+          <path d="M1578 645 L1525 740 L1548 845 L1518 955 L1572 1065" stroke="url(#lavaGradDown)" stroke-width="2.6" />
+          <path d="M1578 645 L1525 740 L1548 845 L1518 955 L1572 1065" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="12 28" class="api-lava-flow-rev" opacity="0.9" />
+          <path d="M1678 745 L1765 772 L1845 760 L1905 805" stroke="url(#lavaGradRight)" stroke-width="1.35" opacity="0.62" />
+
+          <!-- ── CENTER DOWNWARD FISSURE flowing behind Pro Pricing card ── -->
+          <path d="M960 620 L942 708 L982 798 L948 898 L978 998 L954 1095" stroke="url(#lavaGradDown)" stroke-width="3" opacity="0.82" />
+          <path d="M960 620 L942 708 L982 798 L948 898 L978 998 L954 1095" stroke="#090204" stroke-width="1.6" stroke-dasharray="14 26" class="api-lava-flow" opacity="0.78" />
+          <path d="M948 898 L815 925 L678 892 L542 938 L402 955" stroke="url(#lavaGradDown)" stroke-width="1.6" opacity="0.56" />
+          <path d="M948 898 L1085 925 L1222 892 L1358 938 L1518 955" stroke="url(#lavaGradDown)" stroke-width="1.6" opacity="0.56" />
+        </g>
+      </svg>
+
+    <div class="generated-voices-card api-showcase-card relative z-10 overflow-hidden rounded-3xl">
+      <!-- Full edge-to-edge felt texture & ambient radial glow -->
+      <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <div class="api-ambient-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+
+      <!-- Inner content (padding inside, while blur/fade/SVG layers span FULL card edge-to-edge) -->
+      <div class="relative z-10 px-6 pt-6 pb-56 sm:px-8 sm:pt-8 sm:pb-60">
+        <!-- Header Bar: Model pill + Auth pill + Copy AI Prompt -->
+        <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <span class="api-meta-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1">
+              <span class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
+              Model: spoken-tts-25
+            </span>
+            <span class="api-meta-pill-muted inline-flex items-center gap-1.5 rounded-full px-3 py-1">
+              <svg class="h-3 w-3 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="7.5" cy="15.5" r="5.5"></circle>
+                <path d="m21 2-9.6 9.6"></path>
+                <path d="m15.5 7.5 3 3L22 7l-3-3"></path>
+              </svg>
+              Bearer API Key
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onclick={copyFullAiPrompt}
+            class="api-prompt-btn inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-1.5 font-mono text-[11px] font-semibold transition-all hover:-translate-y-0.5"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            <span>{aiPromptCopied ? 'AI Prompt Copied!' : 'Copy AI Prompt'}</span>
+          </button>
+        </div>
+
+        <!-- 2-Column Endpoints (each with its own unique SVG flow icon) & Syntax-Highlighted Payload -->
+        <div class="grid grid-cols-1 gap-5 lg:grid-cols-2 lg:items-start">
+          <!-- Left: 3 distinct flow cards -->
+          <div class="space-y-3">
+            {#each apiEndpoints as ep (ep.id)}
               <button
                 type="button"
-                disabled
-                class="mt-3 inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-medium text-zinc-400 cursor-not-allowed"
+                onclick={() => (activeApiEndpoint = ep.id)}
+                class="api-endpoint-card group flex w-full cursor-pointer items-start gap-3.5 rounded-2xl border px-4 py-3.5 text-left transition-all {activeApiEndpoint === ep.id ? 'api-endpoint-active' : 'border-white/[0.09] bg-black/30 hover:border-rose-300/30 hover:bg-black/40'}"
               >
-                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                </svg>
-                <span>Copy AI Prompt</span>
+                <!-- Unique animated SVG icon per API flow -->
+                <span class="api-flow-icon mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {activeApiEndpoint === ep.id ? 'api-flow-icon-active' : ''}">
+                  {#if ep.id === 'speech'}
+                    <!-- Speech WAV Flow SVG -->
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                      <line class="api-mini-wave" x1="4" y1="10" x2="4" y2="14" style="animation-delay:0s" />
+                      <line class="api-mini-wave" x1="8" y1="6" x2="8" y2="18" style="animation-delay:0.15s" />
+                      <line class="api-mini-wave" x1="12" y1="3" x2="12" y2="21" style="animation-delay:0.3s" />
+                      <line class="api-mini-wave" x1="16" y1="7" x2="16" y2="17" style="animation-delay:0.45s" />
+                      <line class="api-mini-wave" x1="20" y1="10" x2="20" y2="14" style="animation-delay:0.6s" />
+                    </svg>
+                  {:else if ep.id === 'stream'}
+                    <!-- Live NDJSON Stream Flow SVG -->
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="2.2" fill="currentColor"></circle>
+                      <path class="api-ring-pulse" d="M16.2 7.8a6 6 0 0 1 0 8.4"></path>
+                      <path class="api-ring-pulse" d="M7.8 16.2a6 6 0 0 1 0-8.4"></path>
+                      <path class="api-ring-pulse-delay" d="M19.1 4.9a10 10 0 0 1 0 14.2"></path>
+                      <path class="api-ring-pulse-delay" d="M4.9 19.1a10 10 0 0 1 0-14.2"></path>
+                    </svg>
+                  {:else}
+                    <!-- Voice Clone Profile Flow SVG -->
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+                      <path d="M19 10v1a7 7 0 0 1-14 0v-1"></path>
+                      <path class="api-ring-pulse" d="M8 21h8"></path>
+                      <line x1="12" y1="18" x2="12" y2="21"></line>
+                    </svg>
+                  {/if}
+                </span>
+
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="rounded-md bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-rose-300">{ep.method}</span>
+                      <span class="font-mono text-xs font-semibold text-white/95">{ep.path}</span>
+                    </div>
+                    <span class="font-mono text-[10px] text-rose-200/75">{ep.title}</span>
+                  </div>
+                  <p class="mt-1 text-xs leading-relaxed text-zinc-400">{ep.desc}</p>
+                </div>
+              </button>
+            {/each}
+          </div>
+
+          <!-- Right: Syntax-highlighted cURL / Payload terminal card -->
+          <div class="api-code-card flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d0508]/85 shadow-[0_18px_40px_-20px_rgba(0,0,0,0.8)]">
+            <div class="flex items-center justify-between border-b border-white/10 bg-white/[0.025] px-4 py-2.5">
+              <div class="flex items-center gap-2.5">
+                <span class="flex items-center gap-1.5" aria-hidden="true">
+                  <span class="h-2.5 w-2.5 rounded-full bg-rose-500/75"></span>
+                  <span class="h-2.5 w-2.5 rounded-full bg-amber-400/55"></span>
+                  <span class="h-2.5 w-2.5 rounded-full bg-zinc-500/55"></span>
+                </span>
+                <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-400">cURL</span>
+                <span class="rounded bg-rose-500/12 px-1.5 py-0.5 font-mono text-[10px] text-rose-200/90">{selectedApiEndpoint.path}</span>
+              </div>
+              <button
+                type="button"
+                onclick={copyApiSnippet}
+                class="cursor-pointer rounded-full border border-rose-300/25 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-semibold text-rose-100 hover:bg-rose-500/25 transition-colors"
+              >
+                {apiCopied ? 'Copied!' : 'Copy'}
               </button>
             </div>
+            <pre class="api-code-scroll overflow-x-auto p-4 font-mono text-[11.5px] leading-[1.7] text-zinc-200"><code>{#if activeApiEndpoint === 'speech'}<span class="api-tok-cmd">curl</span> -X POST <span class="api-tok-url">https://api.spokentts.com/v1/audio/speech</span> \
+  -H <span class="api-tok-str">"Authorization: Bearer YOUR_API_KEY"</span> \
+  -H <span class="api-tok-str">"Content-Type: application/json"</span> \
+  -d <span class="api-tok-str">'&#123;"model":"spoken-tts-25","voice":"en-us-f","input":"Hello!"&#125;'</span> \
+  --output <span class="api-tok-flag">speech.wav</span>{:else if activeApiEndpoint === 'stream'}<span class="api-tok-cmd">curl</span> -N -X POST <span class="api-tok-url">https://api.spokentts.com/v1/audio/stream</span> \
+  -H <span class="api-tok-str">"Authorization: Bearer YOUR_API_KEY"</span> \
+  -H <span class="api-tok-str">"Content-Type: application/json"</span> \
+  -d <span class="api-tok-str">'&#123;"model":"spoken-tts-25","voice":"en-us-m","chunk_size":"auto"&#125;'</span>{:else}<span class="api-tok-cmd">curl</span> -X POST <span class="api-tok-url">https://api.spokentts.com/v1/voices/clone</span> \
+  -H <span class="api-tok-str">"Authorization: Bearer YOUR_API_KEY"</span> \
+  -F <span class="api-tok-str">"name=My Custom Voice"</span> \
+  -F <span class="api-tok-str">"language=en"</span> \
+  -F <span class="api-tok-flag">"sample=@reference.wav"</span>{/if}</code></pre>
           </div>
         </div>
-      </aside>
+      </div>
+
+      <!-- FULL EDGE-TO-EDGE GRADIENT BLUR & FADE (ZERO SEAM) -->
+      <div class="api-edge-blur pointer-events-none absolute inset-x-0 bottom-0 top-[28%] z-20" aria-hidden="true"></div>
+      <div class="api-edge-fade pointer-events-none absolute inset-x-0 bottom-0 top-[18%] z-20" aria-hidden="true"></div>
+
+      <!-- LARGE BACKGROUND VECTOR SCENE: Phone (Left) + Laptop (Right) + Electrified Root Wires -->
+      <svg class="api-vault-bg pointer-events-none absolute inset-x-0 bottom-0 z-30 h-[285px] w-full" viewBox="0 0 1120 285" preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true">
+        <!-- ── LARGE TRANSLUCENT MOBILE PHONE VECTOR (Left background, no box) ── -->
+        <g class="api-bg-device" transform="translate(88 48) rotate(-6 62 104)" stroke="currentColor">
+          <!-- Phone chassis wireframe -->
+          <rect x="0" y="0" width="124" height="208" rx="22" stroke-width="2" opacity="0.52" fill="currentColor" fill-opacity="0.04" />
+          <!-- Inner screen -->
+          <rect x="10" y="20" width="104" height="164" rx="12" stroke-width="1.2" opacity="0.38" fill="currentColor" fill-opacity="0.03" />
+          <!-- Speaker notch & home indicator -->
+          <line x1="44" y1="11" x2="80" y2="11" stroke-width="2.4" stroke-linecap="round" opacity="0.45" />
+          <line x1="42" y1="196" x2="82" y2="196" stroke-width="2" stroke-linecap="round" opacity="0.4" />
+          <!-- Animated Voice Waveform INSIDE Phone Screen -->
+          <g stroke-width="3.2" stroke-linecap="round" opacity="0.72">
+            <line class="api-mini-wave" x1="28" y1="88" x2="28" y2="116" style="animation-delay:0s" />
+            <line class="api-mini-wave" x1="41" y1="68" x2="41" y2="136" style="animation-delay:0.18s" />
+            <line class="api-mini-wave" x1="54" y1="54" x2="54" y2="150" style="animation-delay:0.35s" />
+            <line class="api-mini-wave" x1="67" y1="74" x2="67" y2="130" style="animation-delay:0.12s" />
+            <line class="api-mini-wave" x1="80" y1="60" x2="80" y2="144" style="animation-delay:0.44s" />
+            <line class="api-mini-wave" x1="93" y1="84" x2="93" y2="120" style="animation-delay:0.26s" />
+          </g>
+          <!-- Signal rings pulsing off phone -->
+          <circle cx="62" cy="102" r="46" stroke-width="1" stroke-dasharray="4 8" opacity="0.28" class="api-orbit-slow" />
+        </g>
+
+        <!-- ── LARGE TRANSLUCENT LAPTOP VECTOR (Right background, no box) ── -->
+        <g class="api-bg-device" transform="translate(808 66) rotate(4 118 82)" stroke="currentColor">
+          <!-- Laptop lid / screen frame -->
+          <rect x="18" y="0" width="204" height="132" rx="14" stroke-width="2" opacity="0.52" fill="currentColor" fill-opacity="0.04" />
+          <!-- Inner display -->
+          <rect x="28" y="12" width="184" height="106" rx="7" stroke-width="1.2" opacity="0.36" fill="currentColor" fill-opacity="0.03" />
+          <!-- Webcam dot -->
+          <circle cx="120" cy="6.5" r="2" fill="currentColor" opacity="0.5" />
+          <!-- Keyboard base trapezoid -->
+          <path d="M0 138 L240 138 L224 156 L16 156 Z" stroke-width="2" stroke-linejoin="round" opacity="0.52" fill="currentColor" fill-opacity="0.05" />
+          <line x1="96" y1="145" x2="144" y2="145" stroke-width="2" stroke-linecap="round" opacity="0.45" />
+          <!-- Animated Voice Clone Waveform & Bars INSIDE Laptop Screen -->
+          <g stroke-width="3.4" stroke-linecap="round" opacity="0.72">
+            <line class="api-mini-wave" x1="56" y1="54" x2="56" y2="76" style="animation-delay:0.1s" />
+            <line class="api-mini-wave" x1="72" y1="40" x2="72" y2="90" style="animation-delay:0.32s" />
+            <line class="api-mini-wave" x1="88" y1="48" x2="88" y2="82" style="animation-delay:0s" />
+            <line class="api-mini-wave" x1="104" y1="30" x2="104" y2="100" style="animation-delay:0.45s" />
+            <line class="api-mini-wave" x1="120" y1="44" x2="120" y2="86" style="animation-delay:0.2s" />
+            <line class="api-mini-wave" x1="136" y1="34" x2="136" y2="96" style="animation-delay:0.55s" />
+            <line class="api-mini-wave" x1="152" y1="48" x2="152" y2="82" style="animation-delay:0.15s" />
+            <line class="api-mini-wave" x1="168" y1="42" x2="168" y2="88" style="animation-delay:0.38s" />
+            <line class="api-mini-wave" x1="184" y1="56" x2="184" y2="74" style="animation-delay:0.25s" />
+          </g>
+        </g>
+
+        <!-- ── CLEAN SINGLE CONNECTIONS: Globe -> Phone (Left) & Globe -> Laptop (Right) ── -->
+        <g stroke="currentColor" stroke-linecap="round">
+          <!-- Single clean glowing line: Globe -> Phone -->
+          <path d="M522 104 C422 110, 336 148, 212 150" stroke-width="2" opacity="0.4" />
+          <path d="M522 104 C422 110, 336 148, 212 150" stroke-width="2.2" stroke-dasharray="8 8" class="api-root-flow" />
+          <circle cx="212" cy="150" r="4.2" fill="currentColor" class="api-node-pulse" />
+
+          <!-- Single clean glowing line: Globe -> Laptop -->
+          <path d="M598 104 C698 110, 764 148, 828 148" stroke-width="2" opacity="0.4" />
+          <path d="M598 104 C698 110, 764 148, 828 148" stroke-width="2.2" stroke-dasharray="8 8" class="api-root-flow-rev" />
+          <circle cx="828" cy="148" r="4.2" fill="currentColor" class="api-node-pulse-delay" />
+        </g>
+
+        <!-- Clean lava-crack lead-outs exiting past left & right card borders -->
+        <g stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" opacity="0.72">
+          <path d="M90 152 L54 144 L28 164 L0 158" stroke-width="1.8" stroke-dasharray="10 10" class="api-root-flow" />
+          <path d="M1032 152 L1068 144 L1094 164 L1120 158" stroke-width="1.8" stroke-dasharray="10 10" class="api-root-flow-rev" />
+        </g>
+      </svg>
+
+      <!-- CENTERED HUB FLOATING OVER THE BACKGROUND VECTOR SCENE (NO SIDE BOXES!) -->
+      <div class="absolute inset-x-0 bottom-0 z-40 flex flex-col items-center justify-end px-6 pb-8 text-center sm:pb-10">
+        <div class="relative flex items-center justify-center">
+          <!-- Outer rotating orbit ring -->
+          <svg class="api-lock-halo pointer-events-none absolute h-28 w-28" viewBox="0 0 112 112" fill="none" aria-hidden="true">
+            <circle cx="56" cy="56" r="50" stroke="currentColor" stroke-width="1.2" stroke-dasharray="9 9" class="api-orbit-slow" />
+            <circle cx="56" cy="56" r="39" stroke="currentColor" stroke-width="1" opacity="0.48" class="api-aura-breathe" />
+          </svg>
+
+          <!-- Glowing Globe Sphere with Lock Badge Overlaid -->
+          <div class="api-globe-hub relative z-10 flex h-16 w-16 items-center justify-center rounded-full">
+            <svg class="api-globe-svg h-11 w-11" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <circle cx="24" cy="24" r="19" opacity="0.92" />
+              <ellipse cx="24" cy="24" rx="8.5" ry="19" opacity="0.72" />
+              <line x1="5" y1="24" x2="43" y2="24" opacity="0.72" />
+              <path d="M8 14.5 C15 17.5, 33 17.5, 40 14.5" opacity="0.6" />
+              <path d="M8 33.5 C15 30.5, 33 30.5, 40 33.5" opacity="0.6" />
+            </svg>
+            <span class="api-globe-lock absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full">
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+            </span>
+          </div>
+        </div>
+
+        <h3 class="mt-4 text-xl font-bold tracking-tight text-white sm:text-2xl">Ready to Use in Your Projects</h3>
+        <span class="api-paid-pill mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[11px] font-medium">
+          <span class="h-1.5 w-1.5 rounded-full bg-rose-400 animate-pulse"></span>
+          Required paid plans
+        </span>
+
+        <button
+          type="button"
+          onclick={() => document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          class="api-unlock-btn mt-4 inline-flex cursor-pointer items-center gap-2 rounded-full px-8 py-2.5 text-sm font-semibold transition-all hover:-translate-y-0.5"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 9.9-1"></path>
+          </svg>
+          <span>Unlock</span>
+        </button>
+      </div>
+    </div>
+    </div>
+  </section>
+
+  <!-- ══════════ PRICING SECTION (3 PLANS) ══════════ -->
+  <section id="pricing" class="relative z-10 mx-auto max-w-6xl px-5 py-14">
+    <div class="mb-10 text-center">
+      <p class="text-[11px] font-mono font-semibold uppercase tracking-[0.2em] text-rose-300/85">Pricing</p>
+      <h2 class="mt-2 text-3xl font-bold tracking-tight text-white sm:text-4xl">Simple, Transparent Pricing</h2>
+      <p class="mx-auto mt-2.5 max-w-xl text-sm text-zinc-400">
+        Start free with <code class="font-mono text-rose-200">spoken-tts-25</code> and scale seamlessly as your audio workflow grows.
+      </p>
+    </div>
+
+    <div class="grid grid-cols-1 gap-5 md:grid-cols-3 md:items-stretch">
+      {#each pricingPlans as plan (plan.name)}
+        <div
+          class="pricing-card relative flex flex-col overflow-hidden rounded-3xl p-6 sm:p-7 {plan.featured ? 'pricing-card-featured' : ''}"
+        >
+          {#if plan.featured}
+            <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+            <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          {/if}
+
+          <div class="relative z-10 flex h-full flex-col">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-lg font-bold tracking-tight text-white">{plan.name}</h3>
+              {#if plan.badge}
+                <span class="rounded-full border border-rose-300/35 bg-rose-500/20 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-rose-100">
+                  {plan.badge}
+                </span>
+              {/if}
+            </div>
+
+            <p class="mt-1.5 text-xs text-zinc-400">{plan.tagline}</p>
+
+            <div class="mt-6 flex items-baseline gap-1">
+              <span class="text-4xl font-extrabold tracking-tight text-white">{plan.price}</span>
+              <span class="text-sm font-medium text-zinc-400">{plan.period}</span>
+            </div>
+
+            <ul class="mt-6 flex-1 space-y-3 text-sm text-zinc-300">
+              {#each plan.features as feat (feat)}
+                <li class="flex items-start gap-2.5">
+                  <svg class="mt-0.5 h-4 w-4 shrink-0 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <span class="leading-snug">{feat}</span>
+                </li>
+              {/each}
+            </ul>
+
+            <button
+              type="button"
+              onclick={() => {
+                if (plan.name === 'Enterprise') {
+                  supportOpen = true
+                } else {
+                  document.getElementById('api')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              }}
+              class="pricing-cta mt-7 w-full cursor-pointer rounded-full px-5 py-3 text-sm font-semibold transition-all {plan.featured ? 'pricing-cta-featured' : 'pricing-cta-default'}"
+            >
+              {plan.cta}
+            </button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </section>
+
+  <!-- ══════════ WHAT YOU CAN DO SHOWCASE (WITH ANIMATED VECTORS) ══════════ -->
+  <section id="what-you-can-do" class="relative z-10 mx-auto max-w-6xl px-5 pt-10 pb-8">
+    <div class="mb-8 text-center">
+      <p class="text-[11px] font-mono font-semibold uppercase tracking-[0.22em] text-rose-200">What You Can Do</p>
+      <h2 class="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">Create, Clone &amp; Stream Without Limits</h2>
+    </div>
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <!-- 01 -->
+      <div class="side-glass-card group relative overflow-hidden flex flex-col justify-between gap-5 rounded-3xl p-6 transition-all duration-200 hover:-translate-y-1 hover:border-rose-400/35">
+        <svg class="gen-bg-vector -right-4 -bottom-4 h-24 w-24" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <circle class="vec-aura-pulse" cx="50" cy="50" r="34" />
+          <circle class="vec-aura-pulse-delay" cx="50" cy="50" r="20" />
+        </svg>
+        <div class="relative z-10 flex items-center justify-between">
+          <span class="social-icon-box h-11 w-11 text-rose-200">
+            <svg class="relative z-10 h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+            </svg>
+          </span>
+          <span class="font-mono text-[11px] font-semibold text-zinc-500">01</span>
+        </div>
+        <div class="relative z-10 space-y-1.5">
+          <h3 class="text-sm font-semibold text-white">Clone Iconic Voices</h3>
+          <p class="text-xs leading-relaxed text-zinc-400">Clone voices like <strong class="font-semibold text-zinc-200">Obama, Elon Musk</strong> &amp; custom creators in seconds.</p>
+        </div>
+      </div>
+
+      <!-- 02 -->
+      <div class="side-glass-card group relative overflow-hidden flex flex-col justify-between gap-5 rounded-3xl p-6 transition-all duration-200 hover:-translate-y-1 hover:border-rose-400/35">
+        <svg class="gen-bg-vector -right-3 -bottom-3 h-24 w-24" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <circle class="vec-radar-pulse" cx="50" cy="54" r="24" />
+          <path d="M50 22v40m-14-14 14 14 14-14" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <div class="relative z-10 flex items-center justify-between">
+          <span class="social-icon-box h-11 w-11 text-rose-200">
+            <svg class="relative z-10 h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+          </span>
+          <span class="font-mono text-[11px] font-semibold text-zinc-500">02</span>
+        </div>
+        <div class="relative z-10 space-y-1.5">
+          <h3 class="text-sm font-semibold text-white">Download WAV Free</h3>
+          <p class="text-xs leading-relaxed text-zinc-400"><strong class="font-semibold text-zinc-200">Download WAV</strong> audio directly with zero cost and full quality.</p>
+        </div>
+      </div>
+
+      <!-- 03 -->
+      <div class="side-glass-card group relative overflow-hidden flex flex-col justify-between gap-5 rounded-3xl p-6 transition-all duration-200 hover:-translate-y-1 hover:border-rose-400/35">
+        <svg class="gen-bg-vector -right-4 -bottom-4 h-24 w-24" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+          <g class="vec-globe-spin">
+            <circle cx="50" cy="50" r="36" />
+            <ellipse cx="50" cy="50" rx="16" ry="36" />
+            <line x1="14" y1="50" x2="86" y2="50" />
+          </g>
+        </svg>
+        <div class="relative z-10 flex items-center justify-between">
+          <span class="social-icon-box h-11 w-11 text-rose-200">
+            <svg class="relative z-10 h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="21" x2="4" y2="14"></line>
+              <line x1="4" y1="10" x2="4" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="12"></line>
+              <line x1="12" y1="8" x2="12" y2="3"></line>
+              <line x1="20" y1="21" x2="20" y2="16"></line>
+              <line x1="20" y1="12" x2="20" y2="3"></line>
+            </svg>
+          </span>
+          <span class="font-mono text-[11px] font-semibold text-zinc-500">03</span>
+        </div>
+        <div class="relative z-10 space-y-1.5">
+          <h3 class="text-sm font-semibold text-white">Voice &amp; Pacing Control</h3>
+          <p class="text-xs leading-relaxed text-zinc-400"><strong class="font-semibold text-zinc-200">Choose voice path,</strong> language, region, speed &amp; pauses.</p>
+        </div>
+      </div>
+
+      <!-- 04 -->
+      <div class="side-glass-card group relative overflow-hidden flex flex-col justify-between gap-5 rounded-3xl p-6 transition-all duration-200 hover:-translate-y-1 hover:border-rose-400/35">
+        <svg class="gen-bg-vector right-2 bottom-2 h-14 w-28" viewBox="0 0 112 56" fill="currentColor" aria-hidden="true">
+          <rect class="vec-eq-bar" x="8" y="20" width="5" height="30" rx="2.5" style="animation-delay:0s;" />
+          <rect class="vec-eq-bar" x="22" y="10" width="5" height="40" rx="2.5" style="animation-delay:0.25s;" />
+          <rect class="vec-eq-bar" x="36" y="18" width="5" height="32" rx="2.5" style="animation-delay:0.5s;" />
+          <rect class="vec-eq-bar" x="50" y="6" width="5" height="44" rx="2.5" style="animation-delay:0.15s;" />
+          <rect class="vec-eq-bar" x="64" y="16" width="5" height="34" rx="2.5" style="animation-delay:0.65s;" />
+          <rect class="vec-eq-bar" x="78" y="12" width="5" height="38" rx="2.5" style="animation-delay:0.35s;" />
+          <rect class="vec-eq-bar" x="92" y="22" width="5" height="28" rx="2.5" style="animation-delay:0.8s;" />
+        </svg>
+        <div class="relative z-10 flex items-center justify-between">
+          <span class="social-icon-box h-11 w-11 text-rose-200">
+            <svg class="relative z-10 h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12h3l2-6 4 12 3-9 2 3h6"></path>
+            </svg>
+          </span>
+          <span class="font-mono text-[11px] font-semibold text-zinc-500">04</span>
+        </div>
+        <div class="relative z-10 space-y-1.5">
+          <h3 class="text-sm font-semibold text-white">Real-Time Live Stream</h3>
+          <p class="text-xs leading-relaxed text-zinc-400">Stream live audio chunks with ultra-low latency straight to your browser.</p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1439,5 +3550,195 @@
       © {new Date().getFullYear()} SpokenTTS · Built with Go + Svelte · Free Forever
     </div>
   </footer>
+
+  <!-- ══════════ STATIC LEFT-EDGE HALF-CIRCLE VERTICAL DOCK ══════════ -->
+  <aside
+    class="left-edge-dock fixed left-0 top-1/2 z-40 hidden -translate-y-1/2 flex-col gap-1.5 sm:flex {showLeftDock ? 'left-dock-visible' : 'left-dock-hidden'}"
+    aria-label="Vertical quick studio navigation"
+    aria-hidden={!showLeftDock}
+  >
+    <button
+      type="button"
+      onclick={() => handleBottomTab('clone')}
+      class="left-half-btn group relative flex cursor-pointer items-center overflow-hidden rounded-r-full py-3 pl-3.5 pr-4 {activeBottomTab === 'clone' ? 'left-half-btn-active' : ''}"
+      aria-label="Clone"
+    >
+      <div class="left-half-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <svg class="relative z-10 h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+        <path d="M12 19v3" />
+      </svg>
+      <span class="left-half-label relative z-10 text-xs font-semibold whitespace-nowrap">Clone</span>
+    </button>
+
+    <button
+      type="button"
+      onclick={() => handleBottomTab('generate')}
+      class="left-half-btn group relative flex cursor-pointer items-center overflow-hidden rounded-r-full py-3 pl-3.5 pr-4 {activeBottomTab === 'generate' ? 'left-half-btn-active' : ''}"
+      aria-label="Generate Speech"
+    >
+      <div class="left-half-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <svg class="relative z-10 h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 12v0M8 8v8M12 4v16M16 8v8M20 12v0" />
+      </svg>
+      <span class="left-half-label relative z-10 text-xs font-semibold whitespace-nowrap">Generate Speech</span>
+    </button>
+
+    <button
+      type="button"
+      onclick={() => handleBottomTab('stream')}
+      class="left-half-btn group relative flex cursor-pointer items-center overflow-hidden rounded-r-full py-3 pl-3.5 pr-4 {activeBottomTab === 'stream' ? 'left-half-btn-active' : ''}"
+      aria-label="Stream"
+    >
+      <div class="left-half-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <svg class="relative z-10 h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="2" fill="currentColor" />
+        <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49" />
+      </svg>
+      <span class="left-half-label relative z-10 text-xs font-semibold whitespace-nowrap">Stream</span>
+    </button>
+
+    <button
+      type="button"
+      onclick={() => handleBottomTab('api')}
+      class="left-half-btn group relative flex cursor-pointer items-center overflow-hidden rounded-r-full py-3 pl-3.5 pr-4 {activeBottomTab === 'api' ? 'left-half-btn-active' : ''}"
+      aria-label="Get API"
+    >
+      <div class="left-half-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <svg class="relative z-10 h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="7.5" cy="15.5" r="5.5" />
+        <path d="m21 2-9.6 9.6M15.5 7.5l3 3" />
+      </svg>
+      <span class="left-half-label relative z-10 text-xs font-semibold whitespace-nowrap">Get API</span>
+    </button>
+  </aside>
+
+  <!-- ══════════ FLOATING BOTTOM-RIGHT CONTACT SUPPORT / LIVE CHAT SHEET ══════════ -->
+  <div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
+    {#if supportOpen}
+      <section
+        class="support-sheet relative flex h-[560px] max-h-[calc(100vh-6.5rem)] w-[460px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-3xl"
+        aria-label="Contact Support live chat"
+      >
+        <!-- Exact plush felt table texture -->
+        <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <div class="support-sheet-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+
+        <!-- Header -->
+        <div class="support-sheet-header relative z-10 flex items-center justify-between px-4 py-3.5">
+          <div class="flex items-center gap-2.5">
+            <span class="relative flex h-2.5 w-2.5">
+              <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-70"></span>
+              <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+            </span>
+            <div class="leading-tight">
+              <h3 class="support-title text-sm font-bold text-white">Contact Support</h3>
+              <p class="support-sub text-[10px] font-medium text-rose-200/75">Live Chat</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={() => (supportOpen = false)}
+            class="support-close-btn flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors"
+            aria-label="Close support chat"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Messages thread -->
+        <div
+          bind:this={supportScrollEl}
+          class="support-messages relative z-10 flex flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3"
+        >
+          {#each supportMessages as msg (msg.id)}
+            <div class="flex flex-col {msg.from === 'user' ? 'items-end' : 'items-start'}">
+              <div
+                class="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed {msg.from === 'user' ? 'support-msg-user' : 'support-msg-bot'}"
+              >
+                <span class="relative z-10">{msg.text}</span>
+              </div>
+              <span class="support-time mt-1 px-1 text-[9.5px] font-mono opacity-60">{msg.time}</span>
+            </div>
+          {/each}
+
+          {#if supportMessages.length === 1}
+            <div class="mt-1 flex flex-wrap gap-1.5">
+              {#each ['Voice Cloning help', 'Audio download issue', 'Request a language'] as chip (chip)}
+                <button
+                  type="button"
+                  onclick={() => sendSupportMessage(chip)}
+                  class="support-chip cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-medium transition-colors"
+                >
+                  {chip}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <!-- Input bar (minimum 2 lines textarea) -->
+        <form
+          onsubmit={(e) => {
+            e.preventDefault()
+            sendSupportMessage()
+          }}
+          class="support-input-bar relative z-10 flex items-end gap-2.5 px-3.5 py-3"
+        >
+          <textarea
+            rows="2"
+            bind:value={supportDraft}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                sendSupportMessage()
+              }
+            }}
+            placeholder="Write a message..."
+            class="support-input min-h-[54px] max-h-[120px] min-w-0 flex-1 resize-none rounded-2xl px-3.5 py-2.5 text-sm leading-snug outline-none"
+            aria-label="Support message"
+          ></textarea>
+          <button
+            type="submit"
+            disabled={!supportDraft.trim()}
+            class="support-send-btn mb-0.5 flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+            aria-label="Send message"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m22 2-7 20-4-9-9-4 20-7z" />
+            </svg>
+          </button>
+        </form>
+      </section>
+    {/if}
+
+    <!-- Floating Trigger Button -->
+    <button
+      type="button"
+      onclick={() => (supportOpen = !supportOpen)}
+      class="support-fab relative flex h-13 w-13 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-transform hover:scale-105 active:scale-95"
+      aria-label={supportOpen ? 'Close Contact Support' : 'Open Contact Support'}
+      title="Contact Support"
+    >
+      <div class="support-sheet-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <span class="relative z-10 flex items-center justify-center">
+        {#if supportOpen}
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        {:else}
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+        {/if}
+      </span>
+      {#if !supportOpen}
+        <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
+      {/if}
+    </button>
+  </div>
   </div>
 </div>

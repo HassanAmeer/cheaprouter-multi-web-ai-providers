@@ -7,7 +7,7 @@ export interface SpokenTtsVoice {
 }
 
 export const SPOKEN_TTS_LANGUAGES: string[] = [
-  'ur', 'en', 'hi', 'ar', 'fa', 'bn', 'tr', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'zh', 'yue', 'ja', 'ko', 'cs', 'uk', 'id', 'pl', 'nl', 'vi', 'sv', 'th',
+  'en', 'ur', 'hi', 'ar', 'fa', 'bn', 'tr', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'zh', 'yue', 'ja', 'ko', 'cs', 'uk', 'id', 'pl', 'nl', 'vi', 'sv', 'th',
 ]
 
 export const SPOKEN_TTS_LANGUAGE_NAMES: Record<string, string> = {
@@ -36,6 +36,47 @@ export const SPOKEN_TTS_LANGUAGE_NAMES: Record<string, string> = {
   vi: 'Vietnamese',
   sv: 'Swedish',
   th: 'Thai',
+}
+
+export const SPOKEN_TTS_LANGUAGE_FLAGS: Record<string, string> = {
+  ur: '🇵🇰',
+  en: '🇺🇸',
+  hi: '🇮🇳',
+  ar: '🇸🇦',
+  fa: '🇮🇷',
+  bn: '🇧🇩',
+  tr: '🇹🇷',
+  fr: '🇫🇷',
+  de: '🇩🇪',
+  es: '🇪🇸',
+  it: '🇮🇹',
+  pt: '🇵🇹',
+  ru: '🇷🇺',
+  zh: '🇨🇳',
+  yue: '🇭🇰',
+  ja: '🇯🇵',
+  ko: '🇰🇷',
+  cs: '🇨🇿',
+  uk: '🇺🇦',
+  id: '🇮🇩',
+  pl: '🇵🇱',
+  nl: '🇳🇱',
+  vi: '🇻🇳',
+  sv: '🇸🇪',
+  th: '🇹🇭',
+}
+
+export const SPOKEN_TTS_REGION_FLAGS: Record<string, string> = {
+  'en-US': '🇺🇸',
+  'en-GB': '🇬🇧',
+  'en-AU': '🇦🇺',
+  'pt-BR': '🇧🇷',
+  'pt-PT': '🇵🇹',
+  'ar-MSA': '🌐',
+  'ar-EG': '🇪🇬',
+  'ar-LEV': '🇱🇧',
+  'ar-GLF': '🇸🇦',
+  'ar-MAG': '🇲🇦',
 }
 
 export const SPOKEN_TTS_REGION_NAMES: Record<string, string> = {
