@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 112" width="480" height="112" fill="none" role="img" aria-label="Cheap Voices">
+  <svg x="0" y="8" width="96" height="96" viewBox="0 0 512 512" fill="none">
+    <defs>
+    <!-- Glossy crimson-to-rose app tile -->
+    <linearGradient id="lg-tile" x1="44" y1="28" x2="462" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF8FA3" />
+      <stop offset="0.28" stop-color="#F43F5E" />
+      <stop offset="0.68" stop-color="#BE123C" />
+      <stop offset="1" stop-color="#4C0519" />
+    </linearGradient>
+    <radialGradient id="lg-tileLight" cx="0" cy="0" r="1" gradientTransform="translate(128 96) rotate(38) scale(390)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFD6DD" stop-opacity="0.6" />
+      <stop offset="0.55" stop-color="#FB7185" stop-opacity="0.12" />
+      <stop offset="1" stop-color="#FB7185" stop-opacity="0" />
+    </radialGradient>
+    <!-- Subtle emerald aurora rim from the hero art -->
+    <radialGradient id="lg-aurora" cx="0" cy="0" r="1" gradientTransform="translate(48 30) rotate(24) scale(240)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#34D399" stop-opacity="0.48" />
+      <stop offset="1" stop-color="#34D399" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="lg-gloss" x1="256" y1="0" x2="256" y2="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.42" />
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.08" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="lg-rim" x1="40" y1="20" x2="472" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.55" />
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.14" />
+      <stop offset="1" stop-color="#4C0519" stop-opacity="0.55" />
+    </linearGradient>
+
+    <!-- Brushed chrome microphone -->
+    <linearGradient id="lg-chrome" x1="204" y1="0" x2="308" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F8FAFC" />
+      <stop offset="0.28" stop-color="#FFFFFF" />
+      <stop offset="0.55" stop-color="#CBD5E1" />
+      <stop offset="0.82" stop-color="#94A3B8" />
+      <stop offset="1" stop-color="#E2E8F0" />
+    </linearGradient>
+    <linearGradient id="lg-chromeDark" x1="180" y1="0" x2="332" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E2E8F0" />
+      <stop offset="0.45" stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#94A3B8" />
+    </linearGradient>
+    <linearGradient id="lg-roseRing" x1="204" y1="0" x2="308" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FDA4AF" />
+      <stop offset="0.4" stop-color="#F43F5E" />
+      <stop offset="1" stop-color="#881337" />
+    </linearGradient>
+    <linearGradient id="lg-wave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#FFC8D2" />
+    </linearGradient>
+
+    <clipPath id="lg-tileClip">
+      <rect x="16" y="16" width="480" height="480" rx="112" />
+    </clipPath>
+    <clipPath id="lg-capsuleClip">
+      <rect x="206" y="112" width="100" height="176" rx="50" />
+    </clipPath>
+
+    <filter id="lg-neon" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="7" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <filter id="lg-drop" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#3B0710" flood-opacity="0.5" />
+    </filter>
+  </defs>
+
+  <g clip-path="url(#lg-tileClip)">
+    <!-- Tile body -->
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#lg-tile)" />
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#lg-tileLight)" />
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#lg-aurora)" />
+
+    <!-- Glowing sound-wave arcs flanking the mic -->
+    <g filter="url(#lg-neon)" stroke="url(#lg-wave)" stroke-linecap="round" fill="none">
+      <path d="M174 214c-22 22-22 62 0 84" stroke-width="14" opacity="0.95" />
+      <path d="M138 184c-42 42-42 102 0 144" stroke-width="12" opacity="0.62" />
+      <path d="M338 214c22 22 22 62 0 84" stroke-width="14" opacity="0.95" />
+      <path d="M374 184c42 42 42 102 0 144" stroke-width="12" opacity="0.62" />
+    </g>
+
+    <!-- Studio condenser microphone -->
+    <g filter="url(#lg-drop)">
+      <!-- Capsule body -->
+      <rect x="206" y="112" width="100" height="176" rx="50" fill="url(#lg-chrome)" />
+      <g clip-path="url(#lg-capsuleClip)" stroke="#881337" stroke-opacity="0.45" stroke-width="5">
+        <path d="M200 154h112M200 178h112M200 202h112M200 226h112M200 250h112" />
+        <!-- Vertical specular shine -->
+        <rect x="222" y="112" width="24" height="176" fill="#FFFFFF" fill-opacity="0.45" stroke="none" />
+      </g>
+      <!-- Capsule outline + red metallic band -->
+      <rect x="206" y="112" width="100" height="176" rx="50" stroke="#881337" stroke-opacity="0.55" stroke-width="5" />
+      <rect x="208" y="256" width="96" height="30" rx="12" fill="url(#lg-roseRing)" />
+      <path d="M214 262h84" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round" />
+
+      <!-- U-shaped yoke cradle -->
+      <path d="M174 256v52c0 40 36 72 82 72s82-32 82-72v-52" stroke="url(#lg-chromeDark)" stroke-width="20" stroke-linecap="round" />
+      <path d="M174 256v52c0 40 36 72 82 72s82-32 82-72v-52" stroke="#881337" stroke-opacity="0.28" stroke-width="3" stroke-linecap="round" />
+      <!-- Stand + base -->
+      <path d="M256 380v42" stroke="url(#lg-chromeDark)" stroke-width="20" stroke-linecap="round" />
+      <rect x="192" y="416" width="128" height="22" rx="11" fill="url(#lg-chromeDark)" />
+      <path d="M206 422h100" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="4" stroke-linecap="round" />
+    </g>
+
+    <!-- Top sheen + inner bevel -->
+    <rect x="16" y="16" width="480" height="240" rx="112" fill="url(#lg-gloss)" />
+    <rect x="24" y="24" width="464" height="464" rx="106" stroke="url(#lg-rim)" stroke-width="5" />
+  </g>
+  </svg>
+  <text x="118" y="73" font-family="Inter, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="50" font-weight="800" letter-spacing="-1.8" fill="#FFFFFF">Cheap <tspan fill="url(#lg-wordGrad)">Voices</tspan></text>
+  <defs>
+    <linearGradient id="lg-wordGrad" x1="250" y1="30" x2="250" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FDA4AF" />
+      <stop offset="0.55" stop-color="#FB7185" />
+      <stop offset="1" stop-color="#E11D48" />
+    </linearGradient>
+  </defs>
+</svg>
