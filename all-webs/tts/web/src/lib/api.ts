@@ -33,6 +33,7 @@ export interface ApiKeyItem {
   scope: 'all' | 'tts' | 'stt'
   status: string
   last_used_at: string | null
+  expires_at?: string | null
   created_at: string
   raw_key?: string
 }
@@ -58,29 +59,68 @@ export interface ContactMessageItem {
   email: string
   subject: string
   message: string
+  image_url?: string | null
+  sender_role?: 'user' | 'admin'
   status: 'open' | 'resolved'
   created_at: string
 }
 
-const TOKEN_KEY = 'spoken_tts_auth_token'
+export type SessionScope = 'user' | 'admin'
 
-export function getStoredToken(): string {
+const USER_TOKEN_KEY = 'spoken_tts_user_token'
+const ADMIN_TOKEN_KEY = 'spoken_tts_admin_token'
+const LEGACY_TOKEN_KEY = 'spoken_tts_auth_token'
+
+function tokenKeyFor(scope: SessionScope): string {
+  return scope === 'admin' ? ADMIN_TOKEN_KEY : USER_TOKEN_KEY
+}
+
+export function getStoredToken(scope: SessionScope = 'user'): string {
   try {
-    return localStorage.getItem(TOKEN_KEY) || ''
+    const val = localStorage.getItem(tokenKeyFor(scope)) || ''
+    if (!val && scope === 'user') {
+      return localStorage.getItem(LEGACY_TOKEN_KEY) || ''
+    }
+    return val
   } catch {
     return ''
   }
 }
 
-export function setStoredToken(token: string) {
+export function setStoredToken(token: string, scope: SessionScope = 'user') {
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token)
-    else localStorage.removeItem(TOKEN_KEY)
+    const key = tokenKeyFor(scope)
+    if (token) localStorage.setItem(key, token)
+    else localStorage.removeItem(key)
+    if (scope === 'user') localStorage.removeItem(LEGACY_TOKEN_KEY)
   } catch {}
 }
 
-export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken()
+export function inferScope(path: string): SessionScope {
+  return path.startsWith('/api/admin') ? 'admin' : 'user'
+}
+
+export async function uploadChatImage(file: File, scope: SessionScope = 'user'): Promise<string> {
+  const token = getStoredToken(scope)
+  const fd = new FormData()
+  fd.append('file', file)
+  const headers = new Headers()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch('/api/uploads/chat-image', {
+    method: 'POST',
+    headers,
+    body: fd,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Upload failed (${res.status})`)
+  }
+  return String(data.url || '')
+}
+
+export async function apiFetch<T = any>(path: string, init: RequestInit = {}, scope?: SessionScope): Promise<T> {
+  const resolvedScope = scope ?? inferScope(path)
+  const token = getStoredToken(resolvedScope)
   const headers = new Headers(init.headers || {})
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json')

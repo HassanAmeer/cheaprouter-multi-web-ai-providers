@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
-  import { apiFetch, setStoredToken, type UserProfile } from '../lib/api'
-  import Logo from './Logo.svelte'
+  import { apiFetch, setStoredToken, type UserProfile } from '../../lib/api'
+  import Logo from '../../components/Logo.svelte'
 
   let {
     theme = 'dark',

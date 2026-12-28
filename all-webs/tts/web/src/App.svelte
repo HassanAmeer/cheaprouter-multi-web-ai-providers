@@ -10,77 +10,184 @@
     SPOKEN_TTS_SAMPLE_TEXTS,
     SPOKEN_TTS_STREAM_CHUNK_OPTIONS,
   } from './lib/spokenTtsCatalog'
-  import { apiFetch, getStoredToken, setStoredToken, type UserProfile } from './lib/api'
+  import { apiFetch, getStoredToken, setStoredToken, uploadChatImage, type UserProfile } from './lib/api'
   import ContactSheet from './components/ContactSheet.svelte'
-  import AuthPage from './components/AuthPage.svelte'
+  import AuthPage from './pages/landing/AuthPage.svelte'
   import Logo from './components/Logo.svelte'
-  import UserDashboard from './components/UserDashboard.svelte'
-  import AdminDashboard from './components/AdminDashboard.svelte'
+  import UserDashboard from './pages/user/UserDashboard.svelte'
+  import AdminDashboard from './pages/admin/AdminDashboard.svelte'
+  import AdminLoginPage from './pages/admin/AdminLoginPage.svelte'
+  import ApiDocsPage from './pages/landing/ApiDocsPage.svelte'
 
-  // ── Auth, Dashboards & Right-Side Contact Sheet ─────────────────
+  // ── Isolated User & Admin Sessions + Path-Based Routing ──────────
+  type AppView = 'home' | 'auth' | 'dashboard' | 'admin-login' | 'admin' | 'docs'
   let currentUser = $state<UserProfile | null>(null)
-  let appView = $state<'home' | 'auth' | 'dashboard' | 'admin'>('home')
+  let currentAdmin = $state<UserProfile | null>(null)
+  let appView = $state<AppView>('home')
   let authMode = $state<'login' | 'register'>('login')
+  let docsEngine = $state<'tts' | 'stt'>('tts')
+  let docsReturnView = $state<'home' | 'dashboard' | 'admin'>('home')
   let contactSheetOpen = $state(false)
 
-  function openAuth(mode: 'login' | 'register' = 'login') {
+  function pushPath(path: string, replace = false) {
+    try {
+      const current = window.location.pathname
+      if (current !== path || window.location.hash) {
+        if (replace) history.replaceState(null, '', path)
+        else history.pushState(null, '', path)
+      }
+    } catch {}
+  }
+
+  function openDocs(engine: 'tts' | 'stt' = 'tts', fromView?: 'home' | 'dashboard' | 'admin') {
+    docsEngine = engine
+    docsReturnView = fromView ?? (appView === 'dashboard' || appView === 'admin' ? appView : 'home')
+    appView = 'docs'
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    pushPath(engine === 'stt' ? '/docs/stt' : '/docs')
+  }
+
+  function openAuth(mode: 'login' | 'register' = 'login', replace = false) {
     authMode = mode
     appView = 'auth'
     window.scrollTo({ top: 0, behavior: 'smooth' })
-    try { history.replaceState(null, '', mode === 'register' ? '#signup' : '#login') } catch {}
+    pushPath(mode === 'register' ? '/signup' : '/login', replace)
   }
 
-  function openView(next: 'home' | 'auth' | 'dashboard' | 'admin') {
+  function openAdminLogin(replace = false) {
+    appView = 'admin-login'
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    pushPath('/admin/login', replace)
+  }
+
+  function openView(next: AppView, replace = false) {
     if (next === 'dashboard' && !currentUser) {
-      openAuth('login')
+      openAuth('login', replace)
       return
     }
-    if (next === 'admin' && currentUser?.role !== 'admin') {
-      openAuth('login')
+    if (next === 'admin' && !currentAdmin) {
+      openAdminLogin(replace)
       return
     }
     appView = next
     window.scrollTo({ top: 0, behavior: 'smooth' })
-    try {
-      const targetHash = next === 'home' ? '#' : `#${next}`
-      if (window.location.hash !== targetHash) history.replaceState(null, '', targetHash)
-    } catch {}
+    const pathMap: Record<AppView, string> = {
+      home: '/',
+      auth: authMode === 'register' ? '/signup' : '/login',
+      dashboard: '/dashboard',
+      'admin-login': '/admin/login',
+      admin: '/admin',
+      docs: docsEngine === 'stt' ? '/docs/stt' : '/docs',
+    }
+    pushPath(pathMap[next], replace)
   }
 
   async function handleLogout() {
-    try { await apiFetch('/api/auth/logout', { method: 'POST' }) } catch {}
-    setStoredToken('')
+    try { await apiFetch('/api/auth/logout', { method: 'POST' }, 'user') } catch {}
+    setStoredToken('', 'user')
     currentUser = null
-    appView = 'home'
-    try { history.replaceState(null, '', '#') } catch {}
+    if (appView === 'dashboard') openView('home', true)
+  }
+
+  async function handleAdminLogout() {
+    try { await apiFetch('/api/admin/auth/logout', { method: 'POST' }, 'admin') } catch {}
+    setStoredToken('', 'admin')
+    currentAdmin = null
+    if (appView === 'admin') openAdminLogin(true)
   }
 
   function handleAuthenticated(u: UserProfile) {
     currentUser = u
-    appView = u.role === 'admin' ? 'admin' : 'dashboard'
-    try { history.replaceState(null, '', `#${appView}`) } catch {}
+    appView = 'dashboard'
+    pushPath('/dashboard', true)
+  }
+
+  function handleAdminAuthenticated(admin: UserProfile) {
+    currentAdmin = admin
+    appView = 'admin'
+    pushPath('/admin', true)
+  }
+
+  function syncRouteFromLocation() {
+    const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/'
+    const hash = window.location.hash
+
+    if (pathname === '/admin/login' || hash === '#admin-login') {
+      appView = currentAdmin ? 'admin' : 'admin-login'
+      if (currentAdmin) pushPath('/admin', true)
+      return
+    }
+    if (pathname === '/admin' || pathname.startsWith('/admin/') || hash === '#admin') {
+      if (currentAdmin) appView = 'admin'
+      else openAdminLogin(true)
+      return
+    }
+    if (pathname === '/dashboard' || pathname.startsWith('/dashboard/') || hash === '#dashboard') {
+      if (currentUser) appView = 'dashboard'
+      else openAuth('login', true)
+      return
+    }
+    if (pathname === '/login' || pathname === '/auth' || hash === '#login' || hash === '#auth') {
+      authMode = 'login'
+      appView = 'auth'
+      return
+    }
+    if (pathname === '/signup' || pathname === '/register' || hash === '#signup' || hash === '#register') {
+      authMode = 'register'
+      appView = 'auth'
+      return
+    }
+    if (pathname === '/docs/stt' || hash === '#docs-stt') {
+      docsEngine = 'stt'
+      appView = 'docs'
+      return
+    }
+    if (pathname === '/docs' || pathname === '/docs/tts' || hash === '#docs' || hash === '#docs-tts') {
+      docsEngine = 'tts'
+      appView = 'docs'
+      return
+    }
+    appView = 'home'
   }
 
   onMount(async () => {
+    const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/'
     const hash = window.location.hash
-    if (hash === '#login' || hash === '#auth') {
-      authMode = 'login'
-      appView = 'auth'
-    } else if (hash === '#signup' || hash === '#register') {
-      authMode = 'register'
-      appView = 'auth'
+
+    // Restore BOTH isolated sessions independently so user & admin can be logged in simultaneously
+    const userToken = getStoredToken('user')
+    const adminToken = getStoredToken('admin')
+
+    await Promise.all([
+      userToken
+        ? apiFetch<{ user: UserProfile }>('/api/auth/me', {}, 'user')
+            .then((res) => { currentUser = res.user })
+            .catch(() => { setStoredToken('', 'user'); currentUser = null })
+        : Promise.resolve(),
+      adminToken
+        ? apiFetch<{ user: UserProfile }>('/api/admin/auth/me', {}, 'admin')
+            .then((res) => { currentAdmin = res.user })
+            .catch(() => { setStoredToken('', 'admin'); currentAdmin = null })
+        : Promise.resolve(),
+    ])
+
+    // Initial route resolution with strict session guards
+    if (pathname === '/admin/login' || hash === '#admin-login') {
+      appView = currentAdmin ? 'admin' : 'admin-login'
+      if (currentAdmin) pushPath('/admin', true)
+    } else if (pathname === '/admin' || pathname.startsWith('/admin/') || hash === '#admin') {
+      if (currentAdmin) appView = 'admin'
+      else openAdminLogin(true)
+    } else if (pathname === '/dashboard' || pathname.startsWith('/dashboard/') || hash === '#dashboard') {
+      if (currentUser) appView = 'dashboard'
+      else openAuth('login', true)
+    } else {
+      syncRouteFromLocation()
     }
-    const token = getStoredToken()
-    if (token) {
-      try {
-        const res = await apiFetch<{ user: UserProfile }>('/api/auth/me')
-        currentUser = res.user
-        if (hash === '#admin' && res.user.role === 'admin') appView = 'admin'
-        else if (hash === '#dashboard') appView = 'dashboard'
-      } catch {
-        setStoredToken('')
-      }
-    }
+
+    const onPop = () => syncRouteFromLocation()
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   })
 
   interface ClonedVoiceItem {
@@ -515,18 +622,77 @@ ${selectedApiEndpoint.snippet}`
   }
 
   // ── Floating Bottom-Right Contact Support / Live Chat Sheet ──────
-  type SupportMsg = { id: number; from: 'user' | 'support'; text: string; time: string }
+  type SupportMsg = { id: string | number; from: 'user' | 'support'; text: string; imageUrl?: string | null; time: string }
   let supportOpen = $state(false)
   let supportDraft = $state('')
+  let supportImageFile = $state<File | null>(null)
+  let supportImagePreview = $state('')
+  let supportUploading = $state(false)
+  let supportLightboxUrl = $state('')
+  let supportFileInputEl = $state<HTMLInputElement | null>(null)
   let supportScrollEl = $state<HTMLDivElement | null>(null)
   let supportMessages = $state<SupportMsg[]>([
     {
       id: 1,
       from: 'support',
-      text: 'Hi! Need help with Voice Cloning, languages, or audio export? Drop your message here.',
+      text: 'Hi! Need help with Voice Cloning, languages, or audio export? Drop a message or screenshot here.',
       time: 'Now',
     },
   ])
+
+  function pickSupportImage(e: Event) {
+    const input = e.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    if (!file.type.startsWith('image/')) return
+    if (supportImagePreview) {
+      try { URL.revokeObjectURL(supportImagePreview) } catch {}
+    }
+    supportImageFile = file
+    supportImagePreview = URL.createObjectURL(file)
+    input.value = ''
+  }
+
+  function clearSupportImage() {
+    if (supportImagePreview) {
+      try { URL.revokeObjectURL(supportImagePreview) } catch {}
+    }
+    supportImageFile = null
+    supportImagePreview = ''
+  }
+
+  async function syncSupportMessages() {
+    if (!currentUser) return
+    try {
+      const res = await apiFetch<{ messages: Array<{ id: string; message: string; image_url?: string | null; sender_role?: string; created_at: string }> }>('/api/contact/my')
+      if (Array.isArray(res.messages) && res.messages.length > 0) {
+        const mapped: SupportMsg[] = res.messages.map((m) => ({
+          id: m.id,
+          from: m.sender_role === 'admin' ? 'support' : 'user',
+          text: m.message || '',
+          imageUrl: m.image_url || null,
+          time: (() => {
+            try { return new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) } catch { return 'Now' }
+          })(),
+        }))
+        supportMessages = [
+          {
+            id: 'welcome',
+            from: 'support',
+            text: 'Hi! Need help with Voice Cloning, languages, or audio export? Drop a message or screenshot here.',
+            time: '',
+          },
+          ...mapped,
+        ]
+      }
+    } catch {}
+  }
+
+  $effect(() => {
+    if (supportOpen && currentUser) {
+      void syncSupportMessages()
+    }
+  })
 
   function nowTimeLabel(): string {
     try {
@@ -548,7 +714,8 @@ ${selectedApiEndpoint.snippet}`
 
   async function sendSupportMessage(preset?: string) {
     const content = (preset ?? supportDraft).trim()
-    if (!content) return
+    const pendingFile = preset ? null : supportImageFile
+    if (!content && !pendingFile) return
 
     // Save draft to localStorage & redirect to login if user is not authenticated
     if (!currentUser) {
@@ -559,16 +726,22 @@ ${selectedApiEndpoint.snippet}`
       return
     }
 
-    const next: SupportMsg[] = [
-      ...supportMessages,
-      { id: Date.now(), from: 'user', text: content, time: nowTimeLabel() },
-    ]
-    supportMessages = next
-    supportDraft = ''
-    saveSupportDraft('')
-    try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(next.slice(-40))) } catch {}
-
+    supportUploading = true
+    let uploadedUrl: string | null = null
     try {
+      if (pendingFile) {
+        uploadedUrl = await uploadChatImage(pendingFile)
+      }
+      const next: SupportMsg[] = [
+        ...supportMessages,
+        { id: Date.now(), from: 'user', text: content, imageUrl: uploadedUrl, time: nowTimeLabel() },
+      ]
+      supportMessages = next
+      supportDraft = ''
+      saveSupportDraft('')
+      clearSupportImage()
+      try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(next.slice(-40))) } catch {}
+
       await apiFetch('/api/contact', {
         method: 'POST',
         body: JSON.stringify({
@@ -576,26 +749,21 @@ ${selectedApiEndpoint.snippet}`
           email: currentUser.email,
           subject: 'Live Support Chat',
           message: content,
+          image_url: uploadedUrl,
           account_id: currentUser.id,
         }),
       })
-      const ack: SupportMsg = {
-        id: Date.now() + 1,
-        from: 'support',
-        text: 'Thanks! Your message has been received and linked to your account. Our support team will reply shortly.',
-        time: nowTimeLabel(),
-      }
-      supportMessages = [...supportMessages, ack]
-      try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(supportMessages.slice(-40))) } catch {}
+      void syncSupportMessages()
     } catch {
       const ack: SupportMsg = {
         id: Date.now() + 1,
         from: 'support',
-        text: 'Saved locally — our support team will reply once connected.',
+        text: 'Could not upload/send right now. Please try again.',
         time: nowTimeLabel(),
       }
       supportMessages = [...supportMessages, ack]
-      try { localStorage.setItem('spoken_tts_support_chat', JSON.stringify(supportMessages.slice(-40))) } catch {}
+    } finally {
+      supportUploading = false
     }
   }
 
@@ -1199,6 +1367,24 @@ ${selectedApiEndpoint.snippet}`
     onAuthenticated={handleAuthenticated}
     onBackHome={() => openView('home')}
   />
+{:else if appView === 'admin-login'}
+  <AdminLoginPage
+    {theme}
+    onAuthenticated={handleAdminAuthenticated}
+    onBackHome={() => openView('home')}
+  />
+{:else if appView === 'docs'}
+  <ApiDocsPage
+    {theme}
+    user={currentUser}
+    initialEngine={docsEngine}
+    backLabel={docsReturnView === 'dashboard' ? '← Dashboard' : docsReturnView === 'admin' ? '← Admin' : '← Studio'}
+    onToggleTheme={toggleTheme}
+    onBackHome={() => openView(docsReturnView)}
+    onOpenAuth={openAuth}
+    onOpenDashboard={() => openView(docsReturnView === 'admin' && currentAdmin ? 'admin' : 'dashboard')}
+    onOpenContact={() => (supportOpen = true)}
+  />
 {:else if appView === 'dashboard' && currentUser}
   <UserDashboard
     user={currentUser}
@@ -1207,12 +1393,13 @@ ${selectedApiEndpoint.snippet}`
     onLogout={handleLogout}
     onBackHome={() => openView('home')}
     onOpenContact={() => (supportOpen = true)}
+    onOpenDocs={(eng) => openDocs(eng || 'tts', 'dashboard')}
   />
-{:else if appView === 'admin' && currentUser?.role === 'admin'}
+{:else if appView === 'admin' && currentAdmin}
   <AdminDashboard
-    admin={currentUser}
+    admin={currentAdmin}
     {theme}
-    onLogout={handleLogout}
+    onLogout={handleAdminLogout}
     onBackHome={() => openView('home')}
   />
 {:else}
@@ -1228,7 +1415,11 @@ ${selectedApiEndpoint.snippet}`
           <Logo size="md" {theme} />
         </a>
         <nav class="hidden items-center gap-5 text-sm font-medium text-white/80 md:flex">
-          <a href="#api" class="hover:text-rose-300 transition-colors">API Docs</a>
+          <button
+            type="button"
+            onclick={() => openDocs('tts', 'home')}
+            class="cursor-pointer hover:text-rose-300 transition-colors"
+          >API Docs</button>
           <a href="#step-generate" onclick={() => { sttLangOpen = false }} class="hover:text-rose-300 transition-colors">STT</a>
           <a href="#step-generate" class="hover:text-rose-300 transition-colors">TTS</a>
           <a href="#cloning" class="hover:text-rose-300 transition-colors">Clone</a>
@@ -3895,9 +4086,22 @@ ${selectedApiEndpoint.snippet}`
             <div
               class="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed {msg.from === 'user' ? 'support-msg-user' : 'support-msg-bot'}"
             >
-              <span class="relative z-10">{msg.text}</span>
+              {#if msg.imageUrl}
+                <button
+                  type="button"
+                  onclick={() => (supportLightboxUrl = msg.imageUrl || '')}
+                  class="relative z-10 block cursor-zoom-in overflow-hidden rounded-xl border border-white/15 {msg.text ? 'mb-2' : ''}"
+                >
+                  <img src={msg.imageUrl} alt="Chat attachment" class="max-h-48 w-auto max-w-full rounded-xl object-cover" />
+                </button>
+              {/if}
+              {#if msg.text}
+                <span class="relative z-10">{msg.text}</span>
+              {/if}
             </div>
-            <span class="support-time mt-1 px-1 text-[9.5px] font-mono opacity-60">{msg.time}</span>
+            {#if msg.time}
+              <span class="support-time mt-1 px-1 text-[9.5px] font-mono opacity-60">{msg.time}</span>
+            {/if}
           </div>
         {/each}
 
@@ -3916,37 +4120,81 @@ ${selectedApiEndpoint.snippet}`
         {/if}
       </div>
 
-      <!-- Input bar (minimum 2 lines textarea, auto-saved to localStorage) -->
+      <!-- Image attachment preview strip -->
+      {#if supportImagePreview}
+        <div class="relative z-10 flex items-center gap-3 border-t border-white/10 bg-black/45 px-4 py-2">
+          <img src={supportImagePreview} alt="Selected preview" class="h-12 w-12 rounded-lg border border-white/20 object-cover" />
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-xs font-medium text-white">{supportImageFile?.name || 'Image attached'}</div>
+            <div class="text-[10px] opacity-60">Ready to send</div>
+          </div>
+          <button
+            type="button"
+            onclick={clearSupportImage}
+            aria-label="Remove image"
+            class="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-white/10 text-xs text-white hover:bg-rose-500/40"
+          >
+            ✕
+          </button>
+        </div>
+      {/if}
+
+      <!-- Input bar (image & send icon buttons INSIDE the input field) -->
       <form
         onsubmit={(e) => {
           e.preventDefault()
           sendSupportMessage()
         }}
-        class="support-input-bar relative z-10 flex items-end gap-2.5 px-3.5 py-3"
+        class="support-input-bar relative z-10 px-3.5 py-3"
       >
-        <textarea
-          rows="2"
-          bind:value={supportDraft}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              sendSupportMessage()
-            }
-          }}
-          placeholder={currentUser ? 'Write a message...' : 'Write a message (draft auto-saved)...'}
-          class="support-input min-h-[54px] max-h-[120px] min-w-0 flex-1 resize-none rounded-2xl px-3.5 py-2.5 text-sm leading-snug outline-none"
-          aria-label="Support message"
-        ></textarea>
-        <button
-          type="submit"
-          disabled={!supportDraft.trim()}
-          class="support-send-btn mb-0.5 flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
-          aria-label="Send message"
-        >
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m22 2-7 20-4-9-9-4 20-7z" />
-          </svg>
-        </button>
+        <input
+          bind:this={supportFileInputEl}
+          type="file"
+          accept="image/*"
+          onchange={pickSupportImage}
+          class="hidden"
+        />
+        <div class="support-input-wrap flex items-center gap-1.5 rounded-2xl px-2 py-1.5">
+          <button
+            type="button"
+            onclick={() => supportFileInputEl?.click()}
+            disabled={supportUploading}
+            class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-rose-200 transition-colors hover:bg-rose-500/15 hover:text-rose-100 disabled:opacity-45"
+            aria-label="Attach image"
+            title="Attach image"
+          >
+            <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <path d="m21 15-5-5L5 21" />
+            </svg>
+          </button>
+
+          <textarea
+            rows="1"
+            bind:value={supportDraft}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                sendSupportMessage()
+              }
+            }}
+            placeholder={currentUser ? 'Write a message...' : 'Write a message (draft auto-saved)...'}
+            class="support-input min-h-[38px] max-h-[110px] min-w-0 flex-1 resize-none px-1.5 py-2 text-sm leading-snug"
+            aria-label="Support message"
+          ></textarea>
+
+          <button
+            type="submit"
+            disabled={supportUploading || (!supportDraft.trim() && !supportImageFile)}
+            class="support-send-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+            aria-label="Send message"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m22 2-7 20-4-9-9-4 20-7z" />
+            </svg>
+          </button>
+        </div>
       </form>
     </section>
   {/if}
@@ -3974,4 +4222,18 @@ ${selectedApiEndpoint.snippet}`
     <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
   </button>
 </div>
+
+{#if supportLightboxUrl}
+  <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Image preview">
+    <button
+      type="button"
+      onclick={() => (supportLightboxUrl = '')}
+      aria-label="Close image preview"
+      class="fixed top-5 right-5 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-black/70 text-lg text-white hover:bg-white/20"
+    >
+      ✕
+    </button>
+    <img src={supportLightboxUrl} alt="Full attachment preview" class="max-h-[88vh] max-w-[92vw] rounded-2xl border border-white/20 object-contain shadow-2xl" />
+  </div>
+{/if}
 </div>
