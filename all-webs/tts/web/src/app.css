@@ -10,9 +10,43 @@ body {
   margin: 0;
   padding: 0;
   width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   scroll-behavior: smooth;
   background-color: #000000;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(161, 161, 170, 0.34) #070708;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track {
+  background: #070708;
+}
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.45);
+  border-radius: 999px;
+  border: 2px solid #070708;
+}
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 170, 0.72);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-track {
+  background: #f4f4f5;
+}
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.38);
+  border-radius: 999px;
+  border: 2px solid #f4f4f5;
+}
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(82, 82, 91, 0.65);
 }
 
 /* Full-bleed Hero — Crimson / Red Theme (no image regeneration needed) */

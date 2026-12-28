@@ -14,6 +14,7 @@
   let {
     user,
     theme = 'dark',
+    initialTab = 'analytics',
     onUserUpdate,
     onLogout,
     onBackHome,
@@ -22,6 +23,7 @@
   }: {
     user: UserProfile
     theme: 'dark' | 'light'
+    initialTab?: 'analytics' | 'profile' | 'keys' | 'plans' | 'docs'
     onUserUpdate: (u: UserProfile) => void
     onLogout: () => void
     onBackHome: () => void
@@ -31,6 +33,9 @@
 
   type Tab = 'analytics' | 'profile' | 'keys' | 'plans' | 'docs'
   let activeTab = $state<Tab>('analytics')
+  $effect(() => {
+    if (initialTab) activeTab = initialTab
+  })
   let mobileMenuOpen = $state(false)
 
   // Analytics state
@@ -266,11 +271,108 @@
   const maxDaily = $derived(Math.max(100, ...daily.map((d) => d.chars)))
   const quotaPct = $derived(Math.min(100, Math.round((summary.chars_used / Math.max(1, summary.chars_limit)) * 100)))
 
+  // ── Flagship Mascot-Dark Chart State & Derived Geometry ──────────
+  let hoveredChartIdx = $state<number | null>(null)
+
+  function shortDayLabel(iso: string): string {
+    try {
+      const d = new Date(`${iso}T00:00:00Z`)
+      return d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })
+    } catch {
+      return iso.slice(5)
+    }
+  }
+
+  const dailySeries = $derived(
+    daily.map((d) => ({ date: d.date, label: shortDayLabel(d.date), value: Number(d.chars || 0) })),
+  )
+  const chartTotalVal = $derived(dailySeries.reduce((sum, p) => sum + p.value, 0))
+  const chartPeakVal = $derived(Math.max(0, ...dailySeries.map((p) => p.value)))
+  const chartAvgVal = $derived(Math.round(chartTotalVal / Math.max(1, dailySeries.length)))
+  const chartScaleMax = $derived(Math.max(1, chartPeakVal))
+
+  const chartGeometry = $derived.by(() => {
+    const w = 640
+    const h = 210
+    const padL = 48
+    const padR = 18
+    const padT = 18
+    const padB = 34
+    const plotW = w - padL - padR
+    const plotH = h - padT - padB
+    const n = Math.max(1, dailySeries.length)
+    const step = n > 1 ? plotW / (n - 1) : 0
+    const barW = Math.min(28, plotW / (n * 1.9))
+
+    const pts = dailySeries.map((d, i) => {
+      const x = padL + (n > 1 ? i * step : plotW / 2)
+      const ratio = chartPeakVal > 0 ? d.value / chartScaleMax : 0
+      const y = padT + plotH - ratio * plotH
+      const barH = Math.max(d.value > 0 ? 4 : 0, ratio * plotH)
+      return { ...d, x, y, barH, barX: x - barW / 2, barW }
+    })
+
+    let linePath = ''
+    if (pts.length > 0) {
+      linePath = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
+      for (let i = 1; i < pts.length; i++) {
+        const p0 = pts[i - 1]
+        const p1 = pts[i]
+        const cx = ((p0.x + p1.x) / 2).toFixed(1)
+        linePath += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`
+      }
+    }
+
+    const baseY = padT + plotH
+    const areaPath =
+      pts.length > 0
+        ? `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
+        : ''
+
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+      y: padT + plotH - t * plotH,
+      label: chartPeakVal > 0 ? fmtNumber(Math.round(chartScaleMax * t)) : t === 0 ? '0' : '',
+    }))
+
+    return { w, h, padL, padR, padT, padB, baseY, pts, linePath, areaPath, ticks }
+  })
+
+  const hoveredTip = $derived.by(() => {
+    if (hoveredChartIdx === null) return null
+    const tip = chartGeometry.pts[hoveredChartIdx]
+    if (!tip) return null
+    const tx = Math.min(chartGeometry.w - 118, Math.max(chartGeometry.padL, tip.x - 54))
+    const ty = Math.max(4, tip.y - 48)
+    return { ...tip, tx, ty }
+  })
+
+  const userEngineBreakdown = $derived.by(() => {
+    const items = [
+      { key: 'tts', label: 'Text-to-Speech', color: isLight ? '#18181b' : '#fafafa', trackCls: isLight ? 'bg-zinc-900' : 'bg-[#fafafa]' },
+      { key: 'stt', label: 'Speech-to-Text', color: isLight ? '#be123c' : '#fda4af', trackCls: isLight ? 'bg-rose-700' : 'bg-[#fda4af]' },
+      { key: 'stream', label: 'Live Stream', color: isLight ? '#71717a' : '#a1a1aa', trackCls: isLight ? 'bg-zinc-500' : 'bg-zinc-400' },
+      { key: 'clone', label: 'Voice Clone', color: '#e11d48', trackCls: 'bg-rose-600' },
+    ]
+    const total = items.reduce((s, it) => s + Number(breakdown[it.key] || 0), 0)
+    const r = 52
+    const circ = 2 * Math.PI * r
+    let offset = 0
+    const segments = items.map((it) => {
+      const requests = Number(breakdown[it.key] || 0)
+      const pct = total > 0 ? Math.round((requests / total) * 100) : 0
+      const dash = total > 0 ? (requests / total) * circ : 0
+      const seg = { ...it, requests, pct, dash, dashOffset: -offset }
+      offset += dash
+      return seg
+    })
+    return { total, circ, r, segments }
+  })
+
   const isLight = $derived(theme === 'light')
   const cardCls = $derived(
     isLight
-      ? 'border-rose-200/80 bg-white/90 text-zinc-900'
-      : 'border-white/10 bg-[#120408]/85 text-rose-50',
+      ? 'border-zinc-300/80 bg-gradient-to-br from-[#f8f8fa] via-[#efefef] to-[#e7e7ec] text-zinc-900 shadow-sm'
+      : 'border-white/12 bg-gradient-to-br from-[#202024] via-[#111113] to-[#070708] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]',
   )
   const sidebarCls = $derived(
     isLight
@@ -481,25 +583,28 @@
   ]
 </script>
 
-<div class="min-h-screen flex flex-col lg:flex-row {isLight ? 'bg-[#fff7f8] text-zinc-900' : 'bg-[#090103] text-rose-50'}">
+<div class="min-h-screen flex flex-col lg:flex-row {isLight ? 'bg-[#f4f4f6] text-zinc-900' : 'bg-[#070708] text-zinc-100'}">
   <!-- Mobile Top Header -->
-  <div class="flex items-center justify-between border-b px-4 py-3 lg:hidden {sidebarCls}">
-    <div class="flex items-center gap-2 font-bold">
-      <span class="h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+  <div class="relative flex items-center justify-between overflow-hidden border-b px-4 py-3 lg:hidden {sidebarCls}">
+    <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-45" aria-hidden="true"></div>
+    <div class="relative z-10 flex items-center gap-2.5 text-sm font-bold tracking-tight">
+      <span class="h-2 w-2 rounded-full {isLight ? 'bg-zinc-900' : 'bg-zinc-100'}"></span>
       <span>SpokenTTS Dashboard</span>
     </div>
     <button
       type="button"
       onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
-      class="cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-semibold {isLight ? 'border-rose-200' : 'border-white/15'}"
+      class="relative z-10 cursor-pointer rounded-full border px-3.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {isLight
+        ? 'border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white'
+        : 'border-white/20 bg-white/[0.06] text-zinc-100 hover:bg-white hover:text-black'}"
     >
       {mobileMenuOpen ? 'Close' : 'Menu'}
     </button>
   </div>
 
-  <!-- Sidebar -->
+  <!-- Sidebar (Original Burgundy-Rose Felt Theme, Pinned Fixed) -->
   <aside
-    class="relative w-full shrink-0 overflow-hidden border-r p-5 flex-col justify-between lg:flex lg:w-64 lg:min-h-screen {sidebarCls} {mobileMenuOpen ? 'flex' : 'hidden'}"
+    class="relative w-full shrink-0 overflow-hidden border-r p-5 flex-col justify-between lg:flex lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:w-64 lg:overflow-y-auto {sidebarCls} {mobileMenuOpen ? 'flex' : 'hidden'}"
   >
     <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
     <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
@@ -509,20 +614,46 @@
         <Logo size="md" subtitle="User Dashboard" {theme} />
       </button>
 
-      <!-- User Status Card -->
-      <div class="mt-5 rounded-2xl border p-3.5 {cardCls}">
-        <div class="flex items-center justify-between gap-2">
-          <span class="truncate text-xs font-bold">{user.name}</span>
-          <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase {user.status === 'active'
-            ? 'bg-emerald-500/20 text-emerald-300'
-            : 'bg-red-500/20 text-red-300'}">
+      <!-- User Status Card (Burgundy-Rose Felt Theme matching Sidebar) -->
+      <div
+        class="relative mt-5 overflow-hidden rounded-2xl border p-3.5 {isLight
+          ? 'border-rose-300/70 bg-gradient-to-br from-[#fff5f7] via-[#fbeaf0] to-[#f4dde5] text-zinc-900 shadow-sm'
+          : 'border-rose-400/25 bg-gradient-to-br from-[#2a0c16] via-[#15060b] to-[#0b0306] text-rose-50 shadow-[inset_0_1px_0_rgba(255,228,230,0.12),0_10px_28px_rgba(0,0,0,0.45)]'}"
+      >
+        <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-45" aria-hidden="true"></div>
+        <div
+          class="pointer-events-none absolute inset-0 {isLight
+            ? 'bg-[radial-gradient(ellipse_75%_80%_at_90%_10%,rgba(255,255,255,0.6),transparent_70%)]'
+            : 'bg-[radial-gradient(ellipse_80%_80%_at_85%_10%,rgba(244,63,94,0.16),transparent_70%)]'}"
+          aria-hidden="true"
+        ></div>
+        <div class="relative z-10 flex items-center gap-3">
+          <span
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-mono text-xs font-extrabold uppercase {isLight
+              ? 'border-rose-300 bg-white text-rose-700 shadow-sm'
+              : 'border-rose-400/30 bg-[#1a070d]/85 text-rose-100 shadow-[inset_0_1px_0_rgba(255,228,230,0.16)]'}"
+          >
+            {(user.name || user.email || 'U').slice(0, 1)}
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-xs font-bold tracking-tight">{user.name}</div>
+            <div class="truncate font-mono text-[10px] {isLight ? 'text-zinc-500' : 'text-rose-200/60'}">{user.email}</div>
+          </div>
+        </div>
+        <div class="relative z-10 mt-3 flex items-center justify-between border-t pt-2.5 {isLight ? 'border-rose-200/80' : 'border-rose-400/15'}">
+          <span class="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] {isLight ? 'text-rose-700' : 'text-rose-300'}">{user.plan_name}</span>
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] {user.status === 'active'
+              ? isLight
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300'
+              : isLight
+                ? 'border-red-300 bg-red-50 text-red-700'
+                : 'border-red-400/35 bg-red-500/12 text-red-300'}"
+          >
+            <span class="h-1.5 w-1.5 rounded-full {user.status === 'active' ? 'bg-emerald-400' : 'bg-red-400'}"></span>
             {user.status}
           </span>
-        </div>
-        <div class="mt-0.5 truncate text-[11px] opacity-60">{user.email}</div>
-        <div class="mt-2.5 flex items-center justify-between text-[11px]">
-          <span class="opacity-65">Active Plan</span>
-          <span class="font-mono font-bold text-rose-400 uppercase">{user.plan_name}</span>
         </div>
       </div>
 
@@ -540,8 +671,12 @@
               activeTab = item.id
             }}
             class="flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-all {activeTab === item.id
-              ? 'bg-gradient-to-br from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd] text-[#19070c] border border-white/60 font-bold shadow-[0_6px_20px_rgba(255,255,255,0.14)]'
-              : 'border border-transparent font-medium opacity-75 hover:opacity-100 hover:bg-white/5'}"
+              ? isLight
+                ? 'bg-zinc-900 text-white border border-zinc-900 font-bold shadow-sm'
+                : 'bg-gradient-to-br from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd] text-[#111113] border border-white/60 font-bold shadow-[0_6px_20px_rgba(255,255,255,0.12)]'
+              : isLight
+                ? 'border border-transparent font-medium text-zinc-700 hover:bg-white/70 hover:text-zinc-950'
+                : 'border border-transparent font-medium text-zinc-300/80 hover:text-white hover:bg-white/[0.06]'}"
           >
             <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d={item.icon}></path>
@@ -553,11 +688,11 @@
     </div>
 
     <!-- Bottom Actions -->
-    <div class="relative z-10 mt-6 flex flex-col gap-2 border-t pt-4 {isLight ? 'border-rose-200' : 'border-white/10'}">
+    <div class="relative z-10 mt-6 flex flex-col gap-2 border-t pt-4 {isLight ? 'border-zinc-300/80' : 'border-white/10'}">
       <button
         type="button"
         onclick={onLogout}
-        class="cursor-pointer rounded-xl border border-red-400/30 bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-300 hover:bg-red-500/20"
+        class="cursor-pointer rounded-xl border border-red-400/30 bg-red-500/10 px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-red-300 transition-colors hover:border-red-400/50 hover:bg-red-500/20"
       >
         Logout
       </button>
@@ -565,11 +700,11 @@
   </aside>
 
   <!-- Main Content -->
-  <main class="flex-1 flex flex-col overflow-x-hidden">
+  <main class="min-w-0 flex-1 flex flex-col overflow-x-clip lg:ml-64">
     <!-- Top Live Offer Countdown Banner (flush to top, left & right with dark grey/black mascot hair theme, no red shade) -->
     {#if showOfferBanner && offerSec > 0}
       <div
-        class="relative w-full overflow-hidden border-b px-4 py-3 sm:px-6 {isLight
+        class="relative w-full shrink-0 overflow-hidden border-b px-4 py-3 sm:px-6 {isLight
           ? 'border-zinc-300/80 bg-gradient-to-br from-[#f4f4f5] via-[#e4e4e7] to-[#d4d4d8] text-zinc-900'
           : 'border-white/12 bg-gradient-to-br from-[#232327] via-[#121214] to-[#060607] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'}"
       >
@@ -979,77 +1114,297 @@
         </div>
       </div>
 
-      <!-- Charts Row -->
-      <div class="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-3">
+      <!-- Charts Row (Mascot-Dark Area/Bar Hybrid + Engine Donut) -->
+      <div class="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <!-- Left (2 cols): 7-Day Character Usage Hybrid Area + Bar Chart -->
         <div
-          class="relative xl:col-span-2 overflow-hidden rounded-3xl border p-6 {isLight
-            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
-            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+          class="relative xl:col-span-2 overflow-hidden rounded-3xl border p-5 sm:p-6 {isLight
+            ? 'border-zinc-300/80 bg-gradient-to-br from-[#f8f8fa] via-[#efefef] to-[#e7e7ec] text-zinc-900 shadow-sm'
+            : 'border-white/12 bg-gradient-to-br from-[#202024] via-[#111113] to-[#070708] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'}"
         >
-          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
-          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
-          <div class="relative z-10">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 class="text-sm font-bold tracking-tight">Last 7 Days Character Usage</h2>
-                <p class="text-[11px] opacity-60">Daily TTS &amp; stream synthesis volume</p>
-              </div>
-              <span class="rounded-lg border px-2.5 py-0.5 font-mono text-[10px] opacity-80 {isLight ? 'border-rose-200 bg-white/80 text-rose-800' : 'border-white/15 bg-black/55 text-zinc-200'}">
-                Peak: {fmtNumber(Math.max(0, ...daily.map((d) => d.chars)))} chars
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+          <div
+            class="pointer-events-none absolute inset-x-10 top-0 h-px {isLight
+              ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+              : 'bg-gradient-to-r from-transparent via-white/35 to-transparent'}"
+            aria-hidden="true"
+          ></div>
+          <div
+            class="pointer-events-none absolute inset-0 {isLight
+              ? 'bg-[radial-gradient(ellipse_75%_80%_at_90%_10%,rgba(255,255,255,0.55),transparent_70%)]'
+              : 'bg-[radial-gradient(ellipse_75%_80%_at_90%_10%,rgba(255,255,255,0.07),transparent_70%)]'}"
+            aria-hidden="true"
+          ></div>
+
+          <div class="relative z-10 flex flex-wrap items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span
+                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {isLight
+                  ? 'border-zinc-300 bg-white text-zinc-800 shadow-sm'
+                  : 'border-white/15 bg-black/65 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'}"
+              >
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
               </span>
+              <div>
+                <h2 class="text-sm font-bold tracking-tight leading-tight">Last 7 Days Character Usage</h2>
+                <p class="mt-0.5 font-mono text-[10px] uppercase tracking-[0.14em] opacity-55">Daily TTS &amp; Stream Synthesis Volume</p>
+              </div>
             </div>
-            <div class="mt-6 flex h-48 items-end gap-3 border-b pb-1 {isLight ? 'border-rose-200/70' : 'border-white/10'}">
-              {#each daily as d}
-                <div class="flex flex-1 flex-col items-center gap-2 group">
-                  <div class="text-[10px] font-mono opacity-65 group-hover:opacity-100">{d.chars > 0 ? fmtNumber(d.chars) : '—'}</div>
-                  <div class="w-full rounded-t-xl flex items-end h-32 p-0.5 {isLight ? 'bg-white/55 border border-rose-200/50 border-b-0' : 'bg-black/45 border border-white/[0.06] border-b-0'}">
-                    <div
-                      class="w-full rounded-t-lg transition-all duration-300 group-hover:brightness-110 {isLight
-                        ? 'bg-gradient-to-t from-rose-700 via-rose-500 to-rose-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)]'
-                        : 'bg-gradient-to-t from-[#3b0d1b] via-[#e4e4e7]/75 to-[#fafafa] shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_0_16px_rgba(255,255,255,0.12)]'}"
-                      style="height: {Math.max(6, Math.round((d.chars / maxDaily) * 100))}%"
-                    ></div>
-                  </div>
-                  <div class="text-[10px] font-mono opacity-65">{d.date.slice(5)}</div>
-                </div>
+            <span
+              class="rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider {isLight
+                ? 'border-zinc-300 bg-white text-zinc-800'
+                : 'border-white/15 bg-black/65 text-[#fda4af]'}"
+            >
+              Peak: {fmtNumber(chartPeakVal)} chars
+            </span>
+          </div>
+
+          <div class="relative z-10 mt-5">
+            <svg
+              class="w-full h-auto overflow-visible"
+              viewBox="0 0 {chartGeometry.w} {chartGeometry.h}"
+              role="img"
+              aria-label="Last 7 Days Character Usage Chart"
+              onmouseleave={() => (hoveredChartIdx = null)}
+            >
+              <defs>
+                <linearGradient id="udAreaFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#fda4af" stop-opacity={isLight ? '0.26' : '0.32'} />
+                  <stop offset="65%" stop-color="#e11d48" stop-opacity={isLight ? '0.06' : '0.08'} />
+                  <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+                </linearGradient>
+                <linearGradient id="udBarFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color={isLight ? '#18181b' : '#ffffff'} stop-opacity={isLight ? '0.18' : '0.16'} />
+                  <stop offset="100%" stop-color={isLight ? '#18181b' : '#ffffff'} stop-opacity="0.02" />
+                </linearGradient>
+              </defs>
+
+              {#each chartGeometry.ticks as tick}
+                <line
+                  x1={chartGeometry.padL}
+                  y1={tick.y}
+                  x2={chartGeometry.w - chartGeometry.padR}
+                  y2={tick.y}
+                  stroke={isLight ? '#18181b' : '#ffffff'}
+                  stroke-opacity={isLight ? '0.09' : '0.08'}
+                  stroke-dasharray={tick.y === chartGeometry.baseY ? undefined : '3 5'}
+                  stroke-width="1"
+                />
+                {#if tick.label}
+                  <text
+                    x={chartGeometry.padL - 8}
+                    y={tick.y + 3.5}
+                    text-anchor="end"
+                    font-family="ui-monospace, monospace"
+                    font-size="9.5"
+                    fill={isLight ? '#52525b' : '#a1a1aa'}
+                  >
+                    {tick.label}
+                  </text>
+                {/if}
               {/each}
+
+              {#each chartGeometry.pts as pt, i (pt.date)}
+                {#if pt.barH > 0}
+                  <rect
+                    x={pt.barX}
+                    y={chartGeometry.baseY - pt.barH}
+                    width={pt.barW}
+                    height={pt.barH}
+                    rx="5"
+                    fill={hoveredChartIdx === i ? (isLight ? 'rgba(190,18,60,0.28)' : 'rgba(253,164,175,0.28)') : 'url(#udBarFill)'}
+                    class="transition-all duration-200"
+                  />
+                {/if}
+              {/each}
+
+              {#if chartGeometry.areaPath}
+                <path d={chartGeometry.areaPath} fill="url(#udAreaFill)" />
+              {/if}
+
+              {#if chartGeometry.linePath}
+                <path
+                  d={chartGeometry.linePath}
+                  fill="none"
+                  stroke={isLight ? '#be123c' : '#fda4af'}
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="ud-line-glow"
+                />
+              {/if}
+
+              {#if hoveredTip}
+                <line
+                  x1={hoveredTip.x}
+                  y1={chartGeometry.padT}
+                  x2={hoveredTip.x}
+                  y2={chartGeometry.baseY}
+                  stroke={isLight ? '#be123c' : '#fafafa'}
+                  stroke-opacity="0.45"
+                  stroke-dasharray="3 3"
+                  stroke-width="1"
+                />
+              {/if}
+
+              {#each chartGeometry.pts as pt, i (pt.date)}
+                <g role="presentation" class="cursor-pointer" onmouseenter={() => (hoveredChartIdx = i)}>
+                  <rect
+                    x={pt.x - 36}
+                    y={chartGeometry.padT}
+                    width="72"
+                    height={chartGeometry.baseY - chartGeometry.padT + 26}
+                    fill="transparent"
+                  />
+                  {#if hoveredChartIdx === i}
+                    <circle cx={pt.x} cy={pt.y} r="9" fill="#fda4af" fill-opacity="0.22" />
+                  {/if}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={hoveredChartIdx === i ? 5 : 3.5}
+                    fill={hoveredChartIdx === i ? (isLight ? '#be123c' : '#fafafa') : isLight ? '#18181b' : '#fda4af'}
+                    stroke={isLight ? '#ffffff' : '#0b0b0e'}
+                    stroke-width="2"
+                  />
+                  <text
+                    x={pt.x}
+                    y={chartGeometry.baseY + 18}
+                    text-anchor="middle"
+                    font-family="ui-monospace, monospace"
+                    font-size="10"
+                    font-weight={hoveredChartIdx === i ? '700' : '500'}
+                    fill={hoveredChartIdx === i ? (isLight ? '#18181b' : '#fafafa') : isLight ? '#52525b' : '#a1a1aa'}
+                  >
+                    {pt.label}
+                  </text>
+                </g>
+              {/each}
+
+              {#if hoveredTip}
+                <g transform="translate({hoveredTip.tx}, {hoveredTip.ty})" class="pointer-events-none">
+                  <rect
+                    width="108"
+                    height="38"
+                    rx="10"
+                    fill={isLight ? '#18181b' : '#09090b'}
+                    stroke="rgba(255,255,255,0.22)"
+                    stroke-width="1"
+                  />
+                  <text x="54" y="15" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#a1a1aa">
+                    {hoveredTip.date.slice(5)} · {hoveredTip.label}
+                  </text>
+                  <text x="54" y="29" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#fafafa">
+                    {fmtNumber(hoveredTip.value)} ch
+                  </text>
+                </g>
+              {/if}
+            </svg>
+          </div>
+
+          <div class="relative z-10 mt-4 grid grid-cols-3 gap-3 border-t pt-4 {isLight ? 'border-zinc-300/70' : 'border-white/[0.08]'}">
+            <div>
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.15em] opacity-50">7-Day Total</div>
+              <div class="mt-0.5 font-mono text-base font-extrabold tabular-nums">{fmtNumber(chartTotalVal)}</div>
+            </div>
+            <div>
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.15em] opacity-50">Daily Peak</div>
+              <div class="mt-0.5 font-mono text-base font-extrabold tabular-nums {isLight ? 'text-rose-700' : 'text-[#fda4af]'}">{fmtNumber(chartPeakVal)}</div>
+            </div>
+            <div>
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.15em] opacity-50">Daily Avg</div>
+              <div class="mt-0.5 font-mono text-base font-extrabold tabular-nums">{fmtNumber(chartAvgVal)}</div>
             </div>
           </div>
         </div>
 
+        <!-- Right (1 col): Usage Breakdown Donut Chart -->
         <div
-          class="relative overflow-hidden rounded-3xl border p-6 {isLight
-            ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7]'
-            : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+          class="relative flex flex-col justify-between overflow-hidden rounded-3xl border p-5 sm:p-6 {isLight
+            ? 'border-zinc-300/80 bg-gradient-to-br from-[#f8f8fa] via-[#efefef] to-[#e7e7ec] text-zinc-900 shadow-sm'
+            : 'border-white/12 bg-gradient-to-br from-[#202024] via-[#111113] to-[#070708] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'}"
         >
-          <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
-          <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+          <div
+            class="pointer-events-none absolute inset-x-8 top-0 h-px {isLight
+              ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+              : 'bg-gradient-to-r from-transparent via-white/35 to-transparent'}"
+            aria-hidden="true"
+          ></div>
+          <div
+            class="pointer-events-none absolute inset-0 {isLight
+              ? 'bg-[radial-gradient(ellipse_75%_80%_at_90%_10%,rgba(255,255,255,0.55),transparent_70%)]'
+              : 'bg-[radial-gradient(ellipse_75%_80%_at_90%_10%,rgba(255,255,255,0.07),transparent_70%)]'}"
+            aria-hidden="true"
+          ></div>
+
           <div class="relative z-10">
-            <h2 class="text-sm font-bold tracking-tight">Usage Breakdown</h2>
-            <p class="text-[11px] opacity-60">Split across all 4 engines</p>
-            <div class="mt-5 flex flex-col gap-4">
-              {#each [
-                { kind: 'tts', label: 'TTS (Text → Speech)', darkBar: 'from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd]', lightBar: 'from-rose-700 to-rose-400' },
-                { kind: 'stt', label: 'STT (Speech → Text)', darkBar: 'from-rose-300 via-rose-400 to-rose-600', lightBar: 'from-pink-600 to-pink-400' },
-                { kind: 'stream', label: 'Live Stream', darkBar: 'from-zinc-200 via-zinc-400 to-zinc-600', lightBar: 'from-zinc-800 to-zinc-500' },
-                { kind: 'clone', label: 'Voice Clone', darkBar: 'from-rose-200 via-rose-500 to-[#5b0f24]', lightBar: 'from-rose-900 to-rose-500' },
-              ] as row (row.kind)}
-                {@const count = breakdown[row.kind] || 0}
-                {@const pct = summary.total_requests ? Math.round((count / summary.total_requests) * 100) : 0}
-                <div>
-                  <div class="flex justify-between text-xs font-medium">
-                    <span>{row.label}</span>
-                    <span class="font-mono opacity-80">{count} ({pct}%)</span>
-                  </div>
-                  <div class="mt-1.5 h-2 rounded-full overflow-hidden border {isLight ? 'border-rose-200/70 bg-white/70' : 'border-white/10 bg-black/55'}">
-                    <div
-                      class="h-full rounded-full bg-gradient-to-r transition-all duration-300 {isLight ? row.lightBar : row.darkBar}"
-                      style="width: {pct}%"
-                    ></div>
-                  </div>
-                </div>
-              {/each}
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <h2 class="text-sm font-bold tracking-tight leading-tight">Usage Breakdown</h2>
+                <p class="mt-0.5 font-mono text-[10px] uppercase tracking-[0.14em] opacity-55">Split Across 4 Engines</p>
+              </div>
+              <span class="rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {isLight ? 'border-zinc-300 bg-white text-zinc-700' : 'border-white/15 bg-black/65 text-zinc-200'}">
+                4 Engines
+              </span>
             </div>
+
+            <div class="relative mx-auto mt-5 flex h-40 w-40 items-center justify-center">
+              <svg class="h-40 w-40 -rotate-90" viewBox="0 0 140 140" aria-hidden="true">
+                <circle
+                  cx="70"
+                  cy="70"
+                  r={userEngineBreakdown.r}
+                  fill="none"
+                  stroke={isLight ? 'rgba(24,24,27,0.1)' : 'rgba(255,255,255,0.08)'}
+                  stroke-width="14"
+                />
+                {#each userEngineBreakdown.segments as seg (seg.key)}
+                  {#if seg.requests > 0}
+                    <circle
+                      cx="70"
+                      cy="70"
+                      r={userEngineBreakdown.r}
+                      fill="none"
+                      stroke={seg.color}
+                      stroke-width="14"
+                      stroke-linecap="round"
+                      stroke-dasharray="{seg.dash.toFixed(1)} {userEngineBreakdown.circ.toFixed(1)}"
+                      stroke-dashoffset={seg.dashOffset.toFixed(1)}
+                      class="transition-all duration-500"
+                    />
+                  {/if}
+                {/each}
+              </svg>
+              <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span class="font-mono text-2xl font-extrabold leading-none tracking-tight tabular-nums">{fmtNumber(userEngineBreakdown.total)}</span>
+                <span class="mt-1 font-mono text-[9.5px] font-bold uppercase tracking-[0.18em] opacity-50">Total Calls</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="relative z-10 mt-5 flex flex-col gap-3">
+            {#each userEngineBreakdown.segments as seg (seg.key)}
+              <div>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="h-2.5 w-2.5 shrink-0 rounded-full {seg.trackCls}"></span>
+                    <span class="truncate font-medium">{seg.label}</span>
+                  </div>
+                  <span class="shrink-0 font-mono text-[11px] tabular-nums opacity-80">
+                    {fmtNumber(seg.requests)} <span class="opacity-50">({seg.pct}%)</span>
+                  </span>
+                </div>
+                <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full {isLight ? 'bg-zinc-200' : 'bg-white/[0.07]'}">
+                  <div
+                    class="h-full rounded-full transition-all duration-500 {seg.trackCls}"
+                    style="width: {seg.pct > 0 ? Math.max(4, seg.pct) : 0}%"
+                  ></div>
+                </div>
+              </div>
+            {/each}
           </div>
         </div>
       </div>
@@ -1057,57 +1412,78 @@
     {:else if activeTab === 'profile'}
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 class="text-2xl font-bold tracking-tight">Profile &amp; Account</h1>
-          <p class="mt-1 text-sm opacity-65">Manage your name, password, account ID, and active plan summary.</p>
+          <span class="inline-block font-mono text-[10px] font-bold uppercase tracking-[0.18em] opacity-50">Account Center</span>
+          <h1 class="mt-0.5 text-2xl font-bold tracking-tight">Profile &amp; Account</h1>
+          <p class="mt-0.5 text-sm opacity-60">Manage your name, password, account ID, and active plan summary.</p>
         </div>
         <span
-          class="inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider {user.status === 'active'
-            ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
-            : 'border-red-400/40 bg-red-500/15 text-red-300'}"
+          class="inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[10.5px] font-mono font-bold uppercase tracking-wider {user.status === 'active'
+            ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300'
+            : 'border-red-400/35 bg-red-500/12 text-red-300'}"
         >
-          <span class="h-1.5 w-1.5 rounded-full {user.status === 'active' ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'}"></span>
+          <span class="relative flex h-1.5 w-1.5">
+            {#if user.status === 'active'}
+              <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+            {/if}
+            <span class="relative inline-flex h-1.5 w-1.5 rounded-full {user.status === 'active' ? 'bg-emerald-400' : 'bg-red-400'}"></span>
+          </span>
           {user.status}
         </span>
       </div>
 
-      <!-- Profile Hero Banner (Felt-texture theme) -->
+      <!-- Profile Hero Banner (Machined Mascot-Dark Felt Card, Balanced Layout) -->
       <div
-        class="relative mt-6 overflow-hidden rounded-3xl border p-6 {isLight
-          ? 'border-rose-300/60 bg-gradient-to-br from-[#fcf4f7] via-[#f5e9ee] to-[#efe1e7] text-zinc-900'
-          : 'border-rose-400/20 bg-gradient-to-br from-[#1d090f] via-[#0d0508] to-[#070305] text-rose-50 shadow-[inset_0_1px_0_rgba(255,228,230,0.08)]'}"
+        class="relative mt-6 overflow-hidden rounded-3xl border p-6 sm:p-7 {isLight
+          ? 'border-zinc-300/80 bg-gradient-to-br from-[#fafafc] via-[#f0f0f3] to-[#e6e6eb] text-zinc-900 shadow-sm'
+          : 'border-white/14 bg-gradient-to-br from-[#232327] via-[#121215] to-[#060607] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_24px_56px_rgba(0,0,0,0.55)]'}"
       >
-        <div class="gv-card-felt pointer-events-none absolute inset-0" aria-hidden="true"></div>
-        <div class="gv-card-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
-        <div class="relative z-10 flex flex-wrap items-center justify-between gap-5">
-          <div class="flex items-center gap-4">
+        <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-45" aria-hidden="true"></div>
+        <div
+          class="pointer-events-none absolute inset-x-10 top-0 h-px {isLight
+            ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+            : 'bg-gradient-to-r from-transparent via-white/40 to-transparent'}"
+          aria-hidden="true"
+        ></div>
+        <div
+          class="pointer-events-none absolute inset-0 {isLight
+            ? 'bg-[radial-gradient(ellipse_55%_85%_at_10%_0%,rgba(255,255,255,0.8),transparent_65%)]'
+            : 'bg-[radial-gradient(ellipse_50%_90%_at_10%_0%,rgba(255,255,255,0.08),transparent_62%),radial-gradient(ellipse_45%_80%_at_92%_100%,rgba(253,164,175,0.08),transparent_65%)]'}"
+          aria-hidden="true"
+        ></div>
+
+        <!-- Subtle non-overlapping dotted waveform accent -->
+        <svg class="pointer-events-none absolute right-0 top-0 h-full w-64 opacity-[0.16] hidden md:block" viewBox="0 0 260 130" fill="none" aria-hidden="true">
+          <path d="M10 92 C60 28, 120 118, 175 62 C210 26, 236 52, 260 34" stroke={isLight ? '#18181b' : '#fafafa'} stroke-width="1.2" stroke-dasharray="4 5" class="ud-dash-flow" />
+          <path d="M35 110 C90 55, 145 122, 200 76 C226 56, 244 70, 260 58" stroke={isLight ? '#be123c' : '#fda4af'} stroke-width="1.1" stroke-dasharray="3 6" class="ud-dash-flow-rev" />
+          <circle cx="210" cy="40" r="28" stroke={isLight ? '#18181b' : '#fafafa'} stroke-opacity="0.4" stroke-width="1" stroke-dasharray="3 5" class="ud-vec-spin" />
+        </svg>
+
+        <div class="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <!-- Identity -->
+          <div class="flex items-center gap-4 min-w-0">
             <div
               class="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border text-xl font-extrabold uppercase tracking-tight {isLight
-                ? 'border-rose-300 bg-white text-rose-700 shadow-sm'
-                : 'border-white/30 bg-gradient-to-br from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd] text-[#19070c] shadow-[0_8px_24px_rgba(255,255,255,0.12)]'}"
+                ? 'border-zinc-900 bg-zinc-900 text-white shadow-sm'
+                : 'border-white/50 bg-gradient-to-br from-[#fafafa] via-[#e4e4e7] to-[#b4b4bd] text-[#111113] shadow-[0_10px_28px_rgba(255,255,255,0.14)]'}"
             >
               {user.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2) || 'U'}
             </div>
-            <div>
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="text-xl font-bold tracking-tight">{user.name}</h2>
-                <span class="rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase {isLight ? 'border-rose-200 bg-white text-rose-700' : 'border-white/15 bg-black/55 text-zinc-200'}">
-                  {user.role}
-                </span>
-              </div>
-              <p class="mt-0.5 text-sm opacity-70">{user.email}</p>
-              <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px] opacity-70">
-                <span>Member since {fmtDate(user.created_at)}</span>
-                <span>·</span>
+            <div class="min-w-0">
+              <h2 class="truncate text-xl font-extrabold tracking-tight {isLight ? 'text-zinc-950' : 'bg-gradient-to-b from-white to-zinc-300 bg-clip-text text-transparent'}">{user.name}</h2>
+              <p class="mt-0.5 truncate font-mono text-xs opacity-65">{user.email}</p>
+              <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px] opacity-65">
+                <span class="font-mono">Since {fmtDate(user.created_at)}</span>
+                <span class="opacity-40">·</span>
                 <button
                   type="button"
                   onclick={() => copyText(user.id)}
-                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition-colors {isLight
-                    ? 'border-rose-200 bg-white/80 hover:bg-white'
-                    : 'border-white/15 bg-black/50 hover:border-white/35'}"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[10.5px] transition-colors {isLight
+                    ? 'border-zinc-300 bg-white hover:border-zinc-500'
+                    : 'border-white/15 bg-black/65 hover:border-white/35'}"
                   title="Copy Account ID"
                 >
                   <span>ID: {user.id}</span>
-                  <svg class="h-3 w-3 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <svg class="h-3 w-3 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <rect x="9" y="9" width="13" height="13" rx="2"></rect>
                     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                   </svg>
@@ -1116,11 +1492,33 @@
             </div>
           </div>
 
-          <div class="flex items-center gap-3">
-            <div class="rounded-2xl border px-4 py-2.5 text-right {isLight ? 'border-rose-200 bg-white/80' : 'border-white/12 bg-black/45'}">
-              <div class="text-[10px] font-mono uppercase tracking-wider opacity-60">Active Plan</div>
-              <div class="mt-0.5 font-mono text-sm font-extrabold uppercase text-rose-400">{user.plan_name}</div>
+          <!-- Balanced Right Stats & Quick Actions -->
+          <div class="flex flex-wrap items-center gap-3">
+            <div
+              class="rounded-2xl border px-4 py-2.5 {isLight
+                ? 'border-zinc-300 bg-white/85 shadow-sm'
+                : 'border-white/14 bg-black/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'}"
+            >
+              <div class="font-mono text-[9px] font-bold uppercase tracking-[0.18em] opacity-55">Active Plan</div>
+              <div class="mt-0.5 font-mono text-sm font-extrabold uppercase {isLight ? 'text-zinc-950' : 'text-[#fda4af]'}">{user.plan_name}</div>
             </div>
+            <div
+              class="rounded-2xl border px-4 py-2.5 {isLight
+                ? 'border-zinc-300 bg-white/85 shadow-sm'
+                : 'border-white/14 bg-black/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'}"
+            >
+              <div class="font-mono text-[9px] font-bold uppercase tracking-[0.18em] opacity-55">Quota Used</div>
+              <div class="mt-0.5 font-mono text-sm font-extrabold tabular-nums">{quotaPct}%</div>
+            </div>
+            <button
+              type="button"
+              onclick={() => (activeTab = 'plans')}
+              class="cursor-pointer rounded-full border px-4 py-2 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all {isLight
+                ? 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800'
+                : 'border-white/20 bg-white/[0.06] text-zinc-100 hover:bg-white hover:text-black'}"
+            >
+              Billing →
+            </button>
           </div>
         </div>
       </div>
@@ -1128,58 +1526,98 @@
       <!-- 2-Column Balanced Profile Content -->
       <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
         <!-- Left: Edit Details & Security -->
-        <form onsubmit={saveProfile} class="lg:col-span-7 flex flex-col gap-5 rounded-3xl border p-6 {cardCls}">
-          <div>
-            <h3 class="text-base font-bold tracking-tight">Personal Information</h3>
-            <p class="mt-0.5 text-xs opacity-60">Update your display name shown across the studio and support chat.</p>
+        <form onsubmit={saveProfile} class="relative lg:col-span-7 flex flex-col gap-5 overflow-hidden rounded-3xl border p-6 {cardCls}">
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+          <div
+            class="pointer-events-none absolute inset-x-10 top-0 h-px {isLight
+              ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+              : 'bg-gradient-to-r from-transparent via-white/30 to-transparent'}"
+            aria-hidden="true"
+          ></div>
+
+          <div class="relative z-10 flex items-center gap-3">
+            <span
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {isLight
+                ? 'border-zinc-300 bg-white text-zinc-800 shadow-sm'
+                : 'border-white/15 bg-black/65 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'}"
+            >
+              <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+            </span>
+            <div>
+              <h3 class="text-sm font-bold tracking-tight">Personal Information</h3>
+              <p class="text-[11px] opacity-55">Update your display name shown across the studio and support chat.</p>
+            </div>
           </div>
 
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div class="relative z-10 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label class="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2">
-              <span class="opacity-80">Full Name</span>
-              <input
-                type="text"
-                required
-                bind:value={profileName}
-                placeholder="Your full name"
-                class="rounded-xl border px-4 py-2.5 text-sm outline-none transition-colors focus:border-rose-400 {isLight
-                  ? 'border-zinc-200 bg-zinc-50 text-zinc-900'
-                  : 'border-white/12 bg-black/45 text-white'}"
-              />
+              <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">Full Name</span>
+              <div class="relative">
+                <svg class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 opacity-45" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                  <circle cx="12" cy="7" r="4" />
+                </svg>
+                <input
+                  type="text"
+                  required
+                  bind:value={profileName}
+                  placeholder="Your full name"
+                  class="w-full rounded-xl border py-2.5 pl-10 pr-4 text-sm outline-none transition-all {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-900 focus:border-zinc-900'
+                    : 'border-white/12 bg-black/65 text-white placeholder:text-zinc-500 focus:border-white/40'}"
+                />
+              </div>
             </label>
 
             <label class="flex flex-col gap-1.5 text-xs font-medium">
-              <span class="opacity-80 flex items-center justify-between">
-                <span>Email Address</span>
-                <span class="font-mono text-[10px] uppercase opacity-55">Read-only</span>
+              <span class="flex items-center justify-between gap-2">
+                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">Email Address</span>
+                <span class="rounded border px-1.5 py-0.5 font-mono text-[8.5px] font-bold uppercase tracking-wider opacity-60 {isLight ? 'border-zinc-300 bg-zinc-100' : 'border-white/12 bg-white/[0.04]'}">Read-only</span>
               </span>
-              <input
-                type="email"
-                value={user.email}
-                disabled
-                class="rounded-xl border px-4 py-2.5 text-sm opacity-60 {isLight
-                  ? 'border-zinc-200 bg-zinc-100'
-                  : 'border-white/10 bg-black/25'}"
-              />
+              <div class="relative">
+                <svg class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 opacity-40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="4" width="20" height="16" rx="2" />
+                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                </svg>
+                <input
+                  type="email"
+                  value={user.email}
+                  disabled
+                  class="w-full rounded-xl border py-2.5 pl-10 pr-4 text-sm opacity-60 {isLight
+                    ? 'border-zinc-300 bg-zinc-100 text-zinc-700'
+                    : 'border-white/10 bg-black/40 text-zinc-300'}"
+                />
+              </div>
             </label>
 
             <div class="flex flex-col gap-1.5 text-xs font-medium">
-              <span class="opacity-80">Account ID</span>
+              <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">Account ID</span>
               <div class="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={user.id}
-                  readonly
-                  class="w-full min-w-0 rounded-xl border px-4 py-2.5 font-mono text-xs opacity-80 {isLight
-                    ? 'border-zinc-200 bg-zinc-100'
-                    : 'border-white/10 bg-black/25'}"
-                />
+                <div class="relative min-w-0 flex-1">
+                  <svg class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 opacity-40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="4" y1="9" x2="20" y2="9" />
+                    <line x1="4" y1="15" x2="20" y2="15" />
+                    <line x1="10" y1="3" x2="8" y2="21" />
+                    <line x1="16" y1="3" x2="14" y2="21" />
+                  </svg>
+                  <input
+                    type="text"
+                    value={user.id}
+                    readonly
+                    class="w-full min-w-0 rounded-xl border py-2.5 pl-9 pr-3 font-mono text-xs opacity-85 {isLight
+                      ? 'border-zinc-300 bg-zinc-100 text-zinc-800'
+                      : 'border-white/10 bg-black/40 text-zinc-200'}"
+                  />
+                </div>
                 <button
                   type="button"
                   onclick={() => copyText(user.id)}
-                  class="shrink-0 cursor-pointer rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors {isLight
-                    ? 'border-zinc-200 hover:bg-zinc-100'
-                    : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+                  class="shrink-0 cursor-pointer rounded-xl border px-3.5 py-2.5 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-900 hover:text-white'
+                    : 'border-white/15 bg-white/[0.06] text-zinc-200 hover:bg-white hover:text-black'}"
                 >
                   Copy
                 </button>
@@ -1188,18 +1626,30 @@
           </div>
 
           <!-- Security / Password Section -->
-          <div class="border-t pt-5 {isLight ? 'border-rose-200/70' : 'border-white/10'}">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <h3 class="text-base font-bold tracking-tight">Security &amp; Password</h3>
-                <p class="mt-0.5 text-xs opacity-60">Leave blank if you want to keep your current password.</p>
+          <div class="relative z-10 border-t pt-5 {isLight ? 'border-zinc-300/75' : 'border-white/10'}">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <span
+                  class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-800 shadow-sm'
+                    : 'border-white/15 bg-black/65 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'}"
+                >
+                  <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="text-sm font-bold tracking-tight">Security &amp; Password</h3>
+                  <p class="text-[11px] opacity-55">Leave blank if you want to keep your current password.</p>
+                </div>
               </div>
               <button
                 type="button"
                 onclick={() => (showPassword = !showPassword)}
-                class="cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors {isLight
-                  ? 'border-zinc-200 hover:bg-zinc-100'
-                  : 'border-white/15 hover:bg-white/10'}"
+                class="shrink-0 cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {isLight
+                  ? 'border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-900 hover:text-white'
+                  : 'border-white/18 bg-white/[0.05] text-zinc-200 hover:bg-white hover:text-black'}"
               >
                 {showPassword ? 'Hide' : 'Show'}
               </button>
@@ -1207,37 +1657,51 @@
 
             <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <label class="flex flex-col gap-1.5 text-xs font-medium">
-                <span class="opacity-80">New Password</span>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  bind:value={newPassword}
-                  placeholder="Min. 6 characters"
-                  class="rounded-xl border px-4 py-2.5 text-sm outline-none transition-colors focus:border-rose-400 {isLight
-                    ? 'border-zinc-200 bg-zinc-50 text-zinc-900'
-                    : 'border-white/12 bg-black/45 text-white'}"
-                />
+                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">New Password</span>
+                <div class="relative">
+                  <svg class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 opacity-45" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    bind:value={newPassword}
+                    placeholder="Min. 6 characters"
+                    class="w-full rounded-xl border py-2.5 pl-10 pr-4 text-sm outline-none transition-all {isLight
+                      ? 'border-zinc-300 bg-white text-zinc-900 focus:border-zinc-900'
+                      : 'border-white/12 bg-black/65 text-white placeholder:text-zinc-500 focus:border-white/40'}"
+                  />
+                </div>
               </label>
 
               <label class="flex flex-col gap-1.5 text-xs font-medium">
-                <span class="opacity-80">Confirm New Password</span>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  bind:value={confirmPassword}
-                  placeholder="Re-enter password"
-                  class="rounded-xl border px-4 py-2.5 text-sm outline-none transition-colors focus:border-rose-400 {isLight
-                    ? 'border-zinc-200 bg-zinc-50 text-zinc-900'
-                    : 'border-white/12 bg-black/45 text-white'}"
-                />
+                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">Confirm New Password</span>
+                <div class="relative">
+                  <svg class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 opacity-45" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    bind:value={confirmPassword}
+                    placeholder="Re-enter password"
+                    class="w-full rounded-xl border py-2.5 pl-10 pr-4 text-sm outline-none transition-all {isLight
+                      ? 'border-zinc-300 bg-white text-zinc-900 focus:border-zinc-900'
+                      : 'border-white/12 bg-black/65 text-white placeholder:text-zinc-500 focus:border-white/40'}"
+                  />
+                </div>
               </label>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <span class="text-[11px] opacity-55">Changes are saved immediately to your account.</span>
+          <div class="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t pt-4 {isLight ? 'border-zinc-300/75' : 'border-white/10'}">
+            <span class="flex items-center gap-2 text-[11px] opacity-55">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+              <span>Changes are saved immediately to your account.</span>
+            </span>
             <button
               type="submit"
               disabled={savingProfile}
-              class="api-unlock-btn cursor-pointer rounded-full px-6 py-2.5 text-sm font-bold transition-all hover:-translate-y-0.5 active:scale-[0.98] disabled:opacity-50"
+              class="api-unlock-btn cursor-pointer rounded-full px-6 py-2 text-xs font-bold uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-[0.98] disabled:opacity-50"
             >
               {savingProfile ? 'Saving…' : 'Save Changes'}
             </button>
@@ -1246,72 +1710,160 @@
 
         <!-- Right: Quota, Plan & Session Overview -->
         <div class="lg:col-span-5 flex flex-col gap-5">
-          <div class="rounded-3xl border p-6 {cardCls}">
-            <div class="flex items-center justify-between">
-              <h3 class="text-base font-bold tracking-tight">Plan &amp; Quota</h3>
+          <div class="relative overflow-hidden rounded-3xl border p-6 {cardCls}">
+            <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+            <div
+              class="pointer-events-none absolute inset-x-8 top-0 h-px {isLight
+                ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+                : 'bg-gradient-to-r from-transparent via-white/30 to-transparent'}"
+              aria-hidden="true"
+            ></div>
+
+            <div class="relative z-10 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-3">
+                <span
+                  class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-800 shadow-sm'
+                    : 'border-white/15 bg-black/65 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'}"
+                >
+                  <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="text-sm font-bold tracking-tight">Plan &amp; Quota</h3>
+                  <p class="text-[11px] opacity-55">Monthly usage &amp; limits</p>
+                </div>
+              </div>
               <button
                 type="button"
                 onclick={() => (activeTab = 'plans')}
-                class="cursor-pointer text-xs font-semibold text-rose-400 hover:underline"
+                class="shrink-0 cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {isLight
+                  ? 'border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white'
+                  : 'border-white/20 bg-white/[0.06] text-zinc-100 hover:bg-white hover:text-black'}"
               >
-                Manage Plan →
+                Manage →
               </button>
             </div>
 
-            <div class="mt-5 flex flex-col gap-4">
+            <div class="relative z-10 mt-5 flex flex-col gap-4">
+              <!-- Characters Used Notched Meter -->
               <div>
-                <div class="flex items-center justify-between text-xs font-medium">
-                  <span class="opacity-75">Characters Used</span>
-                  <span class="font-mono font-bold">{fmtNumber(summary.chars_used)} / {fmtNumber(summary.chars_limit)}</span>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">Characters Used</span>
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-[11px] font-bold tabular-nums">{fmtNumber(summary.chars_used)} <span class="font-medium opacity-45">/ {fmtNumber(summary.chars_limit)}</span></span>
+                    <span class="rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold tabular-nums {isLight ? 'border-zinc-300 bg-white text-zinc-800' : 'border-white/15 bg-black/65 text-zinc-200'}">{quotaPct}%</span>
+                  </div>
                 </div>
-                <div class="mt-2 h-2 w-full overflow-hidden rounded-full {isLight ? 'bg-rose-100' : 'bg-white/10'}">
-                  <div class="h-full rounded-full bg-gradient-to-r from-rose-500 to-pink-400 transition-all" style="width: {quotaPct}%"></div>
+                <div class="relative mt-2 h-2.5 w-full overflow-hidden rounded-full border {isLight ? 'border-zinc-300 bg-white/80' : 'border-white/10 bg-black/70'}">
+                  <span class="pointer-events-none absolute inset-y-0 left-1/4 w-px {isLight ? 'bg-zinc-300/70' : 'bg-white/[0.08]'}" aria-hidden="true"></span>
+                  <span class="pointer-events-none absolute inset-y-0 left-1/2 w-px {isLight ? 'bg-zinc-300/70' : 'bg-white/[0.08]'}" aria-hidden="true"></span>
+                  <span class="pointer-events-none absolute inset-y-0 left-3/4 w-px {isLight ? 'bg-zinc-300/70' : 'bg-white/[0.08]'}" aria-hidden="true"></span>
+                  <div
+                    class="h-full rounded-full transition-all duration-500 {isLight
+                      ? 'bg-gradient-to-r from-zinc-900 to-rose-500'
+                      : 'bg-gradient-to-r from-[#be123c] via-[#fb7185] to-[#fafafa]'}"
+                    style="width: {Math.max(summary.chars_used > 0 ? 3 : 0, quotaPct)}%"
+                  ></div>
                 </div>
               </div>
 
+              <!-- Voice Clones Notched Meter -->
               <div>
-                <div class="flex items-center justify-between text-xs font-medium">
-                  <span class="opacity-75">Voice Clones</span>
-                  <span class="font-mono font-bold">{summary.clones_used} / {summary.clones_limit}</span>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] opacity-60">Voice Clones</span>
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-[11px] font-bold tabular-nums">{summary.clones_used} <span class="font-medium opacity-45">/ {summary.clones_limit}</span></span>
+                    <span class="rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold tabular-nums {isLight ? 'border-zinc-300 bg-white text-zinc-800' : 'border-white/15 bg-black/65 text-zinc-200'}">{Math.min(100, Math.round((summary.clones_used / Math.max(1, summary.clones_limit)) * 100))}%</span>
+                  </div>
                 </div>
-                <div class="mt-2 h-2 w-full overflow-hidden rounded-full {isLight ? 'bg-rose-100' : 'bg-white/10'}">
+                <div class="relative mt-2 h-2.5 w-full overflow-hidden rounded-full border {isLight ? 'border-zinc-300 bg-white/80' : 'border-white/10 bg-black/70'}">
                   <div
-                    class="h-full rounded-full bg-gradient-to-r from-rose-400 to-amber-300 transition-all"
-                    style="width: {Math.min(100, Math.round((summary.clones_used / Math.max(1, summary.clones_limit)) * 100))}%"
+                    class="h-full rounded-full transition-all duration-500 {isLight
+                      ? 'bg-zinc-900'
+                      : 'bg-gradient-to-r from-[#fda4af] to-[#fafafa]'}"
+                    style="width: {Math.max(summary.clones_used > 0 ? 3 : 0, Math.min(100, Math.round((summary.clones_used / Math.max(1, summary.clones_limit)) * 100)))}%"
                   ></div>
                 </div>
               </div>
 
               <div class="grid grid-cols-2 gap-3 pt-1">
-                <div class="rounded-2xl border p-3.5 {isLight ? 'border-rose-200 bg-rose-50/60' : 'border-white/10 bg-black/40'}">
-                  <div class="text-[10px] font-mono uppercase opacity-60">Active API Keys</div>
-                  <div class="mt-1 font-mono text-xl font-extrabold">{summary.active_keys}</div>
-                </div>
-                <div class="rounded-2xl border p-3.5 {isLight ? 'border-rose-200 bg-rose-50/60' : 'border-white/10 bg-black/40'}">
-                  <div class="text-[10px] font-mono uppercase opacity-60">Total Requests</div>
-                  <div class="mt-1 font-mono text-xl font-extrabold">{fmtNumber(summary.total_requests)}</div>
+                <button
+                  type="button"
+                  onclick={() => (activeTab = 'keys')}
+                  class="group cursor-pointer rounded-2xl border p-4 text-left transition-all hover:-translate-y-0.5 {isLight
+                    ? 'border-zinc-300 bg-white/85 hover:border-zinc-400 shadow-sm'
+                    : 'border-white/12 bg-black/55 hover:border-white/25'}"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] opacity-55">Active API Keys</span>
+                    <span class="font-mono text-[10px] opacity-40 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100">→</span>
+                  </div>
+                  <div class="mt-2 font-mono text-2xl font-extrabold leading-none tabular-nums">{summary.active_keys}</div>
+                </button>
+
+                <div
+                  class="rounded-2xl border p-4 {isLight
+                    ? 'border-zinc-300 bg-white/85 shadow-sm'
+                    : 'border-white/12 bg-black/55'}"
+                >
+                  <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] opacity-55">Total Requests</div>
+                  <div class="mt-2 font-mono text-2xl font-extrabold leading-none tabular-nums">{fmtNumber(summary.total_requests)}</div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="rounded-3xl border p-6 {cardCls}">
-            <h3 class="text-base font-bold tracking-tight">Session</h3>
-            <p class="mt-1 text-xs opacity-60">Signed in as <span class="font-medium opacity-90">{user.email}</span>.</p>
-            <div class="mt-4 flex flex-wrap gap-2.5">
+          <div class="relative overflow-hidden rounded-3xl border p-6 {cardCls}">
+            <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+            <div
+              class="pointer-events-none absolute inset-x-8 top-0 h-px {isLight
+                ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+                : 'bg-gradient-to-r from-transparent via-white/30 to-transparent'}"
+              aria-hidden="true"
+            ></div>
+
+            <div class="relative z-10 flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <span
+                  class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-800 shadow-sm'
+                    : 'border-white/15 bg-black/65 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'}"
+                >
+                  <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="text-sm font-bold tracking-tight">Session &amp; Access</h3>
+                  <p class="text-[11px] opacity-55">Current authenticated browser session</p>
+                </div>
+              </div>
+              <span class="shrink-0 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-emerald-300">
+                <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+                Active
+              </span>
+            </div>
+
+            <div class="relative z-10 mt-4 rounded-xl border px-3.5 py-2.5 font-mono text-[11px] {isLight ? 'border-zinc-300 bg-white/80 text-zinc-700' : 'border-white/10 bg-black/55 text-zinc-300'}">
+              Signed in as <span class="font-bold {isLight ? 'text-zinc-950' : 'text-white'}">{user.email}</span>
+            </div>
+
+            <div class="relative z-10 mt-4 grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onclick={() => (activeTab = 'keys')}
-                class="cursor-pointer rounded-full border px-4 py-2 text-xs font-semibold transition-colors {isLight
-                  ? 'border-rose-200 hover:bg-rose-50'
-                  : 'border-white/15 bg-white/5 hover:bg-white/10'}"
+                class="cursor-pointer rounded-xl border px-4 py-2.5 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all {isLight
+                  ? 'border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white'
+                  : 'border-white/18 bg-white/[0.06] text-zinc-100 hover:bg-white hover:text-black'}"
               >
-                Manage API Keys
+                API Keys →
               </button>
               <button
                 type="button"
                 onclick={onLogout}
-                class="cursor-pointer rounded-full border border-red-400/35 bg-red-500/10 px-4 py-2 text-xs font-bold text-red-300 transition-colors hover:bg-red-500/20"
+                class="cursor-pointer rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-2.5 font-mono text-[10.5px] font-bold uppercase tracking-wider text-red-300 transition-colors hover:border-red-400/50 hover:bg-red-500/20"
               >
                 Sign Out
               </button>
@@ -2460,5 +3012,9 @@
   @keyframes ud-dash {
     from { stroke-dashoffset: 0; }
     to { stroke-dashoffset: -36; }
+  }
+
+  .ud-line-glow {
+    filter: drop-shadow(0 0 6px rgba(253, 164, 175, 0.35));
   }
 </style>

@@ -10,14 +10,30 @@
     SPOKEN_TTS_SAMPLE_TEXTS,
     SPOKEN_TTS_STREAM_CHUNK_OPTIONS,
   } from './lib/spokenTtsCatalog'
-  import { apiFetch, getStoredToken, setStoredToken, uploadChatImage, type UserProfile } from './lib/api'
+  import {
+    apiFetch,
+    CHAT_IMAGE_ACCEPT,
+    DEFAULT_SITE_SETTINGS,
+    getStoredToken,
+    isExternalHref,
+    safeHref,
+    setStoredToken,
+    uploadChatImage,
+    validateChatImageFile,
+    type AdItem,
+    type SiteConfigResponse,
+    type SiteSettings,
+    type UserProfile,
+  } from './lib/api'
   import ContactSheet from './components/ContactSheet.svelte'
+  import SiteIcons from './components/SiteIcons.svelte'
   import AuthPage from './pages/landing/AuthPage.svelte'
   import Logo from './components/Logo.svelte'
   import UserDashboard from './pages/user/UserDashboard.svelte'
   import AdminDashboard from './pages/admin/AdminDashboard.svelte'
   import AdminLoginPage from './pages/admin/AdminLoginPage.svelte'
   import ApiDocsPage from './pages/landing/ApiDocsPage.svelte'
+  import VoiceShowcase from './components/VoiceShowcase.svelte'
 
   // ── Isolated User & Admin Sessions + Path-Based Routing ──────────
   type AppView = 'home' | 'auth' | 'dashboard' | 'admin-login' | 'admin' | 'docs'
@@ -26,8 +42,72 @@
   let appView = $state<AppView>('home')
   let authMode = $state<'login' | 'register'>('login')
   let docsEngine = $state<'tts' | 'stt'>('tts')
+  let dashboardInitialTab = $state<'analytics' | 'profile' | 'keys' | 'plans' | 'docs'>('analytics')
   let docsReturnView = $state<'home' | 'dashboard' | 'admin'>('home')
   let contactSheetOpen = $state(false)
+
+  // ── Live Site Settings & Ads (managed from Admin Dashboard) ──────
+  let siteSettings = $state<SiteSettings>(DEFAULT_SITE_SETTINGS)
+  let siteAds = $state<AdItem[]>([])
+  let dismissedAdIds = $state<string[]>([])
+
+  const headerAds = $derived(siteAds.filter((a) => a.placement === 'header' && a.active && !dismissedAdIds.includes(a.id)))
+  const bannerAds = $derived(siteAds.filter((a) => a.placement === 'banner' && a.active && !dismissedAdIds.includes(a.id)))
+  const bottomAds = $derived(siteAds.filter((a) => a.placement === 'bottom' && a.active && !dismissedAdIds.includes(a.id)))
+  const activeHeaderAd = $derived(headerAds[0] ?? null)
+  const activeBottomAd = $derived(bottomAds[0] ?? null)
+
+  const footerSocialLinks = $derived(siteSettings.social_links.filter((s) => s.enabled !== false && s.show_footer !== false))
+  const headerContactButtons = $derived(siteSettings.contact_buttons.filter((c) => c.enabled !== false && c.show_header))
+  const footerContactButtons = $derived(siteSettings.contact_buttons.filter((c) => c.enabled !== false && c.show_footer))
+  const chatContactButtons = $derived(siteSettings.contact_buttons.filter((c) => c.enabled !== false && c.show_chat))
+  const headerNavLinks = $derived(siteSettings.nav_links.filter((n) => n.enabled !== false && n.show_header))
+  const footerNavLinks = $derived(siteSettings.nav_links.filter((n) => n.enabled !== false && n.show_footer))
+
+  async function loadSiteConfig() {
+    try {
+      const res = await fetch('/api/site-config')
+      if (!res.ok) return
+      const data = (await res.json()) as SiteConfigResponse
+      if (data?.settings) {
+        siteSettings = {
+          social_links: Array.isArray(data.settings.social_links) ? data.settings.social_links : [],
+          contact_buttons: Array.isArray(data.settings.contact_buttons) ? data.settings.contact_buttons : [],
+          nav_links: Array.isArray(data.settings.nav_links) ? data.settings.nav_links : [],
+          updated_at: data.settings.updated_at,
+        }
+      }
+      if (Array.isArray(data?.ads)) {
+        siteAds = data.ads
+      }
+    } catch {}
+  }
+
+  function dismissAd(id: string) {
+    if (!dismissedAdIds.includes(id)) {
+      dismissedAdIds = [...dismissedAdIds, id]
+    }
+  }
+
+  function navigateHref(rawUrl: string, e?: Event) {
+    const href = safeHref(rawUrl)
+    if (href === '/docs' || href === '/docs/tts') {
+      e?.preventDefault()
+      openDocs('tts', appView === 'dashboard' || appView === 'admin' ? appView : 'home')
+    } else if (href === '/docs/stt') {
+      e?.preventDefault()
+      openDocs('stt', appView === 'dashboard' || appView === 'admin' ? appView : 'home')
+    } else if (href === '/login') {
+      e?.preventDefault()
+      openAuth('login')
+    } else if (href === '/signup') {
+      e?.preventDefault()
+      openAuth('register')
+    } else if (href === '/dashboard') {
+      e?.preventDefault()
+      openView('dashboard')
+    }
+  }
 
   function pushPath(path: string, replace = false) {
     try {
@@ -159,6 +239,7 @@
     const adminToken = getStoredToken('admin')
 
     await Promise.all([
+      loadSiteConfig(),
       userToken
         ? apiFetch<{ user: UserProfile }>('/api/auth/me', {}, 'user')
             .then((res) => { currentUser = res.user })
@@ -624,9 +705,12 @@ ${selectedApiEndpoint.snippet}`
   // ── Floating Bottom-Right Contact Support / Live Chat Sheet ──────
   type SupportMsg = { id: string | number; from: 'user' | 'support'; text: string; imageUrl?: string | null; time: string }
   let supportOpen = $state(false)
+  let supportOnline = $state(false)
+  let supportReplyEta = $state('We will contact you within 2 hours')
   let supportDraft = $state('')
   let supportImageFile = $state<File | null>(null)
   let supportImagePreview = $state('')
+  let supportImageError = $state('')
   let supportUploading = $state(false)
   let supportLightboxUrl = $state('')
   let supportFileInputEl = $state<HTMLInputElement | null>(null)
@@ -643,14 +727,19 @@ ${selectedApiEndpoint.snippet}`
   function pickSupportImage(e: Event) {
     const input = e.currentTarget as HTMLInputElement
     const file = input.files?.[0]
+    input.value = ''
     if (!file) return
-    if (!file.type.startsWith('image/')) return
+    const validationErr = validateChatImageFile(file)
+    if (validationErr) {
+      supportImageError = validationErr
+      return
+    }
+    supportImageError = ''
     if (supportImagePreview) {
       try { URL.revokeObjectURL(supportImagePreview) } catch {}
     }
     supportImageFile = file
     supportImagePreview = URL.createObjectURL(file)
-    input.value = ''
   }
 
   function clearSupportImage() {
@@ -659,6 +748,7 @@ ${selectedApiEndpoint.snippet}`
     }
     supportImageFile = null
     supportImagePreview = ''
+    supportImageError = ''
   }
 
   async function syncSupportMessages() {
@@ -688,9 +778,45 @@ ${selectedApiEndpoint.snippet}`
     } catch {}
   }
 
+  async function fetchSupportStatus() {
+    try {
+      const res = await fetch('/api/support/status')
+      if (!res.ok) return
+      const data = await res.json()
+      supportOnline = Boolean(data?.online)
+      supportReplyEta = String(
+        data?.reply_eta ||
+          (supportOnline
+            ? 'Typically replies in a few minutes'
+            : 'We will contact you within 2 hours'),
+      )
+    } catch {
+      supportOnline = false
+      supportReplyEta = 'We will contact you within 2 hours'
+    }
+  }
+
   $effect(() => {
-    if (supportOpen && currentUser) {
-      void syncSupportMessages()
+    if (appView === 'admin' || appView === 'admin-login') {
+      supportOpen = false
+      return
+    }
+    if (supportOpen) {
+      void fetchSupportStatus()
+      void loadSiteConfig()
+      if (currentUser) void syncSupportMessages()
+      const statusTimer = setInterval(() => {
+        void fetchSupportStatus()
+      }, 30000)
+      const msgTimer = currentUser
+        ? setInterval(() => {
+            void syncSupportMessages()
+          }, 8000)
+        : null
+      return () => {
+        clearInterval(statusTimer)
+        if (msgTimer) clearInterval(msgTimer)
+      }
     }
   })
 
@@ -754,11 +880,15 @@ ${selectedApiEndpoint.snippet}`
         }),
       })
       void syncSupportMessages()
-    } catch {
+    } catch (err) {
+      const msgText =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not upload/send right now. Please try again.'
       const ack: SupportMsg = {
         id: Date.now() + 1,
         from: 'support',
-        text: 'Could not upload/send right now. Please try again.',
+        text: msgText,
         time: nowTimeLabel(),
       }
       supportMessages = [...supportMessages, ack]
@@ -1382,13 +1512,29 @@ ${selectedApiEndpoint.snippet}`
     onToggleTheme={toggleTheme}
     onBackHome={() => openView(docsReturnView)}
     onOpenAuth={openAuth}
-    onOpenDashboard={() => openView(docsReturnView === 'admin' && currentAdmin ? 'admin' : 'dashboard')}
+    onOpenDashboard={() => {
+      if (docsReturnView === 'admin' && currentAdmin) {
+        openView('admin')
+        return
+      }
+      dashboardInitialTab = 'analytics'
+      openView('dashboard')
+    }}
+    onManageKeys={() => {
+      if (!currentUser) {
+        openAuth('login')
+        return
+      }
+      dashboardInitialTab = 'keys'
+      openView('dashboard')
+    }}
     onOpenContact={() => (supportOpen = true)}
   />
 {:else if appView === 'dashboard' && currentUser}
   <UserDashboard
     user={currentUser}
     {theme}
+    initialTab={dashboardInitialTab}
     onUserUpdate={(u) => (currentUser = u)}
     onLogout={handleLogout}
     onBackHome={() => openView('home')}
@@ -1400,7 +1546,7 @@ ${selectedApiEndpoint.snippet}`
     admin={currentAdmin}
     {theme}
     onLogout={handleAdminLogout}
-    onBackHome={() => openView('home')}
+    onBackHome={() => { void loadSiteConfig(); openView('home') }}
   />
 {:else}
   <!-- ══════════ FULL-BLEED HERO + SEAMLESS NAVBAR (Zoes Style) ══════════ -->
@@ -1408,22 +1554,88 @@ ${selectedApiEndpoint.snippet}`
     <div class="tts-hero-grid" aria-hidden="true"></div>
     <div class="tts-hero-glow" aria-hidden="true"></div>
 
+    <!-- Admin-Controlled Header Ad Bar (Same color as Navbar + Mascot felt/hair texture + subtle divider) -->
+    {#if activeHeaderAd}
+      <div
+        class="relative z-30 w-full overflow-hidden border-b {theme === 'light'
+          ? 'border-zinc-900/10 bg-transparent text-zinc-900'
+          : 'border-[#94a3ff]/15 bg-transparent text-slate-100'}"
+      >
+        <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-70" aria-hidden="true"></div>
+        <div class="relative z-10 mx-auto flex max-w-7xl items-center justify-between gap-2.5 px-4 py-2 text-xs sm:gap-3 sm:px-6">
+          <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+            {#if activeHeaderAd.image_url}
+              <img src={activeHeaderAd.image_url} alt={activeHeaderAd.title} class="h-6 w-6 shrink-0 rounded-md border object-cover {theme === 'light' ? 'border-zinc-300' : 'border-white/15'}" />
+            {:else if activeHeaderAd.icon_key !== 'none'}
+              <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border {theme === 'light' ? 'border-zinc-300/70 bg-white/60 text-zinc-800' : 'border-white/15 bg-white/[0.06] text-slate-200'}">
+                <SiteIcons name={activeHeaderAd.icon_key} cls="h-3.5 w-3.5" />
+              </span>
+            {/if}
+            {#if activeHeaderAd.badge}
+              <span class="hidden shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider sm:inline-flex {theme === 'light' ? 'border-zinc-400/50 bg-white/70 text-zinc-800' : 'border-white/15 bg-white/[0.07] text-slate-200'}">
+                {activeHeaderAd.badge}
+              </span>
+            {/if}
+            <span class="truncate font-semibold">{activeHeaderAd.title}</span>
+            {#if activeHeaderAd.subtitle}
+              <span class="hidden truncate md:inline {theme === 'light' ? 'text-zinc-600' : 'text-slate-300/75'}">· {activeHeaderAd.subtitle}</span>
+            {/if}
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {#if activeHeaderAd.cta_text && activeHeaderAd.cta_url}
+              <a
+                href={safeHref(activeHeaderAd.cta_url)}
+                target={isExternalHref(activeHeaderAd.cta_url) ? '_blank' : undefined}
+                rel={isExternalHref(activeHeaderAd.cta_url) ? 'noopener noreferrer' : undefined}
+                onclick={(e) => navigateHref(activeHeaderAd.cta_url, e)}
+                class="whitespace-nowrap rounded-full px-3.5 py-1 text-[11px] font-bold transition-colors {theme === 'light'
+                  ? 'bg-zinc-900 text-white hover:bg-black'
+                  : 'bg-white text-[#070a16] hover:bg-slate-200'}"
+              >
+                {activeHeaderAd.cta_text}
+              </a>
+            {/if}
+            <button
+              type="button"
+              onclick={() => dismissAd(activeHeaderAd.id)}
+              aria-label="Dismiss announcement"
+              class="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border text-[11px] transition-colors {theme === 'light'
+                ? 'border-zinc-400/50 text-zinc-700 hover:bg-black/10'
+                : 'border-white/15 text-slate-300 hover:bg-white/10 hover:text-white'}"
+            >✕</button>
+          </div>
+        </div>
+      </div>
+    {/if}
+
     <!-- Seamless Floating Navbar (zero separate bar, blends straight into hero gradient) -->
-    <header class="absolute top-0 inset-x-0 z-20 w-full bg-transparent">
+    <header class="relative z-20 w-full bg-transparent">
       <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-5">
         <a href="#top" class="flex items-center">
           <Logo size="md" {theme} />
         </a>
         <nav class="hidden items-center gap-5 text-sm font-medium text-white/80 md:flex">
+          {#if headerNavLinks.length > 0}
+            {#each headerNavLinks as nl (nl.id)}
+              <a
+                href={safeHref(nl.url)}
+                target={isExternalHref(nl.url) ? '_blank' : undefined}
+                rel={isExternalHref(nl.url) ? 'noopener noreferrer' : undefined}
+                onclick={(e) => navigateHref(nl.url, e)}
+                class="hover:text-rose-300 transition-colors"
+              >{nl.label}</a>
+            {/each}
+          {:else}
+            <a href="#step-generate" onclick={() => { sttLangOpen = false }} class="hover:text-rose-300 transition-colors">STT</a>
+            <a href="#step-generate" class="hover:text-rose-300 transition-colors">TTS</a>
+            <a href="#cloning" class="hover:text-rose-300 transition-colors">Clone</a>
+            <a href="#step-generate" onclick={(e) => { e.preventDefault(); handleBottomTab('stream') }} class="hover:text-rose-300 transition-colors">Stream</a>
+          {/if}
           <button
             type="button"
             onclick={() => openDocs('tts', 'home')}
             class="cursor-pointer hover:text-rose-300 transition-colors"
           >API Docs</button>
-          <a href="#step-generate" onclick={() => { sttLangOpen = false }} class="hover:text-rose-300 transition-colors">STT</a>
-          <a href="#step-generate" class="hover:text-rose-300 transition-colors">TTS</a>
-          <a href="#cloning" class="hover:text-rose-300 transition-colors">Clone</a>
-          <a href="#step-generate" onclick={(e) => { e.preventDefault(); handleBottomTab('stream') }} class="hover:text-rose-300 transition-colors">Stream</a>
           <button
             type="button"
             onclick={() => (supportOpen = true)}
@@ -1431,6 +1643,18 @@ ${selectedApiEndpoint.snippet}`
           >Contact</button>
         </nav>
         <div class="flex items-center gap-2">
+          {#each headerContactButtons.slice(0, 2) as cb (cb.id)}
+            <a
+              href={safeHref(cb.url)}
+              target={isExternalHref(cb.url) ? '_blank' : undefined}
+              rel={isExternalHref(cb.url) ? 'noopener noreferrer' : undefined}
+              onclick={(e) => navigateHref(cb.url, e)}
+              class="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-white/90 backdrop-blur-md transition-all hover:border-white/40 hover:bg-white/15 hover:text-white"
+            >
+              <SiteIcons name={cb.type} cls="h-3.5 w-3.5" />
+              <span>{cb.label}</span>
+            </a>
+          {/each}
           <button
             type="button"
             onclick={toggleTheme}
@@ -1483,7 +1707,7 @@ ${selectedApiEndpoint.snippet}`
     </header>
 
     <!-- Floating Centered Headline Above Artwork Horizon -->
-    <div class="relative z-10 mx-auto max-w-4xl px-5 pt-24 pb-6 text-center sm:pt-28 sm:pb-8">
+    <div class="relative z-10 mx-auto max-w-4xl px-5 pt-5 pb-6 text-center sm:pt-7 sm:pb-8">
       <h1 class="text-4xl font-extrabold tracking-tight text-white sm:text-6xl md:text-[64px] leading-[1.06] drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]">
         Your voices.
         <span class="block relative mx-auto w-fit bg-gradient-to-r from-rose-300 via-red-200 to-rose-400 bg-clip-text text-transparent pb-1.5">
@@ -1573,8 +1797,90 @@ ${selectedApiEndpoint.snippet}`
       {/each}
     </div>
 
+  <!-- ══════════ ADMIN-CONTROLLED BANNER AD SLOT ══════════ -->
+  {#if bannerAds.length > 0}
+    <div class="relative z-10 mx-auto max-w-6xl space-y-3 px-4 pt-10 sm:px-16 sm:pt-14">
+      {#each bannerAds as ad (ad.id)}
+        <div
+          class="relative overflow-hidden rounded-2xl border px-4 py-4 backdrop-blur-md sm:px-6 {theme === 'light'
+            ? 'border-zinc-300 bg-white/95 text-zinc-900 shadow-sm'
+            : 'border-white/12 bg-gradient-to-br from-[#18181b]/95 via-[#0f0f11]/95 to-[#09090b]/95 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-35" aria-hidden="true"></div>
+          <div class="relative z-10 flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div class="flex min-w-0 items-start gap-3 sm:items-center sm:gap-3.5">
+              {#if ad.image_url}
+                <img src={ad.image_url} alt={ad.title} class="h-11 w-11 shrink-0 rounded-xl border object-cover {theme === 'light' ? 'border-zinc-200' : 'border-white/15'}" />
+              {:else if ad.icon_key !== 'none'}
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:h-11 sm:w-11 {theme === 'light' ? 'border-zinc-200 bg-zinc-100 text-zinc-800' : 'border-white/12 bg-white/[0.06] text-zinc-100'}">
+                  <SiteIcons name={ad.icon_key} cls="h-4.5 w-4.5 sm:h-5 sm:w-5" />
+                </span>
+              {/if}
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  {#if ad.badge}
+                    <span class="rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {theme === 'light' ? 'border-zinc-300 bg-zinc-100 text-zinc-700' : 'border-white/15 bg-white/[0.07] text-zinc-300'}">
+                      {ad.badge}
+                    </span>
+                  {/if}
+                  <h3 class="text-sm font-bold tracking-tight sm:text-base">{ad.title}</h3>
+                </div>
+                {#if ad.subtitle}
+                  <p class="mt-0.5 text-xs leading-relaxed {theme === 'light' ? 'text-zinc-600' : 'text-zinc-400'}">{ad.subtitle}</p>
+                {/if}
+              </div>
+            </div>
+            <div class="flex shrink-0 items-center justify-end gap-2 sm:gap-2.5">
+              {#if ad.cta_text && ad.cta_url}
+                <a
+                  href={safeHref(ad.cta_url)}
+                  target={isExternalHref(ad.cta_url) ? '_blank' : undefined}
+                  rel={isExternalHref(ad.cta_url) ? 'noopener noreferrer' : undefined}
+                  onclick={(e) => navigateHref(ad.cta_url, e)}
+                  class="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold transition-colors sm:flex-none {theme === 'light'
+                    ? 'bg-zinc-900 text-white hover:bg-black'
+                    : 'bg-white text-black hover:bg-zinc-200'}"
+                >
+                  {ad.cta_text} →
+                </a>
+              {/if}
+              <button
+                type="button"
+                onclick={() => dismissAd(ad.id)}
+                aria-label="Dismiss banner"
+                class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border text-xs transition-colors sm:h-7 sm:w-7 {theme === 'light'
+                  ? 'border-zinc-300 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                  : 'border-white/15 text-zinc-400 hover:bg-white/10 hover:text-white'}"
+              >✕</button>
+            </div>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <!-- ══════════ SUPPORTED VOICES BY LANGUAGE (AUDIO PREVIEWS) ══════════ -->
+  <VoiceShowcase
+    {theme}
+    {selectedVoice}
+    onUseVoice={(v) => {
+      selectedLang = v.lang
+      selectedRegion = v.variety || ''
+      selectedVoice = v.id
+      document.getElementById('step-generate')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }}
+    onClaimOffer={() => {
+      if (currentUser) {
+        appView = 'dashboard'
+        pushPath('/dashboard', false)
+      } else {
+        openAuth('register')
+      }
+    }}
+  />
+
   <!-- ══════════ 3-STEP WORKFLOW (LEFT) + VISUAL GLASS CARDS (RIGHT) ══════════ -->
-  <section id="studio" class="relative z-10 mx-auto w-full max-w-[1720px] px-6 sm:px-10 lg:px-16 pt-48 pb-24 sm:pt-60 lg:pt-72 sm:pb-28">
+  <section id="studio" class="relative z-10 mx-auto w-full max-w-[1720px] px-6 sm:px-10 lg:px-16 pt-20 pb-24 sm:pt-24 lg:pt-28 sm:pb-28">
     <!-- Subtle ambient crimson rim spotlights echoing the hero table glow -->
     <div class="pointer-events-none absolute -left-24 top-28 h-[420px] w-[420px] rounded-full bg-rose-700/15 blur-[130px]" aria-hidden="true"></div>
     <div class="pointer-events-none absolute -right-20 top-48 h-[380px] w-[380px] rounded-full bg-red-600/15 blur-[130px]" aria-hidden="true"></div>
@@ -3933,10 +4239,70 @@ ${selectedApiEndpoint.snippet}`
     </div>
   </section>
 
+  <!-- ══════════ ADMIN-CONTROLLED BOTTOM AD BAR ══════════ -->
+  {#if activeBottomAd}
+    <section class="relative z-10 mx-auto max-w-6xl px-4 pb-10 sm:px-16">
+      <div
+        class="relative overflow-hidden rounded-2xl border px-4 py-4 backdrop-blur-md sm:px-6 {theme === 'light'
+          ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm'
+          : 'border-white/12 bg-gradient-to-br from-[#18181b]/95 via-[#0f0f11]/95 to-[#09090b]/95 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'}"
+      >
+        <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-35" aria-hidden="true"></div>
+        <div class="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex min-w-0 items-start gap-3 sm:items-center">
+            {#if activeBottomAd.image_url}
+              <img src={activeBottomAd.image_url} alt={activeBottomAd.title} class="h-10 w-10 shrink-0 rounded-xl border object-cover {theme === 'light' ? 'border-zinc-200' : 'border-white/15'}" />
+            {:else if activeBottomAd.icon_key !== 'none'}
+              <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {theme === 'light' ? 'border-zinc-200 bg-zinc-100 text-zinc-800' : 'border-white/12 bg-white/[0.06] text-zinc-100'}">
+                <SiteIcons name={activeBottomAd.icon_key} cls="h-4.5 w-4.5" />
+              </span>
+            {/if}
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                {#if activeBottomAd.badge}
+                  <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider {theme === 'light' ? 'border-zinc-300 bg-zinc-100 text-zinc-700' : 'border-white/15 bg-white/[0.07] text-zinc-300'}">
+                    {activeBottomAd.badge}
+                  </span>
+                {/if}
+                <span class="text-sm font-bold leading-snug">{activeBottomAd.title}</span>
+              </div>
+              {#if activeBottomAd.subtitle}
+                <p class="mt-0.5 text-xs leading-relaxed {theme === 'light' ? 'text-zinc-600' : 'text-zinc-400'}">{activeBottomAd.subtitle}</p>
+              {/if}
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center justify-end gap-2">
+            {#if activeBottomAd.cta_text && activeBottomAd.cta_url}
+              <a
+                href={safeHref(activeBottomAd.cta_url)}
+                target={isExternalHref(activeBottomAd.cta_url) ? '_blank' : undefined}
+                rel={isExternalHref(activeBottomAd.cta_url) ? 'noopener noreferrer' : undefined}
+                onclick={(e) => navigateHref(activeBottomAd.cta_url, e)}
+                class="flex-1 whitespace-nowrap rounded-full px-4 py-1.5 text-center text-xs font-bold transition-colors sm:flex-none {theme === 'light'
+                  ? 'bg-zinc-900 text-white hover:bg-black'
+                  : 'bg-white text-black hover:bg-zinc-200'}"
+              >
+                {activeBottomAd.cta_text}
+              </a>
+            {/if}
+            <button
+              type="button"
+              onclick={() => dismissAd(activeBottomAd.id)}
+              aria-label="Dismiss bottom promotion"
+              class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border text-xs transition-colors sm:h-7 sm:w-7 {theme === 'light'
+                ? 'border-zinc-300 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                : 'border-white/15 text-zinc-400 hover:bg-white/10 hover:text-white'}"
+            >✕</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  {/if}
+
   <!-- ══════════ PURE BLACK FOOTER ══════════ -->
-  <footer class="border-t border-white/[0.08] bg-black">
+  <footer class="relative z-10 border-t border-white/[0.08] bg-black">
     <div class="mx-auto grid max-w-6xl grid-cols-1 gap-10 px-5 py-14 sm:grid-cols-4">
-      <div class="sm:col-span-2 space-y-3">
+      <div class="sm:col-span-2 space-y-4">
         <div class="flex items-center gap-2.5 text-base font-bold tracking-tight text-white">
           <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 border border-white/15 text-zinc-200">
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
@@ -3948,17 +4314,69 @@ ${selectedApiEndpoint.snippet}`
         <p class="max-w-sm text-sm text-zinc-500 leading-relaxed">
           Free AI Text-to-Speech, Live Audio Streaming, and 10-Second Voice Cloning powered by Go + Svelte and <code class="font-mono text-zinc-300">spoken-tts-25</code>.
         </p>
+
+        {#if footerSocialLinks.length > 0}
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            {#each footerSocialLinks as soc (soc.id)}
+              <a
+                href={safeHref(soc.url)}
+                target={isExternalHref(soc.url) ? '_blank' : undefined}
+                rel={isExternalHref(soc.url) ? 'noopener noreferrer' : undefined}
+                aria-label={soc.label}
+                title={soc.label}
+                class="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-all hover:border-white/35 hover:bg-white/15 hover:text-white"
+              >
+                <SiteIcons name={soc.platform} cls="h-3.5 w-3.5" />
+                <span>{soc.label}</span>
+              </a>
+            {/each}
+          </div>
+        {/if}
+
+        {#if footerContactButtons.length > 0}
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            {#each footerContactButtons as cb (cb.id)}
+              <a
+                href={safeHref(cb.url)}
+                target={isExternalHref(cb.url) ? '_blank' : undefined}
+                rel={isExternalHref(cb.url) ? 'noopener noreferrer' : undefined}
+                onclick={(e) => navigateHref(cb.url, e)}
+                class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-zinc-300 transition-all hover:border-white/35 hover:bg-white/12 hover:text-white"
+              >
+                <SiteIcons name={cb.type} cls="h-3.5 w-3.5 shrink-0" />
+                <span class="truncate">{cb.label}</span>
+              </a>
+            {/each}
+          </div>
+        {/if}
       </div>
       <div class="space-y-2.5 text-sm">
         <div class="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-300">Studio</div>
-        <a href="#studio" class="block text-zinc-500 hover:text-white transition-colors">Generate Speech</a>
-        <a href="#studio" class="block text-zinc-500 hover:text-white transition-colors">Live Streaming</a>
-        <a href="#cloning" class="block text-zinc-500 hover:text-white transition-colors">Voice Cloning</a>
+        {#if footerNavLinks.length > 0}
+          {#each footerNavLinks as nl (nl.id)}
+            <a
+              href={safeHref(nl.url)}
+              target={isExternalHref(nl.url) ? '_blank' : undefined}
+              rel={isExternalHref(nl.url) ? 'noopener noreferrer' : undefined}
+              onclick={(e) => navigateHref(nl.url, e)}
+              class="block text-zinc-500 hover:text-white transition-colors"
+            >{nl.label}</a>
+          {/each}
+        {:else}
+          <a href="#studio" class="block text-zinc-500 hover:text-white transition-colors">Generate Speech</a>
+          <a href="#studio" class="block text-zinc-500 hover:text-white transition-colors">Live Streaming</a>
+          <a href="#cloning" class="block text-zinc-500 hover:text-white transition-colors">Voice Cloning</a>
+        {/if}
       </div>
       <div class="space-y-2.5 text-sm">
         <div class="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-300">Resources</div>
         <a href="#features" class="block text-zinc-500 hover:text-white transition-colors">25+ Languages</a>
         <a href="#creators" class="block text-zinc-500 hover:text-white transition-colors">Social Creators</a>
+        <button
+          type="button"
+          onclick={() => openDocs('tts', 'home')}
+          class="block cursor-pointer text-zinc-500 hover:text-white transition-colors"
+        >API Docs</button>
         <span class="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200">
           <span class="h-1.5 w-1.5 rounded-full bg-zinc-200"></span>
           100% Free · $0 Cost
@@ -4035,7 +4453,8 @@ ${selectedApiEndpoint.snippet}`
   </div>
 {/if}
 
-<!-- ══════════ SHARED FLOATING BOTTOM-RIGHT LIVE CHAT SHEET (Landing, User & Admin) ══════════ -->
+<!-- ══════════ SHARED FLOATING BOTTOM-RIGHT LIVE CHAT SHEET (Landing & User Only — hidden on Admin) ══════════ -->
+{#if appView !== 'admin' && appView !== 'admin-login'}
 <div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
   {#if supportOpen}
     <section
@@ -4047,20 +4466,33 @@ ${selectedApiEndpoint.snippet}`
       <div class="support-sheet-glow pointer-events-none absolute inset-0" aria-hidden="true"></div>
 
       <!-- Header -->
-      <div class="support-sheet-header relative z-10 flex items-center justify-between px-4 py-3.5">
-        <div class="flex items-center gap-2.5">
-          <span class="relative flex h-2.5 w-2.5">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-70"></span>
-            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+      <div class="support-sheet-header relative z-10 flex items-center justify-between gap-2 px-4 py-3.5">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="relative flex h-2.5 w-2.5 shrink-0">
+            {#if supportOnline}
+              <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+              <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+            {:else}
+              <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-zinc-400/80"></span>
+            {/if}
           </span>
-          <div class="leading-tight">
-            <h3 class="support-title text-sm font-bold text-white">Contact Support</h3>
-            <p class="support-sub text-[10px] font-medium text-rose-200/75">
-              {#if currentUser}
-                Live Chat · <span class="font-mono text-rose-300">{currentUser.id}</span>
-              {:else}
-                Live Chat · Sign in on send
-              {/if}
+          <div class="min-w-0 leading-tight">
+            <div class="flex items-center gap-2">
+              <h3 class="support-title text-sm font-bold text-white">Contact Support</h3>
+              <span
+                class="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider {supportOnline
+                  ? theme === 'light'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                  : theme === 'light'
+                    ? 'border-zinc-300 bg-zinc-100 text-zinc-600'
+                    : 'border-white/15 bg-white/[0.06] text-zinc-300'}"
+              >
+                {supportOnline ? 'Admin Online' : 'Offline'}
+              </span>
+            </div>
+            <p class="support-sub mt-0.5 truncate text-[10px] font-medium text-rose-200/80">
+              {supportReplyEta}
             </p>
           </div>
         </div>
@@ -4075,6 +4507,24 @@ ${selectedApiEndpoint.snippet}`
           </svg>
         </button>
       </div>
+
+      <!-- Quick Contact / WhatsApp / Email / Join Buttons inside Chat Popup -->
+      {#if chatContactButtons.length > 0}
+        <div class="relative z-10 flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-black/25 px-3.5 py-2">
+          {#each chatContactButtons as cb (cb.id)}
+            <a
+              href={safeHref(cb.url)}
+              target={isExternalHref(cb.url) ? '_blank' : undefined}
+              rel={isExternalHref(cb.url) ? 'noopener noreferrer' : undefined}
+              onclick={(e) => navigateHref(cb.url, e)}
+              class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[10.5px] font-medium text-zinc-100 transition-colors hover:border-white/30 hover:bg-white/[0.14]"
+            >
+              <SiteIcons name={cb.type} cls="h-3 w-3 shrink-0" />
+              <span class="truncate">{cb.label}</span>
+            </a>
+          {/each}
+        </div>
+      {/if}
 
       <!-- Messages thread -->
       <div
@@ -4120,6 +4570,20 @@ ${selectedApiEndpoint.snippet}`
         {/if}
       </div>
 
+      <!-- Image attachment error banner -->
+      {#if supportImageError}
+        <div class="relative z-10 flex items-center justify-between gap-2 border-t border-rose-400/30 bg-rose-950/70 px-4 py-2 text-[11px] text-rose-200">
+          <span>{supportImageError}</span>
+          <button
+            type="button"
+            onclick={() => (supportImageError = '')}
+            class="cursor-pointer font-mono text-[10px] font-bold opacity-80 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      {/if}
+
       <!-- Image attachment preview strip -->
       {#if supportImagePreview}
         <div class="relative z-10 flex items-center gap-3 border-t border-white/10 bg-black/45 px-4 py-2">
@@ -4150,7 +4614,7 @@ ${selectedApiEndpoint.snippet}`
         <input
           bind:this={supportFileInputEl}
           type="file"
-          accept="image/*"
+          accept={CHAT_IMAGE_ACCEPT}
           onchange={pickSupportImage}
           class="hidden"
         />
@@ -4222,6 +4686,7 @@ ${selectedApiEndpoint.snippet}`
     <span class="absolute top-2.5 right-2.5 z-20 h-2 w-2 rounded-full bg-rose-400 ring-2 ring-[#16070c]"></span>
   </button>
 </div>
+{/if}
 
 {#if supportLightboxUrl}
   <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Image preview">

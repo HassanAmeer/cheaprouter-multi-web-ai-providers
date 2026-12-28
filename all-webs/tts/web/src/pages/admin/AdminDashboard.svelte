@@ -2,15 +2,20 @@
   import { onMount } from 'svelte'
   import {
     apiFetch,
+    CHAT_IMAGE_ACCEPT,
     fmtDate,
     fmtNumber,
     uploadChatImage,
+    validateChatImageFile,
+    type ChatConversationItem,
     type ContactMessageItem,
     type UsageLogItem,
     type UserProfile,
   } from '../../lib/api'
   import Logo from '../../components/Logo.svelte'
   import Toast from '../../components/Toast.svelte'
+  import SettingsPanel from '../../components/admin/SettingsPanel.svelte'
+  import AdsPanel from '../../components/admin/AdsPanel.svelte'
 
   let {
     admin,
@@ -24,9 +29,10 @@
     onBackHome: () => void
   } = $props()
 
-  type Tab = 'overview' | 'users' | 'usage' | 'messages' | 'providers'
+  type Tab = 'overview' | 'users' | 'usage' | 'messages' | 'providers' | 'ads' | 'settings'
   let activeTab = $state<Tab>('overview')
   let mobileMenuOpen = $state(false)
+  let activeAdsCount = $state(0)
 
   let loading = $state(false)
   let notice = $state('')
@@ -43,16 +49,28 @@
     estimated_mrr: 0,
   })
   let byPlan = $state<Array<{ plan_id: string; count: number }>>([])
+  let dailyUsageRaw = $state<Array<{ date: string; requests: number; chars: number }>>([])
+  let dailySignupsRaw = $state<Array<{ date: string; count: number }>>([])
+  let usageByKindRaw = $state<Array<{ kind: string; requests: number; chars: number }>>([])
+  let chartMetric = $state<'requests' | 'chars' | 'signups'>('requests')
+  let hoveredChartIdx = $state<number | null>(null)
   let providers = $state({ router_url: '', tts_api_configured: false, stt_api_configured: false })
 
   let users = $state<UserProfile[]>([])
   let userSearch = $state('')
   let logs = $state<UsageLogItem[]>([])
-  let messages = $state<ContactMessageItem[]>([])
-  let replyTargetId = $state('')
+  let conversations = $state<ChatConversationItem[]>([])
+  let convSearch = $state('')
+  let selectedConv = $state<ChatConversationItem | null>(null)
+  let drawerMessages = $state<ContactMessageItem[]>([])
+  let drawerLoading = $state(false)
+  let drawerScrollEl = $state<HTMLDivElement | null>(null)
+  let drawerFileInputEl = $state<HTMLInputElement | null>(null)
+  let copiedUserId = $state(false)
   let replyText = $state('')
   let replyImageFile = $state<File | null>(null)
   let replyImagePreview = $state('')
+  let replyImageError = $state('')
   let sendingReply = $state(false)
   let lightboxUrl = $state('')
 
@@ -102,6 +120,174 @@
     return Math.round(((count || 0) / planTotalCount) * 100)
   }
 
+  function last7DateKeys(): string[] {
+    const out: string[] = []
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date()
+      d.setUTCDate(d.getUTCDate() - i)
+      out.push(d.toISOString().slice(0, 10))
+    }
+    return out
+  }
+
+  function shortDayLabel(iso: string): string {
+    try {
+      const d = new Date(`${iso}T00:00:00Z`)
+      return d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })
+    } catch {
+      return iso.slice(5)
+    }
+  }
+
+  const dailyUsage = $derived.by(() => {
+    if (dailyUsageRaw.length > 0) return dailyUsageRaw
+    const days = last7DateKeys()
+    const map = new Map<string, { requests: number; chars: number }>()
+    for (const l of logs) {
+      const key = String(l.created_at || '').slice(0, 10)
+      if (!key) continue
+      const cur = map.get(key) || { requests: 0, chars: 0 }
+      cur.requests += 1
+      cur.chars += Number(l.chars_count || 0)
+      map.set(key, cur)
+    }
+    return days.map((date) => ({
+      date,
+      requests: map.get(date)?.requests || 0,
+      chars: map.get(date)?.chars || 0,
+    }))
+  })
+
+  const dailySignups = $derived.by(() => {
+    if (dailySignupsRaw.length > 0) return dailySignupsRaw
+    const days = last7DateKeys()
+    const map = new Map<string, number>()
+    for (const u of users) {
+      const key = String(u.created_at || '').slice(0, 10)
+      if (!key) continue
+      map.set(key, (map.get(key) || 0) + 1)
+    }
+    return days.map((date) => ({ date, count: map.get(date) || 0 }))
+  })
+
+  const activeSeries = $derived.by(() => {
+    if (chartMetric === 'signups') {
+      return dailySignups.map((d) => ({ date: d.date, label: shortDayLabel(d.date), value: d.count }))
+    }
+    if (chartMetric === 'chars') {
+      return dailyUsage.map((d) => ({ date: d.date, label: shortDayLabel(d.date), value: d.chars }))
+    }
+    return dailyUsage.map((d) => ({ date: d.date, label: shortDayLabel(d.date), value: d.requests }))
+  })
+
+  const chartMaxVal = $derived(Math.max(1, ...activeSeries.map((p) => p.value)))
+  const chartTotalVal = $derived(activeSeries.reduce((sum, p) => sum + p.value, 0))
+  const chartPeakVal = $derived(Math.max(0, ...activeSeries.map((p) => p.value)))
+  const chartAvgVal = $derived(Math.round(chartTotalVal / Math.max(1, activeSeries.length)))
+
+  const chartGeometry = $derived.by(() => {
+    const w = 640
+    const h = 210
+    const padL = 44
+    const padR = 18
+    const padT = 18
+    const padB = 34
+    const plotW = w - padL - padR
+    const plotH = h - padT - padB
+    const n = Math.max(1, activeSeries.length)
+    const step = n > 1 ? plotW / (n - 1) : 0
+    const barW = Math.min(28, plotW / (n * 1.9))
+
+    const pts = activeSeries.map((d, i) => {
+      const x = padL + (n > 1 ? i * step : plotW / 2)
+      const ratio = chartPeakVal > 0 ? d.value / chartMaxVal : 0
+      const y = padT + plotH - ratio * plotH
+      const barH = Math.max(d.value > 0 ? 4 : 0, ratio * plotH)
+      return { ...d, x, y, barH, barX: x - barW / 2, barW }
+    })
+
+    // Smooth cubic bezier line path
+    let linePath = ''
+    if (pts.length > 0) {
+      linePath = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
+      for (let i = 1; i < pts.length; i++) {
+        const p0 = pts[i - 1]
+        const p1 = pts[i]
+        const cx = ((p0.x + p1.x) / 2).toFixed(1)
+        linePath += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`
+      }
+    }
+
+    const baseY = padT + plotH
+    const areaPath =
+      pts.length > 0
+        ? `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
+        : ''
+
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+      y: padT + plotH - t * plotH,
+      label: chartPeakVal > 0 ? fmtNumber(Math.round(chartMaxVal * t)) : t === 0 ? '0' : '',
+    }))
+
+    return { w, h, padL, padR, padT, padB, baseY, pts, linePath, areaPath, ticks }
+  })
+
+  const hoveredTip = $derived.by(() => {
+    if (hoveredChartIdx === null) return null
+    const tip = chartGeometry.pts[hoveredChartIdx]
+    if (!tip) return null
+    const tx = Math.min(chartGeometry.w - 118, Math.max(chartGeometry.padL, tip.x - 54))
+    const ty = Math.max(4, tip.y - 48)
+    return { ...tip, tx, ty }
+  })
+
+  const engineBreakdown = $derived.by(() => {
+    const counts: Record<string, { requests: number; chars: number }> = {
+      tts: { requests: 0, chars: 0 },
+      stt: { requests: 0, chars: 0 },
+      stream: { requests: 0, chars: 0 },
+      clone: { requests: 0, chars: 0 },
+    }
+    if (usageByKindRaw.length > 0) {
+      for (const row of usageByKindRaw) {
+        const k = String(row.kind || '').toLowerCase()
+        if (counts[k]) {
+          counts[k].requests += Number(row.requests || 0)
+          counts[k].chars += Number(row.chars || 0)
+        }
+      }
+    } else {
+      for (const l of logs) {
+        const k = String(l.kind || '').toLowerCase()
+        if (counts[k]) {
+          counts[k].requests += 1
+          counts[k].chars += Number(l.chars_count || 0)
+        }
+      }
+    }
+
+    const items = [
+      { key: 'tts', label: 'Text-to-Speech', short: 'TTS', color: isLight ? '#18181b' : '#fafafa', trackCls: isLight ? 'bg-zinc-900' : 'bg-[#fafafa]' },
+      { key: 'stt', label: 'Speech-to-Text', short: 'STT', color: isLight ? '#be123c' : '#fda4af', trackCls: isLight ? 'bg-rose-700' : 'bg-[#fda4af]' },
+      { key: 'stream', label: 'Live Stream', short: 'STR', color: isLight ? '#71717a' : '#a1a1aa', trackCls: isLight ? 'bg-zinc-500' : 'bg-zinc-400' },
+      { key: 'clone', label: 'Voice Clone', short: 'CLN', color: isLight ? '#e11d48' : '#e11d48', trackCls: 'bg-rose-600' },
+    ]
+    const total = items.reduce((s, it) => s + (counts[it.key]?.requests || 0), 0)
+    const r = 52
+    const circ = 2 * Math.PI * r
+    let offset = 0
+    const segments = items.map((it) => {
+      const req = counts[it.key]?.requests || 0
+      const chars = counts[it.key]?.chars || 0
+      const pct = total > 0 ? Math.round((req / total) * 100) : 0
+      const dash = total > 0 ? (req / total) * circ : 0
+      const seg = { ...it, requests: req, chars, pct, dash, dashOffset: -offset }
+      offset += dash
+      return seg
+    })
+    return { total, circ, r, segments }
+  })
+
   function showNotice(msg: string) {
     notice = msg
     error = ''
@@ -111,22 +297,141 @@
     loading = true
     error = ''
     try {
-      const [ov, us, lg, ms] = await Promise.all([
+      const [ov, us, lg, cv] = await Promise.all([
         apiFetch('/api/admin/overview'),
         apiFetch<{ users: UserProfile[] }>(`/api/admin/users?q=${encodeURIComponent(userSearch)}`),
         apiFetch<{ logs: UsageLogItem[] }>('/api/admin/usage'),
-        apiFetch<{ messages: ContactMessageItem[] }>('/api/admin/messages'),
+        apiFetch<{ conversations: ChatConversationItem[] }>('/api/admin/conversations'),
       ])
       stats = ov.stats
       byPlan = ov.by_plan
+      dailyUsageRaw = Array.isArray(ov.daily_usage) ? ov.daily_usage : []
+      dailySignupsRaw = Array.isArray(ov.daily_signups) ? ov.daily_signups : []
+      usageByKindRaw = Array.isArray(ov.usage_by_kind) ? ov.usage_by_kind : []
       providers = ov.providers
       users = us.users
       logs = lg.logs
-      messages = ms.messages
+      conversations = Array.isArray(cv.conversations) ? cv.conversations : []
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load admin data.'
     } finally {
       loading = false
+    }
+  }
+
+  async function refreshConversations() {
+    try {
+      const cv = await apiFetch<{ conversations: ChatConversationItem[] }>('/api/admin/conversations')
+      conversations = Array.isArray(cv.conversations) ? cv.conversations : []
+      const openTotal = conversations.reduce((sum, c) => sum + (c.open_count || 0), 0)
+      stats = { ...stats, open_messages: openTotal }
+      if (selectedConv) {
+        const updated = conversations.find((c) => c.thread_id === selectedConv?.thread_id)
+        if (updated) selectedConv = updated
+      }
+    } catch {}
+  }
+
+  const filteredConversations = $derived.by(() => {
+    const q = convSearch.trim().toLowerCase()
+    if (!q) return conversations
+    return conversations.filter(
+      (c) =>
+        (c.user_id || '').toLowerCase().includes(q) ||
+        (c.user_name || '').toLowerCase().includes(q) ||
+        (c.user_email || '').toLowerCase().includes(q) ||
+        (c.last_message || '').toLowerCase().includes(q),
+    )
+  })
+
+  function initialsOf(name: string): string {
+    const parts = String(name || 'U').trim().split(/\s+/).filter(Boolean)
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+    return (parts[0] || 'U').slice(0, 2).toUpperCase()
+  }
+
+  function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  }
+
+  function scrollDrawerToBottom() {
+    queueMicrotask(() => {
+      if (drawerScrollEl) drawerScrollEl.scrollTop = drawerScrollEl.scrollHeight
+    })
+  }
+
+  async function fetchConversationThread(threadId: string, silent = false) {
+    if (!silent) drawerLoading = true
+    try {
+      const res = await apiFetch<{ user: UserProfile | null; messages: ContactMessageItem[] }>(
+        `/api/admin/conversations/${encodeURIComponent(threadId)}`,
+      )
+      const prevLen = drawerMessages.length
+      if (selectedConv?.thread_id === threadId) {
+        drawerMessages = Array.isArray(res.messages) ? res.messages : []
+        if (!silent || drawerMessages.length > prevLen) {
+          scrollDrawerToBottom()
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        error = err instanceof Error ? err.message : 'Failed to load chat history.'
+      }
+    } finally {
+      if (!silent) drawerLoading = false
+    }
+  }
+
+  function openConversation(conv: ChatConversationItem) {
+    clearReplyDraft()
+    selectedConv = conv
+    drawerMessages = []
+    copiedUserId = false
+    void fetchConversationThread(conv.thread_id, false)
+  }
+
+  function closeConversation() {
+    clearReplyDraft()
+    selectedConv = null
+    drawerMessages = []
+    copiedUserId = false
+  }
+
+  async function copyUserId(id: string) {
+    try {
+      await navigator.clipboard.writeText(id)
+      copiedUserId = true
+      setTimeout(() => (copiedUserId = false), 1500)
+    } catch {}
+  }
+
+  $effect(() => {
+    const activeConv = selectedConv
+    if (!activeConv) return
+    const timer = setInterval(() => {
+      void fetchConversationThread(activeConv.thread_id, true)
+      void refreshConversations()
+    }, 8000)
+    return () => clearInterval(timer)
+  })
+
+  $effect(() => {
+    if (activeTab !== 'messages') return
+    const timer = setInterval(() => {
+      void refreshConversations()
+    }, 15000)
+    return () => clearInterval(timer)
+  })
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      if (lightboxUrl) {
+        lightboxUrl = ''
+      } else if (selectedConv) {
+        closeConversation()
+      }
     }
   }
 
@@ -139,7 +444,7 @@
     }
   }
 
-  async function updateUser(id: string, patch: Partial<{ status: string; role: string; plan_id: string }>) {
+  async function updateUser(id: string, patch: Partial<{ status: string; plan_id: string }>) {
     error = ''
     try {
       const res = await apiFetch<{ user: UserProfile }>(`/api/admin/users/${id}`, {
@@ -166,62 +471,143 @@
     }
   }
 
-  async function toggleMessageStatus(m: ContactMessageItem) {
-    const next = m.status === 'open' ? 'resolved' : 'open'
+  async function toggleConversationStatus(conv: ChatConversationItem) {
+    const next: 'open' | 'resolved' = conv.status === 'open' ? 'resolved' : 'open'
     try {
-      await apiFetch(`/api/admin/messages/${m.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: next }),
-      })
-      messages = messages.map((x) => (x.id === m.id ? { ...x, status: next } : x))
-      showNotice(`Message marked ${next}.`)
+      const res = await apiFetch<{ ok: boolean; status: 'open' | 'resolved'; open_messages: number }>(
+        `/api/admin/conversations/${encodeURIComponent(conv.thread_id)}/status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status: next }),
+        },
+      )
+      conversations = conversations.map((c) =>
+        c.thread_id === conv.thread_id
+          ? {
+              ...c,
+              status: res.status,
+              open_count: res.status === 'open' ? Math.max(1, c.open_count) : 0,
+            }
+          : c,
+      )
+      if (selectedConv?.thread_id === conv.thread_id) {
+        selectedConv = {
+          ...selectedConv,
+          status: res.status,
+          open_count: res.status === 'open' ? Math.max(1, selectedConv.open_count) : 0,
+        }
+      }
+      drawerMessages = drawerMessages.map((m) => ({ ...m, status: res.status }))
+      stats = { ...stats, open_messages: Number(res.open_messages ?? stats.open_messages) }
+      showNotice(`Conversation marked ${res.status}.`)
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to update message.'
+      error = err instanceof Error ? err.message : 'Failed to update conversation status.'
     }
   }
 
   function pickReplyImage(e: Event) {
     const input = e.currentTarget as HTMLInputElement
     const file = input.files?.[0]
-    if (!file || !file.type.startsWith('image/')) return
+    input.value = ''
+    if (!file) return
+    const validationErr = validateChatImageFile(file)
+    if (validationErr) {
+      replyImageError = validationErr
+      return
+    }
+    replyImageError = ''
     if (replyImagePreview) {
       try { URL.revokeObjectURL(replyImagePreview) } catch {}
     }
     replyImageFile = file
     replyImagePreview = URL.createObjectURL(file)
-    input.value = ''
   }
 
-  function clearReplyDraft() {
+  function clearReplyImageOnly() {
     if (replyImagePreview) {
       try { URL.revokeObjectURL(replyImagePreview) } catch {}
     }
     replyImageFile = null
     replyImagePreview = ''
-    replyText = ''
-    replyTargetId = ''
+    replyImageError = ''
   }
 
-  async function sendAdminReply(parent: ContactMessageItem) {
-    if (!replyText.trim() && !replyImageFile) return
+  function clearReplyDraft() {
+    clearReplyImageOnly()
+    replyText = ''
+  }
+
+  async function sendAdminReply() {
+    const target = selectedConv
+    if (!target) return
+    const trimmed = replyText.trim()
+    if (!trimmed && !replyImageFile) return
     sendingReply = true
     error = ''
+    replyImageError = ''
     try {
       let imageUrl: string | null = null
       if (replyImageFile) {
         imageUrl = await uploadChatImage(replyImageFile, 'admin')
       }
-      const res = await apiFetch<{ message: ContactMessageItem }>(`/api/admin/messages/${parent.id}/reply`, {
-        method: 'POST',
-        body: JSON.stringify({ message: replyText.trim(), image_url: imageUrl }),
-      })
-      messages = [res.message, ...messages]
+      const res = await apiFetch<{ message: ContactMessageItem }>(
+        `/api/admin/conversations/${encodeURIComponent(target.thread_id)}/reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ message: trimmed, image_url: imageUrl }),
+        },
+      )
+      drawerMessages = [...drawerMessages, res.message]
       clearReplyDraft()
-      showNotice('Reply sent to user chat!')
+      scrollDrawerToBottom()
+      await refreshConversations()
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to send reply.'
+      replyImageError = err instanceof Error ? err.message : 'Failed to send reply.'
     } finally {
       sendingReply = false
+    }
+  }
+
+  async function deleteConversation(conv: ChatConversationItem, e?: Event) {
+    e?.stopPropagation()
+    if (!confirm(`Delete entire chat history with ${conv.user_name}?`)) return
+    error = ''
+    try {
+      const res = await apiFetch<{ ok: boolean; open_messages?: number }>(
+        `/api/admin/conversations/${encodeURIComponent(conv.thread_id)}`,
+        { method: 'DELETE' },
+      )
+      conversations = conversations.filter((c) => c.thread_id !== conv.thread_id)
+      if (selectedConv?.thread_id === conv.thread_id) {
+        closeConversation()
+      }
+      if (typeof res.open_messages === 'number') {
+        stats = { ...stats, open_messages: res.open_messages }
+      }
+      showNotice(`Deleted chat with ${conv.user_name}.`)
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to delete conversation.'
+    }
+  }
+
+  async function deleteSingleMessage(m: ContactMessageItem) {
+    if (!confirm('Delete this message?')) return
+    error = ''
+    try {
+      const res = await apiFetch<{ ok: boolean; open_messages?: number }>(
+        `/api/admin/messages/${encodeURIComponent(m.id)}`,
+        { method: 'DELETE' },
+      )
+      drawerMessages = drawerMessages.filter((x) => x.id !== m.id)
+      if (typeof res.open_messages === 'number') {
+        stats = { ...stats, open_messages: res.open_messages }
+      }
+      await refreshConversations()
+      if (selectedConv && drawerMessages.length === 0) {
+        closeConversation()
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to delete message.'
     }
   }
 
@@ -232,9 +618,13 @@
     { id: 'users', label: 'Manage Users', icon: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' },
     { id: 'usage', label: 'Global Usage', icon: 'M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0z' },
     { id: 'messages', label: 'Users Msgs', icon: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' },
+    { id: 'ads', label: 'Ads', icon: 'M3 11l18-5v12L3 14v-3zM11.6 16.8a3 3 0 1 1-5.8-1.6' },
+    { id: 'settings', label: 'Settings', icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' },
     { id: 'providers', label: 'API & Providers', icon: 'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5' },
   ]
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="min-h-screen flex flex-col lg:flex-row {isLight ? 'bg-[#f4f4f6] text-zinc-900' : 'bg-[#070708] text-zinc-100'}">
   <!-- Mobile Header -->
@@ -255,7 +645,7 @@
 
   <!-- Sidebar -->
   <aside
-    class="relative w-full shrink-0 overflow-hidden border-r p-5 flex-col justify-between lg:flex lg:w-64 lg:min-h-screen {sidebarCls} {mobileMenuOpen ? 'flex' : 'hidden'}"
+    class="relative w-full shrink-0 overflow-hidden border-r p-5 flex-col justify-between lg:flex lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:w-64 lg:overflow-y-auto {sidebarCls} {mobileMenuOpen ? 'flex' : 'hidden'}"
   >
     <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-45" aria-hidden="true"></div>
     <div
@@ -323,6 +713,16 @@
               >
                 {stats.open_messages}
               </span>
+            {:else if item.id === 'ads' && activeAdsCount > 0}
+              <span
+                class="ml-auto rounded-full px-2 py-0.5 font-mono text-[10px] font-bold {activeTab === item.id
+                  ? isLight
+                    ? 'bg-white text-zinc-900'
+                    : 'bg-[#111113] text-white'
+                  : 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35'}"
+              >
+                {activeAdsCount}
+              </span>
             {/if}
           </button>
         {/each}
@@ -348,7 +748,7 @@
   </aside>
 
   <!-- Main Content -->
-  <main class="relative flex-1 p-5 sm:p-8 overflow-x-hidden">
+  <main class="relative min-w-0 flex-1 p-5 sm:p-8 overflow-x-clip lg:ml-64">
     {#if notice}
       <Toast message={notice} kind="success" duration={3600} {theme} onClose={() => (notice = '')} />
     {:else if error}
@@ -542,6 +942,314 @@
         </div>
       </div>
 
+      <!-- Analytics Charts Row: Mascot-Dark Area/Bar Hybrid + Engine Donut -->
+      <div class="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <!-- Left (2 cols): Interactive 7-Day Platform Activity Chart -->
+        <div class="relative xl:col-span-2 overflow-hidden rounded-3xl border p-5 sm:p-6 {cardCls}">
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+          <div
+            class="pointer-events-none absolute inset-x-10 top-0 h-px {isLight
+              ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+              : 'bg-gradient-to-r from-transparent via-white/35 to-transparent'}"
+            aria-hidden="true"
+          ></div>
+          <div class="pointer-events-none absolute inset-0 {sheenCls}" aria-hidden="true"></div>
+
+          <div class="relative z-10 flex flex-wrap items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {iconTileCls}">
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke={strokePrimary} stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+              </span>
+              <div>
+                <h2 class="text-sm font-bold tracking-tight leading-tight">7-Day Platform Activity</h2>
+                <p class="mt-0.5 font-mono text-[10px] uppercase tracking-[0.14em] opacity-55">
+                  {chartMetric === 'requests'
+                    ? 'Total API Requests Trend'
+                    : chartMetric === 'chars'
+                      ? 'Characters Synthesized Trend'
+                      : 'New User Registrations'}
+                </p>
+              </div>
+            </div>
+
+            <!-- Interactive Metric Switcher Pill -->
+            <div class="inline-flex items-center gap-1 rounded-full border p-1 {isLight ? 'border-zinc-300 bg-white/80' : 'border-white/12 bg-black/65'}">
+              {#each [
+                { id: 'requests', label: 'Requests' },
+                { id: 'chars', label: 'Chars' },
+                { id: 'signups', label: 'Signups' },
+              ] as tab (tab.id)}
+                <button
+                  type="button"
+                  onclick={() => { chartMetric = tab.id as 'requests' | 'chars' | 'signups'; hoveredChartIdx = null }}
+                  class="cursor-pointer rounded-full px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {chartMetric === tab.id
+                    ? isLight
+                      ? 'bg-zinc-900 text-white shadow-sm'
+                      : 'bg-gradient-to-br from-[#fafafa] to-[#c4c4cc] text-[#09090b] shadow-[0_2px_10px_rgba(255,255,255,0.16)]'
+                    : 'opacity-60 hover:opacity-100'}"
+                >
+                  {tab.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- Responsive Hybrid SVG Area + Bar Chart -->
+          <div class="relative z-10 mt-5">
+            <svg
+              class="w-full h-auto overflow-visible"
+              viewBox="0 0 {chartGeometry.w} {chartGeometry.h}"
+              role="img"
+              aria-label="7-Day Platform Activity Chart"
+              onmouseleave={() => (hoveredChartIdx = null)}
+            >
+              <defs>
+                <linearGradient id="adAreaFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color={chartMetric === 'chars' ? '#fda4af' : '#fafafa'} stop-opacity={isLight ? '0.26' : '0.3'} />
+                  <stop offset="65%" stop-color={chartMetric === 'chars' ? '#e11d48' : '#fda4af'} stop-opacity={isLight ? '0.06' : '0.08'} />
+                  <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+                </linearGradient>
+                <linearGradient id="adBarFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color={isLight ? '#18181b' : '#ffffff'} stop-opacity={isLight ? '0.18' : '0.16'} />
+                  <stop offset="100%" stop-color={isLight ? '#18181b' : '#ffffff'} stop-opacity="0.02" />
+                </linearGradient>
+              </defs>
+
+              <!-- Horizontal dashed gridlines & Y-axis labels -->
+              {#each chartGeometry.ticks as tick}
+                <line
+                  x1={chartGeometry.padL}
+                  y1={tick.y}
+                  x2={chartGeometry.w - chartGeometry.padR}
+                  y2={tick.y}
+                  stroke={isLight ? '#18181b' : '#ffffff'}
+                  stroke-opacity={isLight ? '0.09' : '0.08'}
+                  stroke-dasharray={tick.y === chartGeometry.baseY ? undefined : '3 5'}
+                  stroke-width="1"
+                />
+                {#if tick.label}
+                  <text
+                    x={chartGeometry.padL - 8}
+                    y={tick.y + 3.5}
+                    text-anchor="end"
+                    font-family="ui-monospace, monospace"
+                    font-size="9.5"
+                    fill={isLight ? '#52525b' : '#a1a1aa'}
+                  >
+                    {tick.label}
+                  </text>
+                {/if}
+              {/each}
+
+              <!-- Subtle histogram bars -->
+              {#each chartGeometry.pts as pt, i (pt.date)}
+                {#if pt.barH > 0}
+                  <rect
+                    x={pt.barX}
+                    y={chartGeometry.baseY - pt.barH}
+                    width={pt.barW}
+                    height={pt.barH}
+                    rx="5"
+                    fill={hoveredChartIdx === i ? (isLight ? 'rgba(190,18,60,0.28)' : 'rgba(253,164,175,0.28)') : 'url(#adBarFill)'}
+                    class="transition-all duration-200"
+                  />
+                {/if}
+              {/each}
+
+              <!-- Area gradient under curve -->
+              {#if chartGeometry.areaPath}
+                <path d={chartGeometry.areaPath} fill="url(#adAreaFill)" />
+              {/if}
+
+              <!-- Luminous main curve -->
+              {#if chartGeometry.linePath}
+                <path
+                  d={chartGeometry.linePath}
+                  fill="none"
+                  stroke={chartMetric === 'chars' ? (isLight ? '#be123c' : '#fda4af') : strokePrimary}
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="ad-line-glow"
+                />
+              {/if}
+
+              <!-- Vertical hover crosshair -->
+              {#if hoveredChartIdx !== null && chartGeometry.pts[hoveredChartIdx]}
+                <line
+                  x1={chartGeometry.pts[hoveredChartIdx].x}
+                  y1={chartGeometry.padT}
+                  x2={chartGeometry.pts[hoveredChartIdx].x}
+                  y2={chartGeometry.baseY}
+                  stroke={strokeAccent}
+                  stroke-opacity="0.45"
+                  stroke-dasharray="3 3"
+                  stroke-width="1"
+                />
+              {/if}
+
+              <!-- Data nodes + invisible hitzones + X labels -->
+              {#each chartGeometry.pts as pt, i (pt.date)}
+                <g
+                  role="presentation"
+                  class="cursor-pointer"
+                  onmouseenter={() => (hoveredChartIdx = i)}
+                >
+                  <rect
+                    x={pt.x - 36}
+                    y={chartGeometry.padT}
+                    width="72"
+                    height={chartGeometry.baseY - chartGeometry.padT + 26}
+                    fill="transparent"
+                  />
+                  {#if hoveredChartIdx === i}
+                    <circle cx={pt.x} cy={pt.y} r="9" fill={strokeAccent} fill-opacity="0.22" />
+                  {/if}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={hoveredChartIdx === i ? 5 : 3.5}
+                    fill={hoveredChartIdx === i ? strokeAccent : strokePrimary}
+                    stroke={isLight ? '#ffffff' : '#0b0b0e'}
+                    stroke-width="2"
+                  />
+                  <text
+                    x={pt.x}
+                    y={chartGeometry.baseY + 18}
+                    text-anchor="middle"
+                    font-family="ui-monospace, monospace"
+                    font-size="10"
+                    font-weight={hoveredChartIdx === i ? '700' : '500'}
+                    fill={hoveredChartIdx === i ? strokePrimary : isLight ? '#52525b' : '#a1a1aa'}
+                  >
+                    {pt.label}
+                  </text>
+                </g>
+              {/each}
+
+              <!-- Floating Tooltip inside SVG -->
+              {#if hoveredTip}
+                <g transform="translate({hoveredTip.tx}, {hoveredTip.ty})" class="pointer-events-none">
+                  <rect
+                    width="108"
+                    height="38"
+                    rx="10"
+                    fill={isLight ? '#18181b' : '#09090b'}
+                    stroke="rgba(255,255,255,0.22)"
+                    stroke-width="1"
+                  />
+                  <text x="54" y="15" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#a1a1aa">
+                    {hoveredTip.date.slice(5)} · {hoveredTip.label}
+                  </text>
+                  <text x="54" y="29" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#fafafa">
+                    {fmtNumber(hoveredTip.value)} {chartMetric === 'chars' ? 'ch' : chartMetric === 'signups' ? 'usr' : 'req'}
+                  </text>
+                </g>
+              {/if}
+            </svg>
+          </div>
+
+          <!-- Summary Stats Strip -->
+          <div class="relative z-10 mt-4 grid grid-cols-3 gap-3 border-t pt-4 {isLight ? 'border-zinc-300/70' : 'border-white/[0.08]'}">
+            <div>
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.15em] opacity-50">7-Day Total</div>
+              <div class="mt-0.5 font-mono text-base font-extrabold tabular-nums">{fmtNumber(chartTotalVal)}</div>
+            </div>
+            <div>
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.15em] opacity-50">Daily Peak</div>
+              <div class="mt-0.5 font-mono text-base font-extrabold tabular-nums {isLight ? 'text-rose-700' : 'text-[#fda4af]'}">{fmtNumber(chartPeakVal)}</div>
+            </div>
+            <div>
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.15em] opacity-50">Daily Avg</div>
+              <div class="mt-0.5 font-mono text-base font-extrabold tabular-nums">{fmtNumber(chartAvgVal)}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right (1 col): Engine Split Animated Donut Chart -->
+        <div class="relative flex flex-col justify-between overflow-hidden rounded-3xl border p-5 sm:p-6 {cardCls}">
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+          <div
+            class="pointer-events-none absolute inset-x-8 top-0 h-px {isLight
+              ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+              : 'bg-gradient-to-r from-transparent via-white/35 to-transparent'}"
+            aria-hidden="true"
+          ></div>
+          <div class="pointer-events-none absolute inset-0 {sheenCls}" aria-hidden="true"></div>
+
+          <div class="relative z-10">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <h2 class="text-sm font-bold tracking-tight leading-tight">Engine Distribution</h2>
+                <p class="mt-0.5 font-mono text-[10px] uppercase tracking-[0.14em] opacity-55">Calls by API Kind</p>
+              </div>
+              <span class="rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {isLight ? 'border-zinc-300 bg-white text-zinc-700' : 'border-white/15 bg-black/65 text-zinc-200'}">
+                4 Engines
+              </span>
+            </div>
+
+            <!-- Centered Ring Donut -->
+            <div class="relative mx-auto mt-5 flex h-40 w-40 items-center justify-center">
+              <svg class="h-40 w-40 -rotate-90" viewBox="0 0 140 140" aria-hidden="true">
+                <circle
+                  cx="70"
+                  cy="70"
+                  r={engineBreakdown.r}
+                  fill="none"
+                  stroke={isLight ? 'rgba(24,24,27,0.1)' : 'rgba(255,255,255,0.08)'}
+                  stroke-width="14"
+                />
+                {#each engineBreakdown.segments as seg (seg.key)}
+                  {#if seg.requests > 0}
+                    <circle
+                      cx="70"
+                      cy="70"
+                      r={engineBreakdown.r}
+                      fill="none"
+                      stroke={seg.color}
+                      stroke-width="14"
+                      stroke-linecap="round"
+                      stroke-dasharray="{seg.dash.toFixed(1)} {engineBreakdown.circ.toFixed(1)}"
+                      stroke-dashoffset={seg.dashOffset.toFixed(1)}
+                      class="transition-all duration-500"
+                    />
+                  {/if}
+                {/each}
+              </svg>
+              <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span class="font-mono text-2xl font-extrabold leading-none tracking-tight tabular-nums">{fmtNumber(engineBreakdown.total)}</span>
+                <span class="mt-1 font-mono text-[9.5px] font-bold uppercase tracking-[0.18em] opacity-50">Total Calls</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Legend Bars -->
+          <div class="relative z-10 mt-5 flex flex-col gap-3">
+            {#each engineBreakdown.segments as seg (seg.key)}
+              <div>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="h-2.5 w-2.5 shrink-0 rounded-full {seg.trackCls}"></span>
+                    <span class="truncate font-medium">{seg.label}</span>
+                  </div>
+                  <span class="shrink-0 font-mono text-[11px] tabular-nums opacity-80">
+                    {fmtNumber(seg.requests)} <span class="opacity-50">({seg.pct}%)</span>
+                  </span>
+                </div>
+                <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full {isLight ? 'bg-zinc-200' : 'bg-white/[0.07]'}">
+                  <div
+                    class="h-full rounded-full transition-all duration-500 {seg.trackCls}"
+                    style="width: {seg.pct > 0 ? Math.max(4, seg.pct) : 0}%"
+                  ></div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+
       <!-- Users by Plan: Mascot-Dark Felt Grid matching screenshot 3-card row -->
       <div class="mt-6">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -709,7 +1417,6 @@
             <thead class="border-b font-mono text-[10px] uppercase tracking-[0.14em] opacity-60 {isLight ? 'border-zinc-300/70 bg-zinc-100/70' : 'border-white/10 bg-white/[0.03]'}">
               <tr>
                 <th class="px-6 py-3.5">User</th>
-                <th class="px-4 py-3.5">Role</th>
                 <th class="px-4 py-3.5">Plan</th>
                 <th class="px-4 py-3.5">Usage</th>
                 <th class="px-4 py-3.5">Status</th>
@@ -729,16 +1436,6 @@
                         <div class="font-mono text-[10.5px] opacity-55">{u.email}</div>
                       </div>
                     </div>
-                  </td>
-                  <td class="px-4 py-4">
-                    <select
-                      value={u.role}
-                      onchange={(e) => updateUser(u.id, { role: (e.currentTarget as HTMLSelectElement).value })}
-                      class="rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none transition-all {inputCls}"
-                    >
-                      <option value="user">user</option>
-                      <option value="admin">admin</option>
-                    </select>
                   </td>
                   <td class="px-4 py-4">
                     <select
@@ -782,7 +1479,7 @@
                 </tr>
               {:else}
                 <tr>
-                  <td colspan="6" class="px-6 py-10 text-center text-xs opacity-55">No users matched your search.</td>
+                  <td colspan="5" class="px-6 py-10 text-center text-xs opacity-55">No users matched your search.</td>
                 </tr>
               {/each}
             </tbody>
@@ -869,137 +1566,167 @@
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
           <span class="inline-block font-mono text-[10px] font-bold uppercase tracking-[0.18em] opacity-50">Support Inbox</span>
-          <h1 class="mt-0.5 text-2xl font-bold tracking-tight">Contact Messages</h1>
-          <p class="mt-0.5 text-sm opacity-60">View user messages &amp; screenshots, and reply with text or images straight to their live chat.</p>
+          <h1 class="mt-0.5 text-2xl font-bold tracking-tight">Users Msgs</h1>
+          <p class="mt-0.5 text-sm opacity-60">Click any user to open their full chat history and reply with text or images only.</p>
         </div>
-        <span class="rounded-full border px-3.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider {isLight ? 'border-zinc-300 bg-white text-zinc-900' : 'border-white/20 bg-white/[0.06] text-zinc-200'}">
-          {stats.open_messages} Open
-        </span>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            onclick={() => refreshConversations()}
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {pillBtnCls}"
+          >
+            <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+            Refresh
+          </button>
+          <span class="rounded-full border px-3.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider {stats.open_messages > 0
+            ? 'border-[#fda4af]/40 bg-[#fda4af]/15 text-[#fda4af]'
+            : isLight
+              ? 'border-zinc-300 bg-white text-zinc-700'
+              : 'border-white/20 bg-white/[0.06] text-zinc-200'}">
+            {stats.open_messages} Open
+          </span>
+        </div>
       </div>
 
-      <div class="mt-5 flex flex-col gap-4">
-        {#each messages as m (m.id)}
+      <!-- Search Bar -->
+      <div class="relative mt-5">
+        <svg class="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 opacity-45" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+        <input
+          type="text"
+          bind:value={convSearch}
+          placeholder="Search by user ID, name, email, or last message..."
+          class="w-full rounded-2xl border py-2.5 pr-4 pl-11 text-sm outline-none transition-all {inputCls}"
+        />
+      </div>
+
+      <!-- User Conversations List -->
+      <div class="mt-4 flex flex-col gap-3">
+        {#each filteredConversations as conv (conv.thread_id)}
           <div
-            class="relative overflow-hidden rounded-2xl border p-5 transition-all {cardCls} {m.sender_role === 'admin'
+            role="button"
+            tabindex="0"
+            onclick={() => openConversation(conv)}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                openConversation(conv)
+              }
+            }}
+            class="group relative flex w-full cursor-pointer items-center gap-4 overflow-hidden rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 {cardCls} {selectedConv?.thread_id === conv.thread_id
               ? isLight
-                ? 'border-zinc-400'
-                : 'border-[#fda4af]/35'
-              : cardHoverCls}"
+                ? 'border-zinc-900 ring-1 ring-zinc-900/20'
+                : 'border-[#fda4af]/55 ring-1 ring-[#fda4af]/25'
+              : conv.open_count > 0
+                ? isLight
+                  ? 'border-zinc-400 hover:border-zinc-600'
+                  : 'border-[#fda4af]/30 hover:border-[#fda4af]/55'
+                : cardHoverCls}"
           >
             <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
             <div class="pointer-events-none absolute inset-0 {sheenCls}" aria-hidden="true"></div>
 
-            <div class="relative z-10 flex flex-wrap items-start justify-between gap-3">
-              <div class="flex items-start gap-3">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {iconTileCls}">
-                  <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke={m.sender_role === 'admin' ? strokeAccent : strokePrimary} stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                  </svg>
+            <!-- Avatar Monogram -->
+            <div class="relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border font-mono text-xs font-bold tracking-wider {iconTileCls}">
+              {initialsOf(conv.user_name)}
+              {#if conv.open_count > 0}
+                <span class="absolute -top-1 -right-1 flex h-3 w-3">
+                  <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#fda4af] opacity-75"></span>
+                  <span class="relative inline-flex h-3 w-3 rounded-full bg-[#fda4af] ring-2 {isLight ? 'ring-white' : 'ring-[#111113]'}"></span>
                 </span>
-                <div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-sm font-bold tracking-tight">{m.subject}</span>
-                    {#if m.sender_role === 'admin'}
-                      <span class="rounded-full border border-[#fda4af]/40 bg-[#fda4af]/15 px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-[#fda4af]">Admin Reply</span>
-                    {:else}
-                      <span class="rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider opacity-65 {isLight ? 'border-zinc-300 bg-white text-zinc-700' : 'border-white/15 bg-black/60 text-zinc-300'}">Ticket</span>
-                    {/if}
-                  </div>
-                  <div class="mt-0.5 font-mono text-[11px] opacity-55">{m.name} · {m.email} · {fmtDate(m.created_at)}</div>
-                </div>
+              {/if}
+            </div>
+
+            <!-- User Identity & Last Message Snippet -->
+            <div class="relative z-10 min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="truncate text-sm font-bold tracking-tight">{conv.user_name}</span>
+                <span class="rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wide {isLight ? 'border-zinc-300 bg-white/90 text-zinc-700' : 'border-white/15 bg-black/60 text-zinc-300'}">
+                  ID: {conv.user_id || conv.thread_id}
+                </span>
+                {#if conv.plan_id}
+                  <span class="rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider opacity-70 {isLight ? 'border-zinc-300 bg-zinc-100 text-zinc-700' : 'border-white/12 bg-white/[0.05] text-zinc-300'}">
+                    {conv.plan_id}
+                  </span>
+                {/if}
               </div>
 
-              <div class="flex items-center gap-2">
-                {#if m.sender_role !== 'admin'}
-                  <button
-                    type="button"
-                    onclick={() => {
-                      if (replyTargetId === m.id) clearReplyDraft()
-                      else { clearReplyDraft(); replyTargetId = m.id }
-                    }}
-                    class="cursor-pointer rounded-full border px-3.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {pillBtnCls}"
-                  >
-                    {replyTargetId === m.id ? 'Cancel' : 'Reply'}
-                  </button>
+              {#if conv.user_email}
+                <div class="mt-0.5 truncate font-mono text-[11px] opacity-50">{conv.user_email}</div>
+              {/if}
+
+              <!-- Last Message Preview -->
+              <div class="mt-2 flex items-center gap-1.5 text-xs {conv.open_count > 0 ? 'font-medium opacity-95' : 'opacity-70'}">
+                {#if conv.last_sender_role === 'admin'}
+                  <span class="shrink-0 font-mono text-[10px] font-bold uppercase tracking-wider text-[#fda4af]">You:</span>
                 {/if}
-                <button
-                  type="button"
-                  onclick={() => toggleMessageStatus(m)}
-                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {m.status === 'open'
-                    ? 'border-[#fda4af]/40 bg-[#fda4af]/15 text-[#fda4af] hover:bg-[#fda4af]/25'
-                    : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'}"
-                >
-                  <span class="h-1.5 w-1.5 rounded-full {m.status === 'open' ? 'bg-[#fda4af]' : 'bg-emerald-400'}"></span>
-                  {m.status === 'open' ? 'Mark Resolved' : 'Resolved ✓'}
-                </button>
+                {#if conv.last_image_url}
+                  <span class="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {isLight ? 'border-zinc-300 bg-white text-zinc-700' : 'border-white/15 bg-white/[0.07] text-zinc-200'}">
+                    <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <circle cx="8.5" cy="8.5" r="1.5" />
+                      <path d="m21 15-5-5L5 21" />
+                    </svg>
+                    Image
+                  </span>
+                {/if}
+                <span class="truncate">
+                  {conv.last_message || (conv.last_image_url ? 'Sent an image' : 'No message text')}
+                </span>
               </div>
             </div>
 
-            {#if m.message}
-              <p class="relative z-10 mt-3.5 text-sm leading-relaxed opacity-85">{m.message}</p>
-            {/if}
-
-            {#if m.image_url}
-              <button
-                type="button"
-                onclick={() => (lightboxUrl = m.image_url || '')}
-                class="relative z-10 mt-3.5 block cursor-zoom-in overflow-hidden rounded-xl border transition-all {isLight ? 'border-zinc-300 hover:border-zinc-500' : 'border-white/15 hover:border-white/35'}"
-              >
-                <img src={m.image_url} alt="Support attachment" class="max-h-56 w-auto max-w-full rounded-xl object-cover" />
-              </button>
-            {/if}
-
-            {#if replyTargetId === m.id}
-              <form
-                onsubmit={(e) => {
-                  e.preventDefault()
-                  void sendAdminReply(m)
-                }}
-                class="relative z-10 mt-4 flex flex-col gap-3 rounded-2xl border p-4 {isLight ? 'border-zinc-300 bg-white/80' : 'border-white/12 bg-black/55'}"
-              >
-                {#if replyImagePreview}
-                  <div class="flex items-center gap-3">
-                    <img src={replyImagePreview} alt="Reply preview" class="h-14 w-14 rounded-lg border border-white/20 object-cover" />
-                    <div class="flex-1 truncate font-mono text-[11px] opacity-75">{replyImageFile?.name}</div>
-                    <button
-                      type="button"
-                      onclick={() => {
-                        if (replyImagePreview) { try { URL.revokeObjectURL(replyImagePreview) } catch {} }
-                        replyImageFile = null
-                        replyImagePreview = ''
-                      }}
-                      class="cursor-pointer rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase transition-colors {isLight ? 'border-zinc-300 text-zinc-700 hover:bg-red-50 hover:text-red-700' : 'border-white/20 text-zinc-200 hover:bg-red-500/20 hover:text-red-300'}"
-                    >
-                      Remove
-                    </button>
-                  </div>
+            <!-- Right Meta Column -->
+            <div class="relative z-10 flex shrink-0 flex-col items-end gap-1.5">
+              <span class="font-mono text-[10px] opacity-55">{fmtDate(conv.last_message_at)}</span>
+              <div class="flex items-center gap-1.5">
+                <span class="rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold {isLight ? 'border-zinc-300 bg-white text-zinc-700' : 'border-white/15 bg-black/50 text-zinc-300'}">
+                  {conv.message_count} {conv.message_count === 1 ? 'msg' : 'msgs'}
+                </span>
+                {#if conv.open_count > 0}
+                  <span class="rounded-full border border-[#fda4af]/40 bg-[#fda4af]/15 px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-[#fda4af]">
+                    {conv.open_count} Open
+                  </span>
+                {:else}
+                  <span class="rounded-full border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {isLight ? 'text-emerald-700' : 'text-emerald-300'}">
+                    Resolved
+                  </span>
                 {/if}
-                <textarea
-                  rows="2"
-                  bind:value={replyText}
-                  placeholder="Write a reply to {m.name}..."
-                  class="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition-all {inputCls}"
-                ></textarea>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <label class="inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {pillBtnCls}">
-                    <input type="file" accept="image/*" onchange={pickReplyImage} class="hidden" />
-                    <span>+ Attach Image</span>
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={sendingReply || (!replyText.trim() && !replyImageFile)}
-                    class="api-unlock-btn cursor-pointer rounded-full px-5 py-1.5 font-mono text-[10.5px] font-bold uppercase tracking-wider disabled:opacity-50"
-                  >
-                    {sendingReply ? 'Sending…' : 'Send Reply'}
-                  </button>
-                </div>
-              </form>
-            {/if}
+              </div>
+              <div class="mt-0.5 flex items-center gap-2">
+                <span class="inline-flex items-center gap-1 font-mono text-[10px] font-semibold uppercase tracking-wider opacity-45 transition-opacity group-hover:opacity-100">
+                  Open Chat →
+                </span>
+                <button
+                  type="button"
+                  onclick={(e) => deleteConversation(conv, e)}
+                  aria-label="Delete chat with {conv.user_name}"
+                  title="Delete chat"
+                  class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border transition-colors {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600'
+                    : 'border-white/15 bg-black/50 text-zinc-400 hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-rose-300'}"
+                >
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 6h18" />
+                    <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    <path d="M10 11v6M14 11v6" />
+                  </svg>
+                </button>
+              </div>
+            </div>
           </div>
         {:else}
-          <div class="relative overflow-hidden rounded-2xl border p-8 text-center text-sm opacity-60 {cardCls}">
+          <div class="relative overflow-hidden rounded-2xl border p-10 text-center text-sm opacity-60 {cardCls}">
             <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
-            <span class="relative z-10">No contact messages yet.</span>
+            <span class="relative z-10">
+              {convSearch.trim() ? 'No users match your search.' : 'No user conversations yet.'}
+            </span>
           </div>
         {/each}
       </div>
@@ -1115,11 +1842,278 @@
           </span>
         </div>
       </div>
+    {:else if activeTab === 'ads'}
+      <AdsPanel
+        {theme}
+        onNotify={(msg) => showNotice(msg)}
+        onError={(msg) => { error = msg }}
+        onCountChange={(count) => { activeAdsCount = count }}
+      />
+    {:else if activeTab === 'settings'}
+      <SettingsPanel
+        {theme}
+        onNotify={(msg) => showNotice(msg)}
+        onError={(msg) => { error = msg }}
+      />
     {/if}
   </main>
 
+  <!-- Right-Side User Chat History Sheet / Drawer -->
+  {#if selectedConv}
+    <div class="fixed inset-0 z-[90] flex justify-end" role="dialog" aria-modal="true" aria-label="Chat history with {selectedConv.user_name}">
+      <!-- Backdrop -->
+      <button
+        type="button"
+        onclick={closeConversation}
+        aria-label="Close chat sheet"
+        class="absolute inset-0 cursor-pointer bg-black/65 backdrop-blur-[2px] transition-opacity"
+      ></button>
+
+      <!-- Drawer Panel -->
+      <aside
+        class="ad-drawer-in relative z-10 flex h-full w-full max-w-[500px] flex-col overflow-hidden border-l shadow-2xl {isLight
+          ? 'border-zinc-300 bg-gradient-to-b from-[#fafafa] via-[#f2f2f4] to-[#e9e9ee] text-zinc-900'
+          : 'border-white/15 bg-gradient-to-b from-[#1a1a1d] via-[#101012] to-[#070708] text-zinc-100'}"
+      >
+        <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+        <div class="pointer-events-none absolute inset-0 {sheenCls}" aria-hidden="true"></div>
+
+        <!-- Drawer Header -->
+        <header class="relative z-10 flex items-start justify-between gap-3 border-b px-5 py-4 {isLight ? 'border-zinc-300/80 bg-white/75' : 'border-white/10 bg-black/40'}">
+          <div class="flex min-w-0 items-start gap-3">
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border font-mono text-xs font-bold {iconTileCls}">
+              {initialsOf(selectedConv.user_name)}
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="truncate text-sm font-bold tracking-tight">{selectedConv.user_name}</h2>
+                <button
+                  type="button"
+                  onclick={() => selectedConv && copyUserId(selectedConv.user_id || selectedConv.thread_id)}
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors {isLight
+                    ? 'border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500'
+                    : 'border-white/15 bg-black/60 text-zinc-300 hover:border-white/35'}"
+                  title="Copy user ID"
+                >
+                  {copiedUserId ? 'Copied ✓' : `ID: ${selectedConv.user_id || selectedConv.thread_id}`}
+                </button>
+              </div>
+              {#if selectedConv.user_email}
+                <div class="mt-0.5 truncate font-mono text-[11px] opacity-55">{selectedConv.user_email}</div>
+              {/if}
+              <div class="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick={() => selectedConv && toggleConversationStatus(selectedConv)}
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider transition-all {selectedConv.status === 'open'
+                    ? 'border-[#fda4af]/40 bg-[#fda4af]/15 text-[#fda4af] hover:bg-[#fda4af]/25'
+                    : 'border-emerald-400/35 bg-emerald-500/12 hover:bg-emerald-500/20 ' + (isLight ? 'text-emerald-700' : 'text-emerald-300')}"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full {selectedConv.status === 'open' ? 'bg-[#fda4af]' : 'bg-emerald-400'}"></span>
+                  {selectedConv.status === 'open' ? 'Mark Resolved' : 'Resolved ✓'}
+                </button>
+                <span class="font-mono text-[10px] opacity-45">{drawerMessages.length} {drawerMessages.length === 1 ? 'message' : 'messages'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onclick={() => selectedConv && deleteConversation(selectedConv)}
+              aria-label="Delete entire chat"
+              title="Delete entire chat"
+              class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors {isLight
+                ? 'border-zinc-300 bg-white text-zinc-600 hover:border-red-300 hover:bg-red-50 hover:text-red-600'
+                : 'border-white/15 bg-white/[0.06] text-zinc-300 hover:border-rose-400/45 hover:bg-rose-500/20 hover:text-rose-200'}"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18" />
+                <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onclick={closeConversation}
+              aria-label="Close chat sheet"
+              class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors {isLight
+                ? 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-900 hover:text-white'
+                : 'border-white/15 bg-white/[0.06] text-zinc-200 hover:bg-white/20'}"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Drawer Chat History Thread -->
+        <div
+          bind:this={drawerScrollEl}
+          class="docs-scroll relative z-10 flex flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
+        >
+          {#if drawerLoading}
+            <div class="flex flex-1 items-center justify-center py-12 font-mono text-xs opacity-60">
+              Loading chat history…
+            </div>
+          {:else}
+            {#each drawerMessages as m (m.id)}
+              <div class="group/msg flex flex-col {m.sender_role === 'admin' ? 'items-end' : 'items-start'}">
+                <div class="mb-1 flex items-center gap-1.5 px-1 font-mono text-[10px] opacity-55">
+                  <span class="font-bold uppercase tracking-wider {m.sender_role === 'admin' ? 'text-[#fda4af]' : ''}">
+                    {m.sender_role === 'admin' ? 'Admin' : selectedConv.user_name}
+                  </span>
+                  <span>·</span>
+                  <span>{fmtDate(m.created_at)}</span>
+                  <button
+                    type="button"
+                    onclick={() => deleteSingleMessage(m)}
+                    aria-label="Delete message"
+                    title="Delete message"
+                    class="ml-1 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded opacity-0 transition-opacity group-hover/msg:opacity-80 hover:!opacity-100 {isLight ? 'hover:text-red-600' : 'hover:text-rose-300'}"
+                  >
+                    <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 6h18" />
+                      <path d="M8 6V4h8v2" />
+                      <path d="M19 6l-1 14H6L5 6" />
+                    </svg>
+                  </button>
+                </div>
+                <div
+                  class="max-w-[84%] rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed {m.sender_role === 'admin'
+                    ? isLight
+                      ? 'rounded-tr-sm border-zinc-900 bg-zinc-900 text-white'
+                      : 'rounded-tr-sm border-[#fda4af]/35 bg-gradient-to-br from-[#2a121a] via-[#1c0c12] to-[#12080c] text-zinc-100'
+                    : isLight
+                      ? 'rounded-tl-sm border-zinc-300 bg-white text-zinc-900'
+                      : 'rounded-tl-sm border-white/15 bg-white/[0.06] text-zinc-100'}"
+                >
+                  {#if m.image_url}
+                    <button
+                      type="button"
+                      onclick={() => (lightboxUrl = m.image_url || '')}
+                      class="block cursor-zoom-in overflow-hidden rounded-xl border border-white/15 transition-opacity hover:opacity-90 {m.message ? 'mb-2' : ''}"
+                    >
+                      <img src={m.image_url} alt="Chat attachment" class="max-h-60 w-auto max-w-full rounded-xl object-cover" />
+                    </button>
+                  {/if}
+                  {#if m.message}
+                    <p class="whitespace-pre-wrap break-words">{m.message}</p>
+                  {/if}
+                </div>
+              </div>
+            {:else}
+              <div class="flex flex-1 items-center justify-center py-12 text-center text-sm opacity-55">
+                No messages in this conversation yet.
+              </div>
+            {/each}
+          {/if}
+        </div>
+
+        <!-- Drawer Footer Composer (Text + Images ONLY) -->
+        <footer class="relative z-10 border-t px-4 py-3.5 {isLight ? 'border-zinc-300/80 bg-white/85' : 'border-white/10 bg-black/55'}">
+          {#if replyImageError}
+            <div class="mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/12 px-3 py-2 text-xs text-rose-300">
+              <span>{replyImageError}</span>
+              <button
+                type="button"
+                onclick={() => (replyImageError = '')}
+                class="cursor-pointer font-mono text-[10px] font-bold uppercase opacity-75 hover:opacity-100"
+              >
+                ✕
+              </button>
+            </div>
+          {/if}
+
+          {#if replyImagePreview}
+            <div class="mb-2.5 flex items-center gap-3 rounded-xl border p-2 {isLight ? 'border-zinc-300 bg-zinc-50' : 'border-white/12 bg-white/[0.04]'}">
+              <img src={replyImagePreview} alt="Reply preview" class="h-12 w-12 shrink-0 rounded-lg border border-white/15 object-cover" />
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-xs font-medium">{replyImageFile?.name || 'Image selected'}</div>
+                <div class="font-mono text-[10px] opacity-55">{replyImageFile ? formatFileSize(replyImageFile.size) : ''} · Ready to send</div>
+              </div>
+              <button
+                type="button"
+                onclick={clearReplyImageOnly}
+                aria-label="Remove image"
+                class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border text-xs transition-colors {isLight ? 'border-zinc-300 text-zinc-700 hover:bg-red-50 hover:text-red-700' : 'border-white/15 text-zinc-300 hover:bg-rose-500/20 hover:text-rose-200'}"
+              >
+                ✕
+              </button>
+            </div>
+          {/if}
+
+          <form
+            onsubmit={(e) => {
+              e.preventDefault()
+              void sendAdminReply()
+            }}
+          >
+            <input
+              bind:this={drawerFileInputEl}
+              type="file"
+              accept={CHAT_IMAGE_ACCEPT}
+              onchange={pickReplyImage}
+              class="hidden"
+            />
+            <div class="flex items-end gap-1.5 rounded-2xl border px-2 py-1.5 transition-all {isLight
+              ? 'border-zinc-300 bg-white focus-within:border-zinc-900'
+              : 'border-white/15 bg-black/70 focus-within:border-white/35'}">
+              <button
+                type="button"
+                onclick={() => drawerFileInputEl?.click()}
+                disabled={sendingReply}
+                aria-label="Attach image only"
+                title="Attach image only (PNG, JPG, WebP, GIF)"
+                class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl transition-colors disabled:opacity-45 {isLight
+                  ? 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+                  : 'text-zinc-300 hover:bg-white/10 hover:text-white'}"
+              >
+                <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="3" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <path d="m21 15-5-5L5 21" />
+                </svg>
+              </button>
+
+              <textarea
+                rows="1"
+                bind:value={replyText}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void sendAdminReply()
+                  }
+                }}
+                placeholder="Write a reply to {selectedConv.user_name}..."
+                class="min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-snug outline-none {isLight ? 'text-zinc-900 placeholder:text-zinc-400' : 'text-white placeholder:text-zinc-500'}"
+              ></textarea>
+
+              <button
+                type="submit"
+                disabled={sendingReply || (!replyText.trim() && !replyImageFile)}
+                aria-label="Send reply"
+                class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 {isLight
+                  ? 'bg-zinc-900 text-white hover:bg-black'
+                  : 'bg-white text-black hover:bg-zinc-200'}"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m22 2-7 20-4-9-9-4 20-7z" />
+                </svg>
+              </button>
+            </div>
+            <div class="mt-1.5 px-1 font-mono text-[10px] opacity-45">
+              Images only (PNG, JPG, WebP, GIF · max 5 MB) · Enter to send
+            </div>
+          </form>
+        </footer>
+      </aside>
+    </div>
+  {/if}
+
   {#if lightboxUrl}
-    <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Image preview">
+    <div class="fixed inset-0 z-[120] flex items-center justify-center bg-black/85 p-6 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Image preview">
       <button
         type="button"
         onclick={() => (lightboxUrl = '')}
@@ -1190,5 +2184,24 @@
   @keyframes ad-dash {
     from { stroke-dashoffset: 0; }
     to { stroke-dashoffset: -36; }
+  }
+
+  .ad-line-glow {
+    filter: drop-shadow(0 0 6px rgba(250, 250, 250, 0.28));
+  }
+
+  .ad-drawer-in {
+    animation: ad-drawer-slide 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @keyframes ad-drawer-slide {
+    from {
+      transform: translateX(36px);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
   }
 </style>

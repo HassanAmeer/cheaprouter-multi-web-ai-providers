@@ -65,6 +65,39 @@ export interface ContactMessageItem {
   created_at: string
 }
 
+export interface ChatConversationItem {
+  thread_id: string
+  user_id: string | null
+  user_name: string
+  user_email: string
+  plan_id: string | null
+  user_status: string | null
+  last_message: string
+  last_image_url: string | null
+  last_sender_role: 'user' | 'admin'
+  last_message_at: string
+  last_message_id: string
+  subject: string
+  message_count: number
+  open_count: number
+  status: 'open' | 'resolved'
+}
+
+export const CHAT_IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif'
+export const ALLOWED_CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']
+export const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024
+
+export function validateChatImageFile(file: File): string | null {
+  const mime = (file.type || '').toLowerCase()
+  if (!ALLOWED_CHAT_IMAGE_TYPES.includes(mime)) {
+    return 'Only image files (PNG, JPG, WebP, GIF) are allowed.'
+  }
+  if (file.size > MAX_CHAT_IMAGE_BYTES) {
+    return 'Image must be 5 MB or smaller.'
+  }
+  return null
+}
+
 export type SessionScope = 'user' | 'admin'
 
 const USER_TOKEN_KEY = 'spoken_tts_user_token'
@@ -101,12 +134,178 @@ export function inferScope(path: string): SessionScope {
 }
 
 export async function uploadChatImage(file: File, scope: SessionScope = 'user'): Promise<string> {
+  const validationError = validateChatImageFile(file)
+  if (validationError) {
+    throw new Error(validationError)
+  }
   const token = getStoredToken(scope)
   const fd = new FormData()
   fd.append('file', file)
   const headers = new Headers()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const res = await fetch('/api/uploads/chat-image', {
+    method: 'POST',
+    headers,
+    body: fd,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Upload failed (${res.status})`)
+  }
+  return String(data.url || '')
+}
+
+export type SocialPlatform =
+  | 'youtube'
+  | 'facebook'
+  | 'twitter'
+  | 'instagram'
+  | 'tiktok'
+  | 'discord'
+  | 'telegram'
+  | 'github'
+  | 'linkedin'
+  | 'whatsapp'
+  | 'globe'
+
+export interface SocialLinkItem {
+  id: string
+  platform: SocialPlatform
+  label: string
+  url: string
+  enabled: boolean
+  show_footer: boolean
+}
+
+export type ContactButtonType = 'whatsapp' | 'email' | 'group' | 'join' | 'phone' | 'link'
+
+export interface ContactButtonItem {
+  id: string
+  type: ContactButtonType
+  label: string
+  url: string
+  enabled: boolean
+  show_header: boolean
+  show_footer: boolean
+  show_chat: boolean
+}
+
+export interface NavLinkItem {
+  id: string
+  label: string
+  url: string
+  enabled: boolean
+  show_header: boolean
+  show_footer: boolean
+}
+
+export interface SiteSettings {
+  social_links: SocialLinkItem[]
+  contact_buttons: ContactButtonItem[]
+  nav_links: NavLinkItem[]
+  updated_at?: string
+}
+
+export type AdPlacement = 'header' | 'banner' | 'bottom'
+export type AdIconKey =
+  | 'sparkles'
+  | 'megaphone'
+  | 'bolt'
+  | 'gift'
+  | 'flame'
+  | 'star'
+  | 'radio'
+  | 'tag'
+  | 'shield'
+  | 'globe'
+  | 'none'
+
+export interface AdItem {
+  id: string
+  placement: AdPlacement
+  title: string
+  subtitle: string
+  badge: string
+  icon_key: AdIconKey
+  image_url: string | null
+  cta_text: string
+  cta_url: string
+  active: boolean
+  sort_order: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface SiteConfigResponse {
+  settings: SiteSettings
+  ads: AdItem[]
+}
+
+export const DEFAULT_SITE_SETTINGS: SiteSettings = {
+  social_links: [],
+  contact_buttons: [],
+  nav_links: [],
+}
+
+export const SOCIAL_PLATFORM_OPTIONS: Array<{ value: SocialPlatform; label: string }> = [
+  { value: 'youtube', label: 'YouTube' },
+  { value: 'facebook', label: 'Facebook' },
+  { value: 'twitter', label: 'X / Twitter' },
+  { value: 'instagram', label: 'Instagram' },
+  { value: 'tiktok', label: 'TikTok' },
+  { value: 'discord', label: 'Discord' },
+  { value: 'telegram', label: 'Telegram' },
+  { value: 'whatsapp', label: 'WhatsApp' },
+  { value: 'github', label: 'GitHub' },
+  { value: 'linkedin', label: 'LinkedIn' },
+  { value: 'globe', label: 'Website' },
+]
+
+export const CONTACT_TYPE_OPTIONS: Array<{ value: ContactButtonType; label: string; placeholder: string }> = [
+  { value: 'whatsapp', label: 'WhatsApp', placeholder: 'https://wa.me/923001234567 or +923001234567' },
+  { value: 'email', label: 'Email', placeholder: 'mailto:support@spokentts.com or email' },
+  { value: 'group', label: 'Group / Community', placeholder: 'https://t.me/yourgroup' },
+  { value: 'join', label: 'Join Button', placeholder: 'https://discord.gg/invite' },
+  { value: 'phone', label: 'Phone Call', placeholder: 'tel:+923001234567' },
+  { value: 'link', label: 'Custom Link', placeholder: 'https://... or /docs' },
+]
+
+export const AD_ICON_OPTIONS: Array<{ value: AdIconKey; label: string }> = [
+  { value: 'sparkles', label: 'Sparkles' },
+  { value: 'megaphone', label: 'Megaphone' },
+  { value: 'bolt', label: 'Bolt' },
+  { value: 'gift', label: 'Gift' },
+  { value: 'flame', label: 'Flame' },
+  { value: 'star', label: 'Star' },
+  { value: 'radio', label: 'Radio' },
+  { value: 'tag', label: 'Tag / Offer' },
+  { value: 'shield', label: 'Shield' },
+  { value: 'globe', label: 'Globe' },
+  { value: 'none', label: 'No Icon' },
+]
+
+export function safeHref(raw?: string | null): string {
+  const val = String(raw || '').trim()
+  if (!val) return '#'
+  if (/^(https?:\/\/|mailto:|tel:|\/|#)/i.test(val)) return val
+  return '#'
+}
+
+export function isExternalHref(raw?: string | null): boolean {
+  return /^https?:\/\//i.test(String(raw || '').trim())
+}
+
+export async function uploadAdImage(file: File): Promise<string> {
+  const validationError = validateChatImageFile(file)
+  if (validationError) {
+    throw new Error(validationError)
+  }
+  const token = getStoredToken('admin')
+  const fd = new FormData()
+  fd.append('file', file)
+  const headers = new Headers()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch('/api/admin/ads/upload-image', {
     method: 'POST',
     headers,
     body: fd,

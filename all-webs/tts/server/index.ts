@@ -113,12 +113,35 @@ db.exec(`
     expires_at TEXT,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS site_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS ads (
+    id TEXT PRIMARY KEY,
+    placement TEXT NOT NULL,
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    badge TEXT NOT NULL DEFAULT '',
+    icon_key TEXT NOT NULL DEFAULT 'sparkles',
+    image_url TEXT,
+    cta_text TEXT NOT NULL DEFAULT '',
+    cta_url TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `)
 
 // Safe migrations for existing SQLite databases
 try { db.exec('ALTER TABLE contact_messages ADD COLUMN image_url TEXT') } catch {}
 try { db.exec("ALTER TABLE contact_messages ADD COLUMN sender_role TEXT NOT NULL DEFAULT 'user'") } catch {}
 try { db.exec('ALTER TABLE subscriptions ADD COLUMN original_amount REAL') } catch {}
+try { db.exec('ALTER TABLE sessions ADD COLUMN last_seen_at TEXT') } catch {}
 try { db.exec('ALTER TABLE subscriptions ADD COLUMN discount_amount REAL DEFAULT 0') } catch {}
 try { db.exec('ALTER TABLE subscriptions ADD COLUMN coupon_code TEXT') } catch {}
 try { db.exec('ALTER TABLE api_keys ADD COLUMN expires_at TEXT') } catch {}
@@ -305,6 +328,117 @@ async function seed() {
       `).run(ex.id, ex.email, ex.name, hash, ex.status, ex.plan, ex.used, ex.limit, daysAgoIso(6), nowIso())
     }
   }
+
+  // Seed default Site Settings (social links, contact buttons, navigation links)
+  const existingSettings = db.prepare('SELECT key FROM site_settings WHERE key = ?').get('default')
+  if (!existingSettings) {
+    const defaultSettings = {
+      social_links: [
+        { id: 'soc_yt', platform: 'youtube', label: 'YouTube', url: 'https://youtube.com', enabled: true, show_footer: true },
+        { id: 'soc_x', platform: 'twitter', label: 'X / Twitter', url: 'https://x.com', enabled: true, show_footer: true },
+        { id: 'soc_ig', platform: 'instagram', label: 'Instagram', url: 'https://instagram.com', enabled: true, show_footer: true },
+        { id: 'soc_dc', platform: 'discord', label: 'Discord', url: 'https://discord.com', enabled: true, show_footer: true },
+      ],
+      contact_buttons: [
+        {
+          id: 'cnt_wa',
+          type: 'whatsapp',
+          label: 'WhatsApp',
+          url: 'https://wa.me/923000000000',
+          enabled: true,
+          show_header: false,
+          show_footer: true,
+          show_chat: true,
+        },
+        {
+          id: 'cnt_mail',
+          type: 'email',
+          label: 'support@spokentts.com',
+          url: 'mailto:support@spokentts.com',
+          enabled: true,
+          show_header: false,
+          show_footer: true,
+          show_chat: true,
+        },
+        {
+          id: 'cnt_grp',
+          type: 'group',
+          label: 'Join Community',
+          url: 'https://t.me/spokentts',
+          enabled: true,
+          show_header: true,
+          show_footer: true,
+          show_chat: true,
+        },
+      ],
+      nav_links: [
+        { id: 'nav_stt', label: 'STT', url: '#step-generate', enabled: true, show_header: true, show_footer: false },
+        { id: 'nav_tts', label: 'TTS', url: '#step-generate', enabled: true, show_header: true, show_footer: true },
+        { id: 'nav_clone', label: 'Clone', url: '#cloning', enabled: true, show_header: true, show_footer: true },
+        { id: 'nav_voices', label: 'Voices', url: '#voices', enabled: true, show_header: false, show_footer: true },
+      ],
+    }
+    db.prepare('INSERT INTO site_settings (key, value_json, updated_at) VALUES (?, ?, ?)').run(
+      'default',
+      JSON.stringify(defaultSettings),
+      nowIso(),
+    )
+  }
+
+  // Seed default Ad slots (Header, Banner, Bottom) — editable/toggleable in Admin Dashboard -> Ads
+  const adCountRow = db.prepare('SELECT COUNT(*) as c FROM ads').get() as { c: number } | null
+  if ((adCountRow?.c || 0) === 0) {
+    const insAd = db.prepare(`
+      INSERT INTO ads (id, placement, title, subtitle, badge, icon_key, image_url, cta_text, cta_url, active, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    const ts = nowIso()
+    insAd.run(
+      'ad_header_01',
+      'header',
+      'Launch Offer: 50% off Pro Voice Studio',
+      'Use code SPOKEN50 at checkout for priority streaming & cloning.',
+      'NEW',
+      'sparkles',
+      null,
+      'Apply Now',
+      '/signup',
+      0,
+      1,
+      ts,
+      ts,
+    )
+    insAd.run(
+      'ad_banner_01',
+      'banner',
+      'Build Real-Time Voice Apps with SpokenTTS API',
+      'Drop-in REST & NDJSON streaming for TTS and STT across 25+ languages.',
+      'SPONSORED',
+      'bolt',
+      null,
+      'Explore Docs',
+      '/docs',
+      0,
+      1,
+      ts,
+      ts,
+    )
+    insAd.run(
+      'ad_bottom_01',
+      'bottom',
+      'Join our Creator Community for Free Voice Presets',
+      'Get weekly updates, API tips, and early access to new multilingual models.',
+      'COMMUNITY',
+      'megaphone',
+      null,
+      'Join Group',
+      'https://t.me/spokentts',
+      0,
+      1,
+      ts,
+      ts,
+    )
+  }
 }
 
 await seed()
@@ -344,6 +478,9 @@ function getAuthUser(req: Request, requiredScope?: 'user' | 'admin') {
   const sessionScope = (session.scope === 'admin' ? 'admin' : 'user') as 'user' | 'admin'
   if (requiredScope && sessionScope !== requiredScope) return null
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(session.user_id) as any
+  if (user && sessionScope === 'admin') {
+    try { db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token = ?').run(nowIso(), token) } catch {}
+  }
   return user ? { user, token, scope: sessionScope } : null
 }
 
@@ -401,6 +538,268 @@ async function proxyRequest(req: Request, targetURL: string, streaming = false):
   } catch (err) {
     return json(req, { error: { message: `Router unreachable: ${err instanceof Error ? err.message : String(err)}` } }, 502)
   }
+}
+
+const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024
+
+function detectImageExt(buf: Buffer): string | null {
+  if (buf.length < 12) return null
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) return '.png'
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg'
+  // GIF: GIF87a or GIF89a
+  const gifSig = buf.subarray(0, 6).toString('ascii')
+  if (gifSig === 'GIF87a' || gifSig === 'GIF89a') return '.gif'
+  // WebP: RIFF....WEBP
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return '.webp'
+  }
+  return null
+}
+
+function sanitizeChatImageUrl(raw: unknown): { ok: true; url: string | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { ok: true, url: null }
+  }
+  const val = String(raw).trim()
+  if (!/^\/api\/uploads\/[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(val)) {
+    return { ok: false, error: 'Only uploaded image attachments (PNG, JPG, WebP, GIF) are allowed.' }
+  }
+  return { ok: true, url: val }
+}
+
+function fetchAdminConversations() {
+  const rows = db.prepare(`
+    SELECT
+      m.id,
+      m.user_id,
+      m.name as msg_name,
+      m.email as msg_email,
+      m.subject,
+      m.message,
+      m.image_url,
+      m.sender_role,
+      m.status,
+      m.created_at,
+      u.id as u_id,
+      u.name as u_name,
+      u.email as u_email,
+      u.plan_id as u_plan_id,
+      u.status as u_status
+    FROM contact_messages m
+    LEFT JOIN users u ON u.id = m.user_id
+    ORDER BY m.created_at ASC, m.rowid ASC
+  `).all() as Array<any>
+
+  const map = new Map<string, {
+    thread_id: string
+    user_id: string | null
+    user_name: string
+    user_email: string
+    plan_id: string | null
+    user_status: string | null
+    last_message: string
+    last_image_url: string | null
+    last_sender_role: 'user' | 'admin'
+    last_message_at: string
+    last_message_id: string
+    subject: string
+    message_count: number
+    open_count: number
+    status: 'open' | 'resolved'
+  }>()
+
+  for (const r of rows) {
+    const key = r.user_id || r.msg_email
+    if (!key) continue
+    const existing = map.get(key)
+    const senderRole: 'user' | 'admin' = r.sender_role === 'admin' ? 'admin' : 'user'
+    const isOpenUser = r.status === 'open' && senderRole === 'user'
+    const userName = r.u_name || (senderRole === 'user' ? r.msg_name : existing?.user_name) || 'User'
+    const userEmail = r.u_email || (senderRole === 'user' ? r.msg_email : existing?.user_email) || ''
+
+    if (!existing) {
+      map.set(key, {
+        thread_id: key,
+        user_id: r.u_id || r.user_id || null,
+        user_name: userName,
+        user_email: userEmail,
+        plan_id: r.u_plan_id || null,
+        user_status: r.u_status || null,
+        last_message: r.message || '',
+        last_image_url: r.image_url || null,
+        last_sender_role: senderRole,
+        last_message_at: r.created_at,
+        last_message_id: r.id,
+        subject: r.subject || 'Live Support Chat',
+        message_count: 1,
+        open_count: isOpenUser ? 1 : 0,
+        status: isOpenUser ? 'open' : 'resolved',
+      })
+    } else {
+      existing.user_name = r.u_name || (senderRole === 'user' ? r.msg_name : existing.user_name)
+      existing.user_email = r.u_email || (senderRole === 'user' ? r.msg_email : existing.user_email)
+      existing.plan_id = r.u_plan_id || existing.plan_id
+      existing.user_status = r.u_status || existing.user_status
+      existing.last_message = r.message || ''
+      existing.last_image_url = r.image_url || null
+      existing.last_sender_role = senderRole
+      existing.last_message_at = r.created_at
+      existing.last_message_id = r.id
+      existing.message_count += 1
+      if (isOpenUser) existing.open_count += 1
+      existing.status = existing.open_count > 0 ? 'open' : 'resolved'
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => (a.last_message_at < b.last_message_at ? 1 : -1))
+}
+
+function deleteUnusedUploadFile(imageUrl: string | null | undefined) {
+  if (!imageUrl) return
+  const match = String(imageUrl).match(/^\/api\/uploads\/([a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif))$/i)
+  if (!match) return
+  const stillUsedChat = db.prepare('SELECT COUNT(*) as c FROM contact_messages WHERE image_url = ?').get(imageUrl) as { c: number } | null
+  const stillUsedAds = db.prepare('SELECT COUNT(*) as c FROM ads WHERE image_url = ?').get(imageUrl) as { c: number } | null
+  if ((stillUsedChat?.c || 0) > 0 || (stillUsedAds?.c || 0) > 0) return
+  try {
+    const filePath = path.join(UPLOADS_DIR, path.basename(match[1]))
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+  } catch {}
+}
+
+function sanitizeSafeUrl(raw: unknown): string {
+  const val = String(raw ?? '').trim()
+  if (!val) return ''
+  if (/^(https?:\/\/|mailto:|tel:|\/|#)/i.test(val)) return val.slice(0, 500)
+  return ''
+}
+
+function sanitizeAdImageUrl(raw: unknown): string | null {
+  const val = String(raw ?? '').trim()
+  if (!val) return null
+  if (/^\/api\/uploads\/[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(val)) return val
+  if (/^https?:\/\/\S+$/i.test(val)) return val.slice(0, 600)
+  return null
+}
+
+const VALID_SOCIAL_PLATFORMS = new Set([
+  'youtube', 'facebook', 'twitter', 'instagram', 'tiktok', 'discord', 'telegram', 'github', 'linkedin', 'whatsapp', 'globe',
+])
+const VALID_CONTACT_TYPES = new Set(['whatsapp', 'email', 'group', 'join', 'phone', 'link'])
+const VALID_AD_PLACEMENTS = new Set(['header', 'banner', 'bottom'])
+const VALID_AD_ICONS = new Set(['sparkles', 'megaphone', 'bolt', 'gift', 'flame', 'star', 'radio', 'tag', 'shield', 'globe', 'none'])
+
+function getSiteSettings() {
+  const row = db.prepare('SELECT value_json, updated_at FROM site_settings WHERE key = ?').get('default') as { value_json: string; updated_at: string } | null
+  const fallback = { social_links: [], contact_buttons: [], nav_links: [] }
+  if (!row) return { ...fallback, updated_at: nowIso() }
+  try {
+    const parsed = JSON.parse(row.value_json || '{}')
+    return {
+      social_links: Array.isArray(parsed.social_links) ? parsed.social_links : [],
+      contact_buttons: Array.isArray(parsed.contact_buttons) ? parsed.contact_buttons : [],
+      nav_links: Array.isArray(parsed.nav_links) ? parsed.nav_links : [],
+      updated_at: row.updated_at,
+    }
+  } catch {
+    return { ...fallback, updated_at: row.updated_at }
+  }
+}
+
+function sanitizeSiteSettings(input: any) {
+  const rawSocial = Array.isArray(input?.social_links) ? input.social_links : []
+  const rawContact = Array.isArray(input?.contact_buttons) ? input.contact_buttons : []
+  const rawNav = Array.isArray(input?.nav_links) ? input.nav_links : []
+
+  const social_links = rawSocial.slice(0, 30).map((it: any, idx: number) => {
+    const platform = VALID_SOCIAL_PLATFORMS.has(String(it?.platform || '').toLowerCase())
+      ? String(it.platform).toLowerCase()
+      : 'globe'
+    return {
+      id: String(it?.id || `soc_${idx}_${crypto.randomBytes(3).toString('hex')}`).slice(0, 64),
+      platform,
+      label: String(it?.label || platform).trim().slice(0, 60),
+      url: sanitizeSafeUrl(it?.url),
+      enabled: Boolean(it?.enabled ?? true),
+      show_footer: Boolean(it?.show_footer ?? true),
+    }
+  }).filter((it: any) => it.label && it.url)
+
+  const contact_buttons = rawContact.slice(0, 30).map((it: any, idx: number) => {
+    const type = VALID_CONTACT_TYPES.has(String(it?.type || '').toLowerCase())
+      ? String(it.type).toLowerCase()
+      : 'link'
+    let url = sanitizeSafeUrl(it?.url)
+    const rawVal = String(it?.url || '').trim()
+    if (!url && rawVal) {
+      if (type === 'email' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawVal)) {
+        url = `mailto:${rawVal}`
+      } else if (type === 'whatsapp' && /^\+?\d[\d\s-]{6,}$/.test(rawVal)) {
+        url = `https://wa.me/${rawVal.replace(/[^\d]/g, '')}`
+      } else if (type === 'phone' && /^\+?\d[\d\s-]{6,}$/.test(rawVal)) {
+        url = `tel:${rawVal.replace(/[^\d+]/g, '')}`
+      }
+    }
+    return {
+      id: String(it?.id || `cnt_${idx}_${crypto.randomBytes(3).toString('hex')}`).slice(0, 64),
+      type,
+      label: String(it?.label || type).trim().slice(0, 60),
+      url,
+      enabled: Boolean(it?.enabled ?? true),
+      show_header: Boolean(it?.show_header ?? false),
+      show_footer: Boolean(it?.show_footer ?? true),
+      show_chat: Boolean(it?.show_chat ?? true),
+    }
+  }).filter((it: any) => it.label && it.url)
+
+  const nav_links = rawNav.slice(0, 30).map((it: any, idx: number) => ({
+    id: String(it?.id || `nav_${idx}_${crypto.randomBytes(3).toString('hex')}`).slice(0, 64),
+    label: String(it?.label || '').trim().slice(0, 40),
+    url: sanitizeSafeUrl(it?.url),
+    enabled: Boolean(it?.enabled ?? true),
+    show_header: Boolean(it?.show_header ?? true),
+    show_footer: Boolean(it?.show_footer ?? true),
+  })).filter((it: any) => it.label && it.url)
+
+  return { social_links, contact_buttons, nav_links }
+}
+
+function mapAdRow(row: any) {
+  return {
+    id: row.id,
+    placement: row.placement,
+    title: row.title,
+    subtitle: row.subtitle || '',
+    badge: row.badge || '',
+    icon_key: row.icon_key || 'sparkles',
+    image_url: row.image_url || null,
+    cta_text: row.cta_text || '',
+    cta_url: row.cta_url || '',
+    active: Boolean(row.active),
+    sort_order: Number(row.sort_order || 0),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  }
+}
+
+function getConversationRows(threadId: string) {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(threadId) as any
+  const messages = user
+    ? db.prepare('SELECT * FROM contact_messages WHERE user_id = ? ORDER BY created_at ASC, rowid ASC').all(threadId)
+    : db.prepare('SELECT * FROM contact_messages WHERE user_id = ? OR (user_id IS NULL AND email = ?) ORDER BY created_at ASC, rowid ASC').all(threadId, threadId)
+  return { user, messages: messages as any[] }
 }
 
 // ── HTTP Server ─────────────────────────────────────────────────────
@@ -469,7 +868,7 @@ Bun.serve({
       })
     }
 
-    // Upload a chat image (User or Admin, authenticated)
+    // Upload a chat image ONLY (User or Admin, authenticated; strict MIME + magic bytes check)
     if (pathname === '/api/uploads/chat-image' && method === 'POST') {
       const auth = getAuthUser(req)
       if (!auth) {
@@ -477,7 +876,6 @@ Bun.serve({
       }
       const contentType = req.headers.get('content-type') || ''
       let buf: Buffer | null = null
-      let ext = '.png'
 
       if (contentType.includes('multipart/form-data')) {
         const fd = await req.formData()
@@ -485,32 +883,73 @@ Bun.serve({
         if (!(file instanceof File)) {
           return json(req, { error: 'No image file provided.' }, 400)
         }
-        if (!file.type.startsWith('image/')) {
-          return json(req, { error: 'Only image files are allowed.' }, 400)
+        const mime = (file.type || '').toLowerCase()
+        if (!ALLOWED_IMAGE_MIME_TO_EXT[mime]) {
+          return json(req, { error: 'Only image files (PNG, JPG, WebP, GIF) are allowed.' }, 400)
         }
-        if (file.size > 5 * 1024 * 1024) {
+        if (file.size > MAX_CHAT_IMAGE_BYTES) {
           return json(req, { error: 'Image must be 5 MB or smaller.' }, 400)
         }
         buf = Buffer.from(await file.arrayBuffer())
-        ext = file.type === 'image/png' ? '.png' : file.type === 'image/webp' ? '.webp' : file.type === 'image/gif' ? '.gif' : '.jpg'
       } else {
         const body = await req.json().catch(() => ({}))
         const dataUrl = String(body.data_url || '')
         const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i)
         if (!m) {
-          return json(req, { error: 'Invalid image payload.' }, 400)
+          return json(req, { error: 'Only image files (PNG, JPG, WebP, GIF) are allowed.' }, 400)
         }
-        const kind = m[1].toLowerCase()
-        ext = kind === 'jpeg' || kind === 'jpg' ? '.jpg' : `.${kind}`
         buf = Buffer.from(m[2], 'base64')
-        if (buf.length > 5 * 1024 * 1024) {
+        if (buf.length > MAX_CHAT_IMAGE_BYTES) {
           return json(req, { error: 'Image must be 5 MB or smaller.' }, 400)
         }
       }
 
-      const filename = `chat_${crypto.randomBytes(8).toString('hex')}${ext}`
+      const detectedExt = detectImageExt(buf)
+      if (!detectedExt) {
+        return json(req, { error: 'Invalid file content. Only real images (PNG, JPG, WebP, GIF) are allowed.' }, 400)
+      }
+
+      const filename = `chat_${crypto.randomBytes(8).toString('hex')}${detectedExt}`
       fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf)
       return json(req, { ok: true, url: `/api/uploads/${filename}` }, 201)
+    }
+
+    // Public Site Config (settings + active ads for Header, Banner, Bottom, Footer, Chat)
+    if (pathname === '/api/site-config' && method === 'GET') {
+      const settings = getSiteSettings()
+      const adRows = db.prepare('SELECT * FROM ads WHERE active = 1 ORDER BY placement ASC, sort_order ASC, created_at DESC').all() as any[]
+      return json(req, {
+        settings: {
+          social_links: settings.social_links.filter((s: any) => s.enabled !== false),
+          contact_buttons: settings.contact_buttons.filter((c: any) => c.enabled !== false),
+          nav_links: settings.nav_links.filter((n: any) => n.enabled !== false),
+          updated_at: settings.updated_at,
+        },
+        ads: adRows.map(mapAdRow),
+      })
+    }
+
+    // Public live support presence status (real active admin session heartbeat within 3 mins)
+    if (pathname === '/api/support/status' && method === 'GET') {
+      const now = nowIso()
+      const cutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString()
+      const row = db.prepare(`
+        SELECT COUNT(DISTINCT user_id) as c
+        FROM sessions
+        WHERE scope = 'admin'
+          AND expires_at > ?
+          AND last_seen_at IS NOT NULL
+          AND last_seen_at >= ?
+      `).get(now, cutoff) as { c: number } | null
+      const activeAdmins = Number(row?.c || 0)
+      const online = activeAdmins > 0
+      return json(req, {
+        online,
+        active_admins: activeAdmins,
+        reply_eta: online
+          ? 'Typically replies in a few minutes'
+          : 'We will contact you within 2 hours',
+      })
     }
 
     // Logged-in user's own support chat thread (includes admin replies & images)
@@ -539,7 +978,11 @@ Bun.serve({
       const email = String(body.email || auth.user.email || '').trim()
       const subject = String(body.subject || 'Live Support Chat').trim()
       const message = String(body.message || '').trim()
-      const imageUrl = body.image_url ? String(body.image_url).trim() : null
+      const imgCheck = sanitizeChatImageUrl(body.image_url)
+      if (!imgCheck.ok) {
+        return json(req, { error: imgCheck.error }, 400)
+      }
+      const imageUrl = imgCheck.url
       if (!name || !email || (!message && !imageUrl)) {
         return json(req, { error: 'Message text or an image is required.' }, 400)
       }
@@ -841,7 +1284,7 @@ Bun.serve({
         const totalUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get() as any).c
         const activeUsers = (db.prepare("SELECT COUNT(*) as c FROM users WHERE status = 'active'").get() as any).c
         const totalRequests = (db.prepare('SELECT COUNT(*) as c FROM usage_logs').get() as any).c
-        const openMessages = (db.prepare("SELECT COUNT(*) as c FROM contact_messages WHERE status = 'open'").get() as any).c
+        const openMessages = (db.prepare("SELECT COUNT(*) as c FROM contact_messages WHERE status = 'open' AND sender_role = 'user'").get() as any).c
         const totalApiKeys = (db.prepare('SELECT COUNT(*) as c FROM api_keys').get() as any).c
         const activeApiKeys = (db.prepare("SELECT COUNT(*) as c FROM api_keys WHERE status = 'active'").get() as any).c
         const totalChars = (db.prepare('SELECT COALESCE(SUM(chars_used), 0) as s FROM users').get() as any).s
@@ -853,6 +1296,51 @@ Bun.serve({
         const byPlan = db.prepare(`
           SELECT plan_id, COUNT(*) as count FROM users GROUP BY plan_id
         `).all()
+
+        // Build last 7 days timeline (UTC YYYY-MM-DD) for rich admin analytics charts
+        const last7Days: string[] = []
+        for (let i = 6; i >= 0; i--) {
+          const d = new Date()
+          d.setUTCDate(d.getUTCDate() - i)
+          last7Days.push(d.toISOString().slice(0, 10))
+        }
+        const startDate = last7Days[0]
+
+        const dailyUsageRows = db.prepare(`
+          SELECT substr(created_at, 1, 10) as date,
+                 COUNT(*) as requests,
+                 COALESCE(SUM(chars_count), 0) as chars
+          FROM usage_logs
+          WHERE substr(created_at, 1, 10) >= ?
+          GROUP BY substr(created_at, 1, 10)
+        `).all(startDate) as Array<{ date: string; requests: number; chars: number }>
+        const dailyUsageMap = new Map(dailyUsageRows.map((r) => [r.date, r]))
+        const dailyUsage = last7Days.map((date) => ({
+          date,
+          requests: Number(dailyUsageMap.get(date)?.requests || 0),
+          chars: Number(dailyUsageMap.get(date)?.chars || 0),
+        }))
+
+        const dailySignupRows = db.prepare(`
+          SELECT substr(created_at, 1, 10) as date,
+                 COUNT(*) as count
+          FROM users
+          WHERE substr(created_at, 1, 10) >= ?
+          GROUP BY substr(created_at, 1, 10)
+        `).all(startDate) as Array<{ date: string; count: number }>
+        const dailySignupMap = new Map(dailySignupRows.map((r) => [r.date, Number(r.count || 0)]))
+        const dailySignups = last7Days.map((date) => ({
+          date,
+          count: dailySignupMap.get(date) || 0,
+        }))
+
+        const usageByKindRows = db.prepare(`
+          SELECT LOWER(kind) as kind,
+                 COUNT(*) as requests,
+                 COALESCE(SUM(chars_count), 0) as chars
+          FROM usage_logs
+          GROUP BY LOWER(kind)
+        `).all() as Array<{ kind: string; requests: number; chars: number }>
 
         return json(req, {
           stats: {
@@ -866,6 +1354,9 @@ Bun.serve({
             estimated_mrr: mrrRows?.mrr ?? 0,
           },
           by_plan: byPlan,
+          daily_usage: dailyUsage,
+          daily_signups: dailySignups,
+          usage_by_kind: usageByKindRows,
           providers: {
             router_url: ROUTER_URL,
             tts_api_configured: Boolean(TTS_API_URL),
@@ -889,7 +1380,6 @@ Bun.serve({
         const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as any
         if (!existing) return json(req, { error: 'User not found' }, 404)
         const body = await req.json().catch(() => ({}))
-        const role = ['user', 'admin'].includes(body.role) ? body.role : existing.role
         const status = ['active', 'suspended'].includes(body.status) ? body.status : existing.status
         let planId = existing.plan_id
         let charsLimit = existing.chars_limit
@@ -906,8 +1396,8 @@ Bun.serve({
           charsLimit = Math.round(body.chars_limit)
         }
         db.prepare(`
-          UPDATE users SET role = ?, status = ?, plan_id = ?, chars_limit = ?, clones_limit = ?, updated_at = ? WHERE id = ?
-        `).run(role, status, planId, charsLimit, clonesLimit, nowIso(), targetId)
+          UPDATE users SET status = ?, plan_id = ?, chars_limit = ?, clones_limit = ?, updated_at = ? WHERE id = ?
+        `).run(status, planId, charsLimit, clonesLimit, nowIso(), targetId)
         const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId)
         return json(req, { user: sanitizeUser(updated) })
       }
@@ -931,8 +1421,89 @@ Bun.serve({
       }
 
       if (pathname === '/api/admin/messages' && method === 'GET') {
-        const rows = db.prepare('SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT 150').all()
+        const rows = db.prepare('SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT 300').all()
         return json(req, { messages: rows })
+      }
+
+      if (pathname === '/api/admin/conversations' && method === 'GET') {
+        const conversations = fetchAdminConversations()
+        return json(req, { conversations })
+      }
+
+      const convStatusMatch = pathname.match(/^\/api\/admin\/conversations\/([^/]+)\/status$/)
+      if (convStatusMatch && method === 'PATCH') {
+        const threadId = decodeURIComponent(convStatusMatch[1])
+        const body = await req.json().catch(() => ({}))
+        const status = body.status === 'open' ? 'open' : 'resolved'
+        db.prepare(`
+          UPDATE contact_messages
+          SET status = ?
+          WHERE user_id = ? OR (user_id IS NULL AND email = ?)
+        `).run(status, threadId, threadId)
+        const openMessages = (db.prepare("SELECT COUNT(*) as c FROM contact_messages WHERE status = 'open' AND sender_role = 'user'").get() as any).c
+        return json(req, { ok: true, status, open_messages: openMessages })
+      }
+
+      const convReplyMatch = pathname.match(/^\/api\/admin\/conversations\/([^/]+)\/reply$/)
+      if (convReplyMatch && method === 'POST') {
+        const threadId = decodeURIComponent(convReplyMatch[1])
+        const { user, messages: threadMsgs } = getConversationRows(threadId)
+        if (!user && threadMsgs.length === 0) {
+          return json(req, { error: 'User conversation not found.' }, 404)
+        }
+        const body = await req.json().catch(() => ({}))
+        const replyText = String(body.message || '').trim()
+        const imgCheck = sanitizeChatImageUrl(body.image_url)
+        if (!imgCheck.ok) {
+          return json(req, { error: imgCheck.error }, 400)
+        }
+        const imageUrl = imgCheck.url
+        if (!replyText && !imageUrl) {
+          return json(req, { error: 'Reply text or an image is required.' }, 400)
+        }
+        const id = `msg_${crypto.randomBytes(6).toString('hex')}`
+        const createdAt = nowIso()
+        const targetUserId = user?.id ?? threadMsgs[0]?.user_id ?? null
+        const subject = threadMsgs[0]?.subject || 'Live Support Chat'
+        db.prepare(`
+          INSERT INTO contact_messages (id, user_id, name, email, subject, message, image_url, sender_role, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'admin', 'resolved', ?)
+        `).run(id, targetUserId, auth.user.name || 'Support Admin', auth.user.email, subject, replyText, imageUrl, createdAt)
+        const created = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(id)
+        return json(req, { ok: true, message: created }, 201)
+      }
+
+      const convMatch = pathname.match(/^\/api\/admin\/conversations\/([^/]+)$/)
+      if (convMatch && method === 'GET') {
+        const threadId = decodeURIComponent(convMatch[1])
+        const { user, messages: threadMsgs } = getConversationRows(threadId)
+        if (!user && threadMsgs.length === 0) {
+          return json(req, { error: 'Conversation not found.' }, 404)
+        }
+        return json(req, {
+          user: user ? sanitizeUser(user) : null,
+          messages: threadMsgs,
+        })
+      }
+
+      if (convMatch && method === 'DELETE') {
+        const threadId = decodeURIComponent(convMatch[1])
+        const rows = db.prepare(`
+          SELECT id, image_url FROM contact_messages
+          WHERE user_id = ? OR (user_id IS NULL AND email = ?)
+        `).all(threadId, threadId) as Array<{ id: string; image_url: string | null }>
+        if (rows.length === 0) {
+          return json(req, { error: 'Conversation not found.' }, 404)
+        }
+        db.prepare(`
+          DELETE FROM contact_messages
+          WHERE user_id = ? OR (user_id IS NULL AND email = ?)
+        `).run(threadId, threadId)
+        for (const r of rows) {
+          deleteUnusedUploadFile(r.image_url)
+        }
+        const openMessages = (db.prepare("SELECT COUNT(*) as c FROM contact_messages WHERE status = 'open' AND sender_role = 'user'").get() as any).c
+        return json(req, { ok: true, deleted_count: rows.length, open_messages: openMessages })
       }
 
       const msgMatch = pathname.match(/^\/api\/admin\/messages\/([^/]+)$/)
@@ -943,6 +1514,17 @@ Bun.serve({
         return json(req, { ok: true })
       }
 
+      if (msgMatch && method === 'DELETE') {
+        const existing = db.prepare('SELECT id, image_url FROM contact_messages WHERE id = ?').get(msgMatch[1]) as { id: string; image_url: string | null } | null
+        if (!existing) {
+          return json(req, { error: 'Message not found.' }, 404)
+        }
+        db.prepare('DELETE FROM contact_messages WHERE id = ?').run(existing.id)
+        deleteUnusedUploadFile(existing.image_url)
+        const openMessages = (db.prepare("SELECT COUNT(*) as c FROM contact_messages WHERE status = 'open' AND sender_role = 'user'").get() as any).c
+        return json(req, { ok: true, open_messages: openMessages })
+      }
+
       const replyMatch = pathname.match(/^\/api\/admin\/messages\/([^/]+)\/reply$/)
       if (replyMatch && method === 'POST') {
         const parent = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(replyMatch[1]) as any
@@ -951,7 +1533,11 @@ Bun.serve({
         }
         const body = await req.json().catch(() => ({}))
         const replyText = String(body.message || '').trim()
-        const imageUrl = body.image_url ? String(body.image_url).trim() : null
+        const imgCheck = sanitizeChatImageUrl(body.image_url)
+        if (!imgCheck.ok) {
+          return json(req, { error: imgCheck.error }, 400)
+        }
+        const imageUrl = imgCheck.url
         if (!replyText && !imageUrl) {
           return json(req, { error: 'Reply text or an image is required.' }, 400)
         }
@@ -963,6 +1549,134 @@ Bun.serve({
         `).run(id, parent.user_id, auth.user.name || 'Support Admin', auth.user.email, parent.subject || 'Support Reply', replyText, imageUrl, createdAt)
         const created = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(id)
         return json(req, { ok: true, message: created }, 201)
+      }
+
+      // ── Admin Site Settings Routes ─────────────────────────────────
+      if (pathname === '/api/admin/settings' && method === 'GET') {
+        return json(req, { settings: getSiteSettings() })
+      }
+
+      if (pathname === '/api/admin/settings' && method === 'PUT') {
+        const body = await req.json().catch(() => ({}))
+        const sanitized = sanitizeSiteSettings(body)
+        const ts = nowIso()
+        db.prepare(`
+          INSERT INTO site_settings (key, value_json, updated_at)
+          VALUES ('default', ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+        `).run(JSON.stringify(sanitized), ts)
+        return json(req, { ok: true, settings: { ...sanitized, updated_at: ts } })
+      }
+
+      // ── Admin Ads Manager Routes (Header / Banner / Bottom) ────────
+      if (pathname === '/api/admin/ads/upload-image' && method === 'POST') {
+        const contentType = req.headers.get('content-type') || ''
+        let buf: Buffer | null = null
+        if (contentType.includes('multipart/form-data')) {
+          const fd = await req.formData()
+          const file = fd.get('file')
+          if (!(file instanceof File)) {
+            return json(req, { error: 'No image file provided.' }, 400)
+          }
+          const mime = (file.type || '').toLowerCase()
+          if (!ALLOWED_IMAGE_MIME_TO_EXT[mime]) {
+            return json(req, { error: 'Only image files (PNG, JPG, WebP, GIF) are allowed.' }, 400)
+          }
+          if (file.size > MAX_CHAT_IMAGE_BYTES) {
+            return json(req, { error: 'Image must be 5 MB or smaller.' }, 400)
+          }
+          buf = Buffer.from(await file.arrayBuffer())
+        } else {
+          return json(req, { error: 'Expected multipart/form-data image upload.' }, 400)
+        }
+        const detectedExt = detectImageExt(buf)
+        if (!detectedExt) {
+          return json(req, { error: 'Invalid file content. Only real images (PNG, JPG, WebP, GIF) are allowed.' }, 400)
+        }
+        const filename = `ad_${crypto.randomBytes(8).toString('hex')}${detectedExt}`
+        fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf)
+        return json(req, { ok: true, url: `/api/uploads/${filename}` }, 201)
+      }
+
+      if (pathname === '/api/admin/ads' && method === 'GET') {
+        const rows = db.prepare('SELECT * FROM ads ORDER BY placement ASC, sort_order ASC, created_at DESC').all() as any[]
+        return json(req, { ads: rows.map(mapAdRow) })
+      }
+
+      if (pathname === '/api/admin/ads' && method === 'POST') {
+        const body = await req.json().catch(() => ({}))
+        const placement = VALID_AD_PLACEMENTS.has(String(body.placement || '').toLowerCase())
+          ? String(body.placement).toLowerCase()
+          : 'banner'
+        const title = String(body.title || '').trim().slice(0, 120)
+        if (!title) return json(req, { error: 'Ad title is required.' }, 400)
+        const subtitle = String(body.subtitle || '').trim().slice(0, 260)
+        const badge = String(body.badge || '').trim().slice(0, 32)
+        const iconKey = VALID_AD_ICONS.has(String(body.icon_key || '').toLowerCase())
+          ? String(body.icon_key).toLowerCase()
+          : 'sparkles'
+        const imageUrl = sanitizeAdImageUrl(body.image_url)
+        const ctaText = String(body.cta_text || '').trim().slice(0, 48)
+        const ctaUrl = sanitizeSafeUrl(body.cta_url)
+        const active = body.active === false ? 0 : 1
+        const sortOrder = Number.isFinite(Number(body.sort_order)) ? Math.round(Number(body.sort_order)) : 0
+        const id = `ad_${crypto.randomBytes(6).toString('hex')}`
+        const ts = nowIso()
+
+        db.prepare(`
+          INSERT INTO ads (id, placement, title, subtitle, badge, icon_key, image_url, cta_text, cta_url, active, sort_order, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, placement, title, subtitle, badge, iconKey, imageUrl, ctaText, ctaUrl, active, sortOrder, ts, ts)
+        const created = db.prepare('SELECT * FROM ads WHERE id = ?').get(id)
+        return json(req, { ok: true, ad: mapAdRow(created) }, 201)
+      }
+
+      const adMatch = pathname.match(/^\/api\/admin\/ads\/([^/]+)$/)
+      if (adMatch && (method === 'PUT' || method === 'PATCH')) {
+        const adId = decodeURIComponent(adMatch[1])
+        const existing = db.prepare('SELECT * FROM ads WHERE id = ?').get(adId) as any
+        if (!existing) return json(req, { error: 'Ad not found.' }, 404)
+        const body = await req.json().catch(() => ({}))
+
+        const placement = body.placement !== undefined && VALID_AD_PLACEMENTS.has(String(body.placement).toLowerCase())
+          ? String(body.placement).toLowerCase()
+          : existing.placement
+        const title = body.title !== undefined ? String(body.title).trim().slice(0, 120) : existing.title
+        if (!title) return json(req, { error: 'Ad title is required.' }, 400)
+        const subtitle = body.subtitle !== undefined ? String(body.subtitle).trim().slice(0, 260) : existing.subtitle
+        const badge = body.badge !== undefined ? String(body.badge).trim().slice(0, 32) : existing.badge
+        const iconKey = body.icon_key !== undefined && VALID_AD_ICONS.has(String(body.icon_key).toLowerCase())
+          ? String(body.icon_key).toLowerCase()
+          : existing.icon_key
+        const imageUrl = body.image_url !== undefined ? sanitizeAdImageUrl(body.image_url) : existing.image_url
+        const ctaText = body.cta_text !== undefined ? String(body.cta_text).trim().slice(0, 48) : existing.cta_text
+        const ctaUrl = body.cta_url !== undefined ? sanitizeSafeUrl(body.cta_url) : existing.cta_url
+        const active = body.active !== undefined ? (body.active ? 1 : 0) : existing.active
+        const sortOrder = body.sort_order !== undefined && Number.isFinite(Number(body.sort_order))
+          ? Math.round(Number(body.sort_order))
+          : existing.sort_order
+        const ts = nowIso()
+
+        const oldImageUrl = existing.image_url
+        db.prepare(`
+          UPDATE ads
+          SET placement = ?, title = ?, subtitle = ?, badge = ?, icon_key = ?, image_url = ?, cta_text = ?, cta_url = ?, active = ?, sort_order = ?, updated_at = ?
+          WHERE id = ?
+        `).run(placement, title, subtitle, badge, iconKey, imageUrl, ctaText, ctaUrl, active, sortOrder, ts, adId)
+        if (oldImageUrl && oldImageUrl !== imageUrl) {
+          deleteUnusedUploadFile(oldImageUrl)
+        }
+        const updated = db.prepare('SELECT * FROM ads WHERE id = ?').get(adId)
+        return json(req, { ok: true, ad: mapAdRow(updated) })
+      }
+
+      if (adMatch && method === 'DELETE') {
+        const adId = decodeURIComponent(adMatch[1])
+        const existing = db.prepare('SELECT id, image_url FROM ads WHERE id = ?').get(adId) as { id: string; image_url: string | null } | null
+        if (!existing) return json(req, { error: 'Ad not found.' }, 404)
+        db.prepare('DELETE FROM ads WHERE id = ?').run(adId)
+        deleteUnusedUploadFile(existing.image_url)
+        return json(req, { ok: true })
       }
 
       return json(req, { error: 'Not found' }, 404)

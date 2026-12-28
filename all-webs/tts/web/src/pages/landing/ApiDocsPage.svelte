@@ -11,6 +11,7 @@
     onBackHome,
     onOpenAuth,
     onOpenDashboard,
+    onManageKeys,
     onOpenContact,
   }: {
     theme?: 'dark' | 'light'
@@ -21,11 +22,13 @@
     onBackHome: () => void
     onOpenAuth: (mode: 'login' | 'register') => void
     onOpenDashboard: () => void
+    onManageKeys?: () => void
     onOpenContact: () => void
   } = $props()
 
   type Engine = 'tts' | 'stt'
   type CodeLang = 'curl' | 'js' | 'python'
+  type AiPromptScope = 'endpoint' | 'tts' | 'stt' | 'all'
 
   interface ParamRow {
     name: string
@@ -627,6 +630,8 @@ print(res.json())`,
   let engine = $state<Engine>(initialEngine)
   let selectedId = $state<string>(initialEngine === 'stt' ? 'stt-transcribe' : 'tts-synthesize')
   let codeLang = $state<CodeLang>('curl')
+  let aiPromptScope = $state<AiPromptScope>('all')
+  let aiPromptExpanded = $state(false)
   let copiedKey = $state('')
   let mobileSidebarOpen = $state(false)
 
@@ -638,6 +643,105 @@ print(res.json())`,
   const endpoints = $derived(engine === 'tts' ? TTS_ENDPOINTS : STT_ENDPOINTS)
   const activeDoc = $derived(endpoints.find((e) => e.id === selectedId) || endpoints[0])
   const isLight = $derived(theme === 'light')
+
+  const TTS_GROUPS = [
+    { group: 'Audio Generation', ids: ['tts-synthesize', 'tts-stream'] },
+    { group: 'Voice Management', ids: ['tts-clone', 'tts-voices'] },
+  ]
+  const STT_GROUPS = [
+    { group: 'Transcription', ids: ['stt-transcribe', 'stt-stream'] },
+    { group: 'Analysis & Language', ids: ['stt-diarize', 'stt-translate'] },
+  ]
+  const activeGroups = $derived.by(() => {
+    const defs = engine === 'tts' ? TTS_GROUPS : STT_GROUPS
+    return defs.map((g) => ({
+      group: g.group,
+      items: g.ids
+        .map((id) => endpoints.find((e) => e.id === id))
+        .filter((e): e is EndpointDoc => Boolean(e)),
+    }))
+  })
+
+  function formatEndpointForPrompt(ep: EndpointDoc, engineLabel: string): string {
+    const protocolBase = ep.method === 'WSS' ? BASE_URL.replace(/^https:/, 'wss:') : BASE_URL
+    const fullUrl = `${protocolBase}${ep.path}`
+    const paramLines = ep.params.map(
+      (p) =>
+        `  - ${p.name} (${p.type}${p.required ? ', REQUIRED' : `, optional, default: ${p.defaultVal}`}): ${p.desc}`,
+    )
+    const headerLines = ep.headers.map((h) => `  - ${h.key}: ${h.value} (${h.note})`)
+    return [
+      `### [${engineLabel}] ${ep.category} — ${ep.title}`,
+      `- Method & URL: ${ep.method} ${fullUrl}`,
+      `- Content-Type: ${ep.contentType}`,
+      `- Output: ${ep.outputFormat} | Avg Latency: ${ep.latency} | Rate Limit: ${ep.rateLimit}`,
+      `- Summary: ${ep.summary}`,
+      `- Headers:\n${headerLines.join('\n')}`,
+      `- Parameters:\n${paramLines.join('\n')}`,
+      `- Example Notes:\n${ep.notes.map((n) => `  - ${n}`).join('\n')}`,
+    ].join('\n')
+  }
+
+  function buildAiPrompt(scope: AiPromptScope): string {
+    const errorLines = ERROR_CODES.map((e) => `- ${e.code} (${e.title}): ${e.desc}`).join('\n')
+    const headerBlock = [
+      `You are integrating the SpokenTTS Voice API (v1.0) into my project.`,
+      ``,
+      `## Core Connection Info`,
+      `- Base URL (REST): ${BASE_URL}`,
+      `- Base URL (WebSocket): ${BASE_URL.replace(/^https:/, 'wss:')}`,
+      `- Authentication: Authorization: Bearer YOUR_API_KEY (unified key works for both TTS and STT)`,
+      `- Docs Reference: https://spokentts.com/#docs`,
+      ``,
+    ]
+
+    if (scope === 'endpoint') {
+      return [
+        ...headerBlock,
+        `## Target Endpoint`,
+        formatEndpointForPrompt(activeDoc, engine.toUpperCase()),
+        ``,
+        `## Reference cURL`,
+        '```bash',
+        activeDoc.snippets.curl,
+        '```',
+        ``,
+        `## Error Handling`,
+        errorLines,
+        ``,
+        `Please write clean, production-ready integration code with proper error handling and environment variable loading for the API key.`,
+      ].join('\n')
+    }
+
+    const sections: string[] = []
+    if (scope === 'tts' || scope === 'all') {
+      sections.push(`## Text-to-Speech (TTS) Endpoints`)
+      for (const ep of TTS_ENDPOINTS) {
+        sections.push(formatEndpointForPrompt(ep, 'TTS'))
+        sections.push('')
+      }
+    }
+    if (scope === 'stt' || scope === 'all') {
+      sections.push(`## Speech-to-Text (STT) Endpoints`)
+      for (const ep of STT_ENDPOINTS) {
+        sections.push(formatEndpointForPrompt(ep, 'STT'))
+        sections.push('')
+      }
+    }
+
+    return [
+      ...headerBlock,
+      ...sections,
+      `## Standard Error Codes`,
+      errorLines,
+      ``,
+      `Please integrate the endpoints above cleanly using my project's language/framework, read the API key from an environment variable (e.g. SPOKENTTS_API_KEY), and handle errors & streaming gracefully.`,
+    ].join('\n')
+  }
+
+  const aiPromptText = $derived(buildAiPrompt(aiPromptScope))
+
+  const aiPromptEstTokens = $derived(Math.ceil(aiPromptText.length / 4))
 
   function switchEngine(next: Engine) {
     engine = next
@@ -880,17 +984,32 @@ print(res.json())`,
           Explore structured REST &amp; WebSocket endpoints for Text-to-Speech synthesis, real-time streaming, voice cloning, and Speech-to-Text transcription. Connect your live model providers anytime using the same schema.
         </p>
 
-        <!-- Base URL Copy Bar -->
-        <div class="mt-4 inline-flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 {isLight ? 'border-zinc-300 bg-white/85' : 'border-white/15 bg-black/60'}">
-          <span class="font-mono text-[10px] font-bold uppercase tracking-wider opacity-60">Base URL</span>
-          <code class="font-mono text-xs font-semibold">{BASE_URL}</code>
-          <button
-            type="button"
-            onclick={() => copyText(BASE_URL, 'base')}
-            class="cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold transition-all {isLight ? 'border-zinc-300 hover:bg-zinc-100' : 'border-white/20 hover:bg-white/10'}"
+        <!-- Base URL Copy Bar + Quick AI Prompt Button -->
+        <div class="mt-4 flex flex-wrap items-center gap-2.5">
+          <div class="inline-flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 {isLight ? 'border-zinc-300 bg-white/85' : 'border-white/15 bg-black/60'}">
+            <span class="font-mono text-[10px] font-bold uppercase tracking-wider opacity-60">Base URL</span>
+            <code class="font-mono text-xs font-semibold">{BASE_URL}</code>
+            <button
+              type="button"
+              onclick={() => copyText(BASE_URL, 'base')}
+              class="cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold transition-all {isLight ? 'border-zinc-300 hover:bg-zinc-100' : 'border-white/20 hover:bg-white/10'}"
+            >
+              {copiedKey === 'base' ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+
+          <a
+            href="#sec-ai-prompt"
+            onclick={() => (aiPromptScope = 'all')}
+            class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all {isLight
+              ? 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800'
+              : 'border-white/25 bg-white/[0.08] text-white hover:bg-white hover:text-[#111]'}"
           >
-            {copiedKey === 'base' ? 'Copied' : 'Copy'}
-          </button>
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+            </svg>
+            <span>AI Prompt</span>
+          </a>
         </div>
       </div>
     </div>
@@ -898,9 +1017,9 @@ print(res.json())`,
 
   <!-- ══════════ 3-COLUMN DOCS WORKSPACE ══════════ -->
   <div class="mx-auto flex w-full max-w-[1440px] flex-1 flex-col lg:flex-row">
-    <!-- ── LEFT SIDEBAR: Separate TTS & STT Tabs + Category Nav ── -->
+    <!-- ── LEFT SIDEBAR: Separate TTS & STT Tabs + Grouped Category Nav ── -->
     <aside
-      class="w-full shrink-0 border-b lg:w-64 lg:border-b-0 lg:border-r p-5 {isLight
+      class="docs-scroll w-full shrink-0 border-b lg:sticky lg:top-16 lg:max-h-[calc(100vh-4rem)] lg:w-64 lg:overflow-y-auto lg:border-b-0 lg:border-r p-5 {isLight
         ? 'border-zinc-300/80 bg-white/60'
         : 'border-white/10 bg-[#0b0b0d]/90'} {mobileSidebarOpen ? 'block' : 'hidden lg:block'}"
     >
@@ -947,29 +1066,33 @@ print(res.json())`,
         </button>
       </div>
 
-      <!-- Category-wise Endpoint List for Active Engine -->
-      <div class="mt-6">
-        <p class="text-[10px] font-mono font-bold uppercase tracking-[0.2em] opacity-55">
-          {engine === 'tts' ? 'TTS Categories' : 'STT Categories'}
-        </p>
-        <nav class="mt-2.5 flex flex-col gap-1">
-          {#each endpoints as ep (ep.id)}
-            <button
-              type="button"
-              onclick={() => { selectedId = ep.id; mobileSidebarOpen = false }}
-              class="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-all {activeDoc.id === ep.id
-                ? isLight
-                  ? 'bg-zinc-900 text-white font-bold'
-                  : 'bg-white/12 text-white font-bold border border-white/15'
-                : isLight
-                  ? 'text-zinc-700 hover:bg-zinc-200/70'
-                  : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'}"
-            >
-              <span class="truncate">{ep.category}</span>
-              <span class="shrink-0 font-mono text-[9px] font-bold opacity-75">{ep.method}</span>
-            </button>
-          {/each}
-        </nav>
+      <!-- Grouped Category-wise Endpoint List for Active Engine -->
+      <div class="mt-6 space-y-5">
+        {#each activeGroups as grp (grp.group)}
+          <div>
+            <p class="text-[10px] font-mono font-bold uppercase tracking-[0.2em] opacity-55">
+              {grp.group}
+            </p>
+            <nav class="mt-2 flex flex-col gap-1">
+              {#each grp.items as ep (ep.id)}
+                <button
+                  type="button"
+                  onclick={() => { selectedId = ep.id; mobileSidebarOpen = false }}
+                  class="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-all {activeDoc.id === ep.id
+                    ? isLight
+                      ? 'bg-zinc-900 text-white font-bold'
+                      : 'bg-white/12 text-white font-bold border border-white/15'
+                    : isLight
+                      ? 'text-zinc-700 hover:bg-zinc-200/70'
+                      : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'}"
+                >
+                  <span class="truncate">{ep.category}</span>
+                  <span class="shrink-0 font-mono text-[9px] font-bold opacity-75">{ep.method}</span>
+                </button>
+              {/each}
+            </nav>
+          </div>
+        {/each}
       </div>
 
       <!-- Auth Quick Card -->
@@ -980,10 +1103,10 @@ print(res.json())`,
         </p>
         <button
           type="button"
-          onclick={() => (user ? onOpenDashboard() : onOpenAuth('login'))}
+          onclick={() => (onManageKeys ? onManageKeys() : user ? onOpenDashboard() : onOpenAuth('login'))}
           class="mt-3 w-full cursor-pointer rounded-lg border px-3 py-1.5 text-[11px] font-bold transition-all {isLight ? 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800' : 'border-white/20 bg-white/[0.06] text-white hover:bg-white/[0.12]'}"
         >
-          {user ? 'Manage API Keys →' : 'Sign In for API Key →'}
+          Manage API Keys →
         </button>
       </div>
     </aside>
@@ -1048,7 +1171,7 @@ print(res.json())`,
       <!-- Headers Section -->
       <section id="sec-headers" class="mt-7">
         <h3 class="text-sm font-bold uppercase tracking-wider opacity-85">Request Headers</h3>
-        <div class="mt-3 overflow-x-auto rounded-2xl border {isLight ? 'border-zinc-300 bg-white' : 'border-white/10 bg-[#0d0d10]'}">
+        <div class="docs-scroll mt-3 overflow-x-auto rounded-2xl border {isLight ? 'border-zinc-300 bg-white' : 'border-white/10 bg-[#0d0d10]'}">
           <table class="w-full text-left text-xs">
             <thead class="border-b font-mono text-[10px] uppercase tracking-wider opacity-60 {isLight ? 'border-zinc-200 bg-zinc-100' : 'border-white/10 bg-white/[0.03]'}">
               <tr>
@@ -1073,7 +1196,7 @@ print(res.json())`,
       <!-- Parameters Section -->
       <section id="sec-params" class="mt-7">
         <h3 class="text-sm font-bold uppercase tracking-wider opacity-85">Parameters</h3>
-        <div class="mt-3 overflow-x-auto rounded-2xl border {isLight ? 'border-zinc-300 bg-white' : 'border-white/10 bg-[#0d0d10]'}">
+        <div class="docs-scroll mt-3 overflow-x-auto rounded-2xl border {isLight ? 'border-zinc-300 bg-white' : 'border-white/10 bg-[#0d0d10]'}">
           <table class="w-full text-left text-xs">
             <thead class="border-b font-mono text-[10px] uppercase tracking-wider opacity-60 {isLight ? 'border-zinc-200 bg-zinc-100' : 'border-white/10 bg-white/[0.03]'}">
               <tr>
@@ -1136,7 +1259,7 @@ print(res.json())`,
               {copiedKey === 'code' ? 'Copied' : 'Copy Code'}
             </button>
           </div>
-          <pre class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-zinc-200"><code>{activeDoc.snippets[codeLang]}</code></pre>
+          <pre class="docs-scroll overflow-x-auto p-4 font-mono text-xs leading-relaxed text-zinc-200"><code>{activeDoc.snippets[codeLang]}</code></pre>
         </div>
       </section>
 
@@ -1157,7 +1280,7 @@ print(res.json())`,
               {copiedKey === 'resp' ? 'Copied' : 'Copy'}
             </button>
           </div>
-          <pre class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-zinc-200"><code>{activeDoc.responseCode}</code></pre>
+          <pre class="docs-scroll overflow-x-auto p-4 font-mono text-xs leading-relaxed text-zinc-200"><code>{activeDoc.responseCode}</code></pre>
         </div>
       </section>
 
@@ -1175,7 +1298,7 @@ print(res.json())`,
       </section>
 
       <!-- Error Codes Section -->
-      <section id="sec-errors" class="mt-7 pb-8">
+      <section id="sec-errors" class="mt-7">
         <h3 class="text-sm font-bold uppercase tracking-wider opacity-85">Error Codes</h3>
         <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {#each ERROR_CODES as err}
@@ -1189,6 +1312,102 @@ print(res.json())`,
               <p class="mt-1.5 text-[11px] opacity-65">{err.desc}</p>
             </div>
           {/each}
+        </div>
+      </section>
+
+      <!-- AI Integration Prompt Section (Base URL + Links + Endpoints + Error Codes) -->
+      <section id="sec-ai-prompt" class="mt-8 pb-8">
+        <div
+          class="relative overflow-hidden rounded-3xl border p-5 sm:p-6 {isLight
+            ? 'border-zinc-300 bg-gradient-to-br from-[#fafafc] via-[#f0f0f4] to-[#e7e7ee] shadow-sm'
+            : 'border-white/15 bg-gradient-to-br from-[#202024] via-[#111113] to-[#070708] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-40" aria-hidden="true"></div>
+          <div
+            class="pointer-events-none absolute inset-x-10 top-0 h-px {isLight
+              ? 'bg-gradient-to-r from-transparent via-white to-transparent'
+              : 'bg-gradient-to-r from-transparent via-white/35 to-transparent'}"
+            aria-hidden="true"
+          ></div>
+
+          <div class="relative z-10 flex flex-wrap items-start justify-between gap-3">
+            <div class="flex items-start gap-3">
+              <span
+                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border {isLight
+                  ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm'
+                  : 'border-white/15 bg-black/70 text-[#fda4af] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'}"
+              >
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+                  <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z" />
+                </svg>
+              </span>
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-base font-extrabold tracking-tight">AI Integration Prompt</h3>
+                  <span class="rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {isLight ? 'border-zinc-300 bg-white text-zinc-700' : 'border-white/15 bg-black/60 text-zinc-300'}">
+                    ~{aiPromptEstTokens} tokens
+                  </span>
+                </div>
+                <p class="mt-0.5 text-xs opacity-65">
+                  Copy this structured prompt into ChatGPT, Claude, Cursor, or Copilot — includes Base URL, links, headers, endpoints, params &amp; error codes.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onclick={() => copyText(aiPromptText, 'ai-prompt')}
+              class="api-unlock-btn shrink-0 cursor-pointer rounded-full px-5 py-2 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all hover:-translate-y-0.5"
+            >
+              {copiedKey === 'ai-prompt' ? 'Copied Prompt ✓' : 'Copy AI Prompt'}
+            </button>
+          </div>
+
+          <!-- Scope Selector Tabs -->
+          <div class="relative z-10 mt-4 flex flex-wrap items-center justify-between gap-2">
+            <div class="inline-flex flex-wrap items-center gap-1 rounded-xl border p-1 {isLight ? 'border-zinc-300 bg-white/85' : 'border-white/12 bg-black/60'}">
+              {#each [
+                { id: 'all', label: 'Full API (TTS + STT)' },
+                { id: 'tts', label: 'All TTS (4)' },
+                { id: 'stt', label: 'All STT (4)' },
+                { id: 'endpoint', label: 'This Endpoint' },
+              ] as sc (sc.id)}
+                <button
+                  type="button"
+                  onclick={() => (aiPromptScope = sc.id as AiPromptScope)}
+                  class="cursor-pointer rounded-lg px-3 py-1.5 font-mono text-[10.5px] font-bold transition-all {aiPromptScope === sc.id
+                    ? isLight
+                      ? 'bg-zinc-900 text-white'
+                      : 'bg-gradient-to-br from-[#fafafa] to-[#c4c4cc] text-[#111]'
+                    : 'opacity-65 hover:opacity-100'}"
+                >
+                  {sc.label}
+                </button>
+              {/each}
+            </div>
+
+            <button
+              type="button"
+              onclick={() => (aiPromptExpanded = !aiPromptExpanded)}
+              class="cursor-pointer rounded-lg border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider transition-all {isLight
+                ? 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100'
+                : 'border-white/15 bg-white/[0.04] text-zinc-300 hover:bg-white/10'}"
+            >
+              {aiPromptExpanded ? 'Collapse ▲' : 'Expand Full ▼'}
+            </button>
+          </div>
+
+          <!-- Prompt Preview Box -->
+          <div class="relative z-10 mt-3 overflow-hidden rounded-2xl border border-white/12 bg-[#09090b] text-zinc-200">
+            <div class="flex items-center justify-between border-b border-white/10 px-4 py-2 font-mono text-[10px] text-zinc-400">
+              <span>{BASE_URL} • {aiPromptScope === 'all' ? '8 endpoints' : aiPromptScope === 'endpoint' ? activeDoc.path : `${aiPromptScope.toUpperCase()} · 4 endpoints`}</span>
+              <span>{aiPromptText.length} chars</span>
+            </div>
+            <pre
+              class="docs-scroll overflow-auto p-4 font-mono text-[11.5px] leading-relaxed text-zinc-200 transition-all {aiPromptExpanded ? 'max-h-[560px]' : 'max-h-[220px]'}"
+            ><code>{aiPromptText}</code></pre>
+          </div>
         </div>
       </section>
     </main>
@@ -1260,7 +1479,32 @@ print(res.json())`,
             <li><a href="#sec-code" class="block opacity-75 hover:opacity-100 transition-opacity">Code Examples</a></li>
             <li><a href="#sec-response" class="block opacity-75 hover:opacity-100 transition-opacity">Response Format</a></li>
             <li><a href="#sec-errors" class="block opacity-75 hover:opacity-100 transition-opacity">Error Codes</a></li>
+            <li><a href="#sec-ai-prompt" class="block opacity-75 hover:opacity-100 transition-opacity">AI Prompt</a></li>
           </ul>
+        </div>
+
+        <!-- Quick AI Prompt Copy Card -->
+        <div
+          class="relative overflow-hidden rounded-2xl border p-4 {isLight
+            ? 'border-zinc-300 bg-white'
+            : 'border-white/12 bg-gradient-to-br from-[#1f1f23] via-[#101012] to-[#08080a]'}"
+        >
+          <div class="gv-card-felt pointer-events-none absolute inset-0 opacity-30" aria-hidden="true"></div>
+          <div class="relative z-10">
+            <p class="text-[10px] font-mono font-bold uppercase tracking-[0.2em] opacity-55">For AI Assistants</p>
+            <p class="mt-1.5 text-[11px] leading-relaxed opacity-75">
+              Copy Base URL, links &amp; all {engine.toUpperCase()} endpoints as a ready-to-paste prompt.
+            </p>
+            <button
+              type="button"
+              onclick={() => { aiPromptScope = 'all'; copyText(buildAiPrompt('all'), 'ai-prompt-side') }}
+              class="mt-3 w-full cursor-pointer rounded-xl border px-3 py-2 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all {isLight
+                ? 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800'
+                : 'border-white/25 bg-white/[0.08] text-white hover:bg-white hover:text-[#111]'}"
+            >
+              {copiedKey === 'ai-prompt-side' ? 'Copied Full Prompt ✓' : 'Copy Full AI Prompt'}
+            </button>
+          </div>
         </div>
 
         <!-- Quick Switch & Support -->
@@ -1316,4 +1560,30 @@ print(res.json())`,
   .docs-eq-2 { animation: docs-eq 0.9s ease-in-out infinite 0.15s; }
   .docs-eq-3 { animation: docs-eq 1.3s ease-in-out infinite 0.3s; }
   .docs-eq-4 { animation: docs-eq 0.85s ease-in-out infinite 0.45s; }
+
+  /* Theme-matched sleek scrollbars */
+  .docs-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(161, 161, 170, 0.32) transparent;
+  }
+  .docs-scroll::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  .docs-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .docs-scroll::-webkit-scrollbar-thumb {
+    background: rgba(161, 161, 170, 0.28);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .docs-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(212, 212, 216, 0.55);
+    background-clip: content-box;
+  }
+  .docs-scroll::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 </style>
