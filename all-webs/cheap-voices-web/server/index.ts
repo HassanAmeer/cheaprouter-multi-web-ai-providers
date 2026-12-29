@@ -427,7 +427,7 @@ async function seed() {
         },
       ],
       nav_links: [
-        { id: 'nav_stt', label: 'STT', url: '#step-generate', enabled: true, show_header: true, show_footer: false },
+        { id: 'nav_stt', label: 'STT', url: '/stt', enabled: true, show_header: true, show_footer: false },
         { id: 'nav_tts', label: 'TTS', url: '#step-generate', enabled: true, show_header: true, show_footer: true },
         { id: 'nav_clone', label: 'Clone', url: '#cloning', enabled: true, show_header: true, show_footer: true },
         { id: 'nav_voices', label: 'Voices', url: '#voices', enabled: true, show_header: false, show_footer: true },
@@ -2183,6 +2183,9 @@ Bun.serve({
         const nextStatus = String(body.status || '').trim().toLowerCase()
         if (!['pending', 'approved', 'paid', 'rejected'].includes(nextStatus)) {
           return json(req, { error: 'Invalid status.' }, 400)
+        }
+        if ((existing.status === 'rejected' || existing.status === 'paid') && nextStatus !== existing.status) {
+          return json(req, { error: `Cannot change status of a ${existing.status} withdrawal request.` }, 400)
         }
         const adminNote = String(body.admin_note ?? existing.admin_note ?? '').trim().slice(0, 400)
         const ts = nowIso()

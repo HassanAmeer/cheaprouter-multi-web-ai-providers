@@ -847,7 +847,7 @@
               {settings.enabled ? 'Active' : 'Paused'}
             </span>
           </div>
-          <p class="mt-1 text-xs opacity-60">When disabled, new referral commissions and withdrawal requests are paused.</p>
+          <p class="mt-1 text-xs opacity-60">When disabled, new referral commissions are paused. Users can still withdraw existing balances.</p>
         </div>
         <input
           type="checkbox"

@@ -495,10 +495,10 @@
       </div>
 
       <div class="rounded-2xl border p-4 sm:p-5 {cardCls}">
-        <div class="font-mono text-[10px] font-bold uppercase tracking-[0.16em] opacity-60">Pending / Withdrawn</div>
+        <div class="font-mono text-[10px] font-bold uppercase tracking-[0.16em] opacity-60">Total Paid</div>
         <div class="mt-2 text-2xl font-extrabold tracking-tight sm:text-3xl">${fmtMoney(data.stats.total_paid)}</div>
         <div class="mt-1 text-xs opacity-65">
-          ${fmtMoney(data.stats.pending_withdraw)} pending · ${fmtMoney(data.stats.total_paid)} paid
+          ${fmtMoney(data.stats.pending_withdraw)} pending withdrawal{data.stats.pending_withdraw > 0 ? '' : 's'}
         </div>
       </div>
     </section>
