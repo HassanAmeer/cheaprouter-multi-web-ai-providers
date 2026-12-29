@@ -21,6 +21,8 @@
   import SiteIcons from '../../components/SiteIcons.svelte'
   import DailyDealCard from '../../components/DailyDealCard.svelte'
   import VoiceShowcase from '../../components/VoiceShowcase.svelte'
+  import TtsFlowDiagram from '../../components/TtsFlowDiagram.svelte'
+  import VoiceConstellation from '../../components/VoiceConstellation.svelte'
 
   const TTS_HERO_EQ = [24, 48, 72, 38, 88, 60, 96, 44, 78, 54, 90, 34, 68, 84, 46, 62, 30, 52]
 
@@ -1061,7 +1063,7 @@
   <section id="studio" class="relative z-10 mx-auto w-full max-w-[1720px] overflow-x-clip px-4 pt-14 pb-16 sm:px-8 sm:pt-24 sm:pb-28 lg:px-16 lg:pt-28">
     <div class="relative z-10 mb-10 sm:mb-16 lg:mb-20 flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
       <div class="max-w-3xl">
-        <h2 class="heading-metallic text-2xl font-bold tracking-[-0.03em] sm:text-4xl lg:text-5xl">Speech to Speech, Text to Speech</h2>
+        <h2 class="heading-metallic text-2xl font-bold tracking-[-0.03em] sm:text-4xl lg:text-5xl">Speech, Clone, Stream</h2>
         <p class="mt-2.5 text-sm text-zinc-300/85">Clone voices like Obama, Elon Musk &amp; Iron Man, choose your language or voice path, stream live, and download WAV files anytime.</p>
       </div>
 
@@ -2699,8 +2701,18 @@
         </div>
       </div>
 
-      <!-- ── RIGHT COLUMN: Glass Counter + Avatar Clone Showcase + Highlights + Locked Prompt Card ── -->
+      <!-- ── RIGHT COLUMN: Constellation -> Connected TTS API Flow + Glass Counter + Deal Card ── -->
       <aside aria-label="Generated voices counter and studio highlights" class="lg:sticky lg:top-24 space-y-6">
+        <!-- 0. Animated Ecosystem Constellation with vertical waves tucked smoothly into API -> Connect With Your Apps -> Devices -->
+        <div class="flex flex-col items-center">
+          <div class="-mt-2 w-full">
+            <VoiceConstellation {theme} />
+          </div>
+          <div class="relative z-10 -mt-12 sm:-mt-14 w-full">
+            <TtsFlowDiagram {theme} />
+          </div>
+        </div>
+
         <!-- 1. Borderless Felt-Textured Card: Diagonal Top-Left / Bottom-Right with Background Animated SVG Watermarks -->
         <div class="generated-voices-card relative flex flex-col rounded-3xl px-5 py-5 sm:px-6 sm:py-6 overflow-hidden">
           <!-- Plush felt texture layer matching main canvas -->
@@ -2801,44 +2813,7 @@
           </div>
         </div>
 
-        <!-- 2. For Social Media Also (NO outer card box; theme-matched icon tiles only) -->
-        <div class="space-y-3 px-1">
-          <p class="text-[10px] font-mono font-semibold uppercase tracking-[0.2em] text-rose-200">For Social Media Also</p>
-
-          <div class="grid grid-cols-4 gap-2.5 sm:gap-3">
-            <!-- YouTube -->
-            <div class="social-icon-box rounded-[20px] text-red-400" title="YouTube" aria-label="YouTube">
-              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.88.51 9.38.51 9.38.51s7.5 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4l6.2 3.6-6.2 3.6z"/>
-              </svg>
-            </div>
-
-            <!-- TikTok -->
-            <div class="social-icon-box rounded-[20px] text-zinc-100" title="TikTok" aria-label="TikTok">
-              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5.8 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.84-.1z"/>
-              </svg>
-            </div>
-
-            <!-- Facebook -->
-            <div class="social-icon-box rounded-[20px] text-blue-400" title="Facebook" aria-label="Facebook">
-              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M24 12.07C24 5.41 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.32l-.53 3.5h-2.8V24C19.62 23.1 24 18.1 24 12.07z"/>
-              </svg>
-            </div>
-
-            <!-- Threads -->
-            <div class="social-icon-box rounded-[20px] text-zinc-100" title="Threads" aria-label="Threads">
-              <svg class="relative z-10 h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M19 12a7 7 0 1 0-2.6 5.45"/>
-                <path d="M16.5 11.5v1a2.5 2.5 0 0 0 5 0v-.5a9.5 9.5 0 1 0-3.6 7.45"/>
-                <circle cx="12" cy="12" r="3"/>
-              </svg>
-            </div>
-          </div>
-        </div>
-
-        <!-- 3. TODAY'S DEAL: New rotating promo offer every day -->
+        <!-- 2. TODAY'S DEAL: New rotating promo offer every day -->
         <DailyDealCard {theme} onClaim={onClaimOffer} />
       </aside>
     </div>

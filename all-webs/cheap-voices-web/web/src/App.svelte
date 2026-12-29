@@ -18,6 +18,7 @@
   } from './lib/api'
   import ContactSheet from './components/ContactSheet.svelte'
   import FaqSection from './components/FaqSection.svelte'
+  import FooterWaveBridge from './components/FooterWaveBridge.svelte'
   import SiteIcons from './components/SiteIcons.svelte'
   import AuthPage from './pages/landing/AuthPage.svelte'
   import Logo from './components/Logo.svelte'
@@ -1933,8 +1934,16 @@ ${selectedApiEndpoint.snippet}`
   />
 
   <!-- ══════════ PURE BLACK FOOTER ══════════ -->
-  <footer class="relative z-10 border-t border-white/[0.08] bg-black">
-    <div class="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-4 py-12 sm:grid-cols-2 sm:gap-10 sm:px-5 sm:py-14 md:grid-cols-4">
+  <footer class="relative z-10 bg-black overflow-hidden">
+    <!-- Whisper-soft centered gradient hairline instead of a harsh full-width seam -->
+    <div
+      class="pointer-events-none mx-auto h-px w-full max-w-6xl {theme === 'light'
+        ? 'bg-gradient-to-r from-transparent via-rose-500/20 to-transparent'
+        : 'bg-gradient-to-r from-transparent via-rose-500/30 to-transparent'}"
+      aria-hidden="true"
+    ></div>
+    <FooterWaveBridge {theme} />
+    <div class="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-4 pb-12 pt-8 sm:grid-cols-2 sm:gap-10 sm:px-5 sm:pb-14 sm:pt-10 md:grid-cols-4">
       <div class="sm:col-span-2 space-y-4">
         <div class="flex items-center gap-2.5 text-base font-bold tracking-tight text-white">
           <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 border border-white/15 text-zinc-200">
