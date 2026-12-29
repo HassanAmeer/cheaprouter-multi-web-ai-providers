@@ -58,18 +58,37 @@
     return { l, t, s, c, d, dl, dr, o }
   })
 
-  // 1-click quick language chips above the transcript
-  const QUICK_LANG_CODES = ['en-US', 'ur-PK', 'hi-IN', 'ar-SA', 'en-GB', 'tr-TR']
-  const quickLangs = QUICK_LANG_CODES.map((c) => CHROME_STT_LANGUAGES.find((l) => l.code === c)).filter(
-    (item): item is NonNullable<typeof item> => Boolean(item),
-  )
+  // Default Auto-Detect language option (browser/system locale detection)
+  const AUTO_DETECT_LANG = {
+    code: 'auto',
+    label: 'Auto Detect',
+    native: 'Automatic',
+    country: 'Browser Default',
+    flag: '🌐',
+    region: 'Global' as const,
+    rtl: false,
+  }
+
+  // Split all Chrome/Edge STT languages into 3 alternating auto-scrolling rows
+  // Row 1 → right, Row 2 ← left, Row 3 → right
+  const STT_LANG_ROWS = (() => {
+    const buckets: Array<typeof CHROME_STT_LANGUAGES> = [[], [], []]
+    CHROME_STT_LANGUAGES.forEach((item, idx) => {
+      buckets[idx % 3].push(item)
+    })
+    return [
+      { id: 'r1', dir: 'right' as const, duration: 132, items: buckets[0] },
+      { id: 'r2', dir: 'left' as const, duration: 148, items: buckets[1] },
+      { id: 'r3', dir: 'right' as const, duration: 164, items: buckets[2] },
+    ]
+  })()
 
   // ── UI & Studio State ───────────────────────────────────────────
   let mobileMenuOpen = $state(false)
   let langPickerOpen = $state(false)
   let langSearch = $state('')
   let activeRegion = $state<'All' | SttRegion>('All')
-  let selectedLangCode = $state('en-US')
+  let selectedLangCode = $state('auto')
   let transcript = $state('')
   let lastCleared = $state('')
   let showUndo = $state(false)
@@ -97,9 +116,18 @@
   let mediaStream: MediaStream | null = null
   let rafId: number | null = null
 
-  const activeLang = $derived(
-    CHROME_STT_LANGUAGES.find((l) => l.code === selectedLangCode) || CHROME_STT_LANGUAGES[0],
-  )
+  const isAutoDetect = $derived(selectedLangCode === 'auto')
+  const browserAutoLocale = $derived.by(() => {
+    if (typeof navigator === 'undefined') return 'en-US'
+    return navigator.language || 'en-US'
+  })
+  const activeLang = $derived.by(() => {
+    if (selectedLangCode === 'auto') {
+      const autoRtl = /^(ar|ur|fa|he|ps|sd|yi)\b/i.test(browserAutoLocale)
+      return { ...AUTO_DETECT_LANG, native: browserAutoLocale, rtl: autoRtl }
+    }
+    return CHROME_STT_LANGUAGES.find((l) => l.code === selectedLangCode) || AUTO_DETECT_LANG
+  })
 
   const filteredLanguages = $derived.by(() => {
     const q = langSearch.trim().toLowerCase()
@@ -238,7 +266,12 @@
         try { recognition.abort() } catch {}
       }
       const rec = new SpeechRec()
-      rec.lang = selectedLangCode
+      if (selectedLangCode === 'auto') {
+        const autoLang = typeof navigator !== 'undefined' ? navigator.language : ''
+        if (autoLang) rec.lang = autoLang
+      } else {
+        rec.lang = selectedLangCode
+      }
       rec.continuous = true
       rec.interimResults = true
       rec.maxAlternatives = 1
@@ -436,10 +469,6 @@
         >
           <Logo size="md" {theme} />
         </button>
-        <span class="hidden items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] sm:inline-flex {isLight ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-rose-400/35 bg-rose-500/15 text-rose-200'}">
-          <span class="h-1.5 w-1.5 rounded-full bg-rose-400 {isListening ? 'animate-ping' : ''}"></span>
-          STT Studio
-        </span>
       </div>
 
       <nav class="hidden items-center gap-4 text-sm font-medium whitespace-nowrap md:flex lg:gap-5 {isLight ? 'text-zinc-700' : 'text-white/80'}">
@@ -550,39 +579,12 @@
     <!-- Hero Row + Premium Neural Speech-to-Text Engine SVG -->
     <div class="relative z-10 mb-10 flex flex-col justify-between gap-8 sm:mb-12 lg:flex-row lg:items-center">
       <div class="max-w-3xl">
-        <div class="inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] {isLight ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-rose-400/30 bg-rose-500/12 text-rose-200'}">
-          <svg class="h-3.5 w-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3" />
-          </svg>
-          <span>{CHROME_STT_LANGUAGES.length}+ Languages · {STT_MARQUEE_FLAGS.length} Countries · Chrome &amp; Edge</span>
-        </div>
-        <h1 class="heading-metallic mt-3.5 text-4xl font-extrabold tracking-[-0.035em] sm:text-5xl lg:text-[62px] lg:leading-[1.03]">
+        <h1 class="heading-metallic text-4xl font-extrabold tracking-[-0.035em] sm:text-5xl lg:text-[62px] lg:leading-[1.03]">
           Speech to Text
         </h1>
         <p class="mt-3 max-w-2xl text-sm leading-relaxed sm:text-base {isLight ? 'text-zinc-600' : 'text-zinc-300/85'}">
           Turn natural voice into clean text in real time across world languages, dialects, and right-to-left scripts — powered directly in your browser.
         </p>
-
-        <!-- Feature Badges -->
-        <div class="mt-5 flex flex-wrap items-center gap-2">
-          <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold {isLight ? 'border-zinc-200 bg-white/80 text-zinc-700' : 'border-white/10 bg-white/[0.04] text-zinc-200'}">
-            <svg class="h-3.5 w-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-            100% Free
-          </span>
-          <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold {isLight ? 'border-zinc-200 bg-white/80 text-zinc-700' : 'border-white/10 bg-white/[0.04] text-zinc-200'}">
-            <svg class="h-3.5 w-3.5 text-rose-400" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
-            Live Stream
-          </span>
-          <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold {isLight ? 'border-zinc-200 bg-white/80 text-zinc-700' : 'border-white/10 bg-white/[0.04] text-zinc-200'}">
-            <svg class="h-3.5 w-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
-            Auto RTL
-          </span>
-          <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold {isLight ? 'border-zinc-200 bg-white/80 text-zinc-700' : 'border-white/10 bg-white/[0.04] text-zinc-200'}">
-            <svg class="h-3.5 w-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            Shortcut: Alt + R
-          </span>
-        </div>
       </div>
 
       <!-- Right Animated Neural STT Pipeline SVG -->
@@ -659,142 +661,292 @@
 
     <!-- 2-Column Main Studio Grid -->
     <div class="relative z-10 grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_460px] lg:items-center lg:gap-10 xl:gap-14">
-      <!-- ── LEFT: Glass STT Recorder Card (matches TTS Step 01 & Step 02 backgrounds) ── -->
-      <div class="studio-step-glass relative overflow-hidden rounded-3xl p-4 sm:p-6 lg:p-8 space-y-5 sm:space-y-6 transition-shadow duration-300 {isListening ? 'stt-card-live' : ''}">
-        <!-- Step 01/02 background textures & vector art -->
-        <div class="studio-dot-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <!-- ── LEFT: Signature Acoustic Glass STT Console ── -->
+      <div class="studio-step-glass stt-console-shell relative overflow-hidden rounded-[28px] p-4 sm:p-6 lg:p-7 space-y-5 transition-all duration-500 {isListening ? 'stt-card-live' : ''}">
+        <!-- Layered Theme-Matched Acoustic Background & Vector Artwork -->
+        <div class="studio-dot-grid pointer-events-none absolute inset-0 opacity-75" aria-hidden="true"></div>
         <div class="card-top-specular pointer-events-none absolute inset-x-0 top-0 h-px" aria-hidden="true"></div>
-        <!-- Corner HUD Brackets -->
-        <svg class="pointer-events-none absolute left-3 top-3 h-5 w-5 text-rose-300/35 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M1 7V2a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
-        <svg class="pointer-events-none absolute right-3 top-3 h-5 w-5 text-rose-300/35 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M19 7V2a1 1 0 0 0-1-1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
-        <svg class="pointer-events-none absolute left-3 bottom-3 h-5 w-5 text-rose-300/25 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M1 13v5a1 1 0 0 0 1 1h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
-        <svg class="pointer-events-none absolute right-3 bottom-3 h-5 w-5 text-rose-300/25 select-none" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M19 13v5a1 1 0 0 1-1 1h-5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
-        <!-- Ambient crimson halos -->
-        <div class="pointer-events-none absolute -right-12 top-16 h-60 w-60 rounded-full bg-rose-600/16 blur-[85px]" aria-hidden="true"></div>
-        <div class="pointer-events-none absolute -left-12 bottom-10 h-52 w-52 rounded-full bg-rose-700/12 blur-[76px]" aria-hidden="true"></div>
-        <!-- Full-width flowing soundwave SVG -->
-        <svg class="pointer-events-none absolute left-0 right-0 top-8 h-24 w-full text-rose-300/25 select-none" viewBox="0 0 960 100" preserveAspectRatio="none" fill="none" aria-hidden="true">
+        <div
+          class="pointer-events-none absolute inset-x-10 top-0 h-[2px] transition-opacity duration-500 {isListening ? 'opacity-100' : 'opacity-35'}"
+          style="background: linear-gradient(90deg, transparent 0%, rgba(251,113,133,0.95) 50%, transparent 100%);"
+          aria-hidden="true"
+        ></div>
+
+        <!-- Radial ambient glow pools -->
+        <div
+          class="pointer-events-none absolute -right-16 -top-12 h-64 w-64 rounded-full blur-[90px] transition-opacity duration-500 {isLight ? 'bg-rose-400/20' : 'bg-rose-600/22'} {isListening ? 'opacity-100' : 'opacity-70'}"
+          aria-hidden="true"
+        ></div>
+        <div
+          class="pointer-events-none absolute -bottom-20 left-1/4 h-64 w-72 -translate-x-1/2 rounded-full blur-[95px] transition-opacity duration-500 {isLight ? 'bg-rose-300/22' : 'bg-red-700/20'} {isListening ? 'opacity-100' : 'opacity-65'}"
+          aria-hidden="true"
+        ></div>
+
+        <!-- Full-card Top Flowing Soundwave SVG -->
+        <svg class="pointer-events-none absolute inset-x-0 top-3 h-28 w-full select-none {isLight ? 'text-rose-500/[0.16]' : 'text-rose-300/[0.22]'}" viewBox="0 0 960 120" preserveAspectRatio="none" fill="none" aria-hidden="true">
           <defs>
             <linearGradient id="sttCardWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
-              <stop offset="22%" stop-color="currentColor" stop-opacity="0.45" />
-              <stop offset="55%" stop-color="currentColor" stop-opacity="0.72" />
-              <stop offset="85%" stop-color="currentColor" stop-opacity="0.45" />
+              <stop offset="22%" stop-color="currentColor" stop-opacity="0.55" />
+              <stop offset="50%" stop-color="currentColor" stop-opacity="0.95" />
+              <stop offset="78%" stop-color="currentColor" stop-opacity="0.55" />
               <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
             </linearGradient>
           </defs>
-          <path class="wave-flow-anim" d="M 0 54 Q 90 14, 180 54 T 360 54 T 540 54 T 720 54 T 960 54" stroke="url(#sttCardWaveGrad)" stroke-width="1.35" stroke-dasharray="14 8" />
-          <path class="wave-flow-anim-slow" d="M 0 62 Q 110 92, 220 62 T 440 62 T 660 62 T 960 62" stroke="url(#sttCardWaveGrad)" stroke-width="1" opacity="0.52" />
-        </svg>
-        <!-- Bottom-left acoustic ribbon vector -->
-        <svg class="pointer-events-none absolute -left-6 bottom-0 h-32 w-[440px] text-rose-300/[0.15] select-none" viewBox="0 0 440 130" fill="none" aria-hidden="true">
-          <path d="M 0 96 C 64 52, 132 122, 210 82 C 282 44, 344 106, 440 66" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-          <path d="M 0 112 C 78 66, 150 132, 232 94 C 304 60, 358 118, 440 82" stroke="currentColor" stroke-width="0.9" stroke-dasharray="5 6" />
-          <circle cx="96" cy="84" r="2.2" fill="currentColor" />
-          <circle cx="210" cy="82" r="2.8" fill="currentColor" />
-          <circle cx="332" cy="74" r="2" fill="currentColor" />
+          <path class="wave-flow-anim" d="M 0 58 Q 80 12, 160 58 T 320 58 T 480 58 T 640 58 T 800 58 T 960 58" stroke="url(#sttCardWaveGrad)" stroke-width="1.3" stroke-dasharray="14 8" />
+          <path class="wave-flow-anim-slow" d="M 0 68 Q 100 106, 200 68 T 400 68 T 600 68 T 800 68 T 960 68" stroke="url(#sttCardWaveGrad)" stroke-width="0.95" opacity="0.58" />
+          <path d="M 0 46 Q 120 74, 240 46 T 480 46 T 720 46 T 960 46" stroke="url(#sttCardWaveGrad)" stroke-width="0.7" opacity="0.32" />
         </svg>
 
-        <!-- 1. Recognition Language Selector + 1-Click Quick Picks -->
+        <!-- Background Concentric Acoustic Voiceprint Rings (behind mic dock) -->
+        <svg class="pointer-events-none absolute -bottom-16 left-1/2 h-[300px] w-[520px] -translate-x-1/2 select-none {isLight ? 'text-rose-500/[0.11]' : 'text-rose-300/[0.13]'}" viewBox="0 0 520 300" fill="none" aria-hidden="true">
+          <defs>
+            <radialGradient id="sttVoiceprintFade" cx="50%" cy="62%" r="52%">
+              <stop offset="0%" stop-color="currentColor" stop-opacity="0.9" />
+              <stop offset="70%" stop-color="currentColor" stop-opacity="0.25" />
+              <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+          <circle cx="260" cy="186" r="168" stroke="url(#sttVoiceprintFade)" stroke-width="1" stroke-dasharray="3 8" class={isListening ? 'stt-vp-spin' : ''} />
+          <circle cx="260" cy="186" r="130" stroke="url(#sttVoiceprintFade)" stroke-width="1" stroke-dasharray="8 6" class={isListening ? 'stt-vp-spin-rev' : ''} />
+          <circle cx="260" cy="186" r="94" stroke="url(#sttVoiceprintFade)" stroke-width="0.9" />
+          <circle cx="260" cy="186" r="62" stroke="url(#sttVoiceprintFade)" stroke-width="0.9" stroke-dasharray="2 5" />
+          <!-- Crosshair ticks -->
+          <line x1="68" y1="186" x2="452" y2="186" stroke="url(#sttVoiceprintFade)" stroke-width="0.7" stroke-dasharray="4 10" />
+          <!-- Subtle constellation nodes -->
+          <circle cx="136" cy="146" r="2" fill="currentColor" opacity="0.75" />
+          <circle cx="384" cy="152" r="2" fill="currentColor" opacity="0.75" />
+          <circle cx="192" cy="84" r="1.8" fill="currentColor" opacity="0.55" />
+          <circle cx="328" cy="86" r="1.8" fill="currentColor" opacity="0.55" />
+        </svg>
+
+        <!-- Faint Background Spectrum Watermark along Bottom Edge -->
+        <svg class="pointer-events-none absolute inset-x-0 bottom-0 h-20 w-full select-none {isLight ? 'text-rose-500/[0.07]' : 'text-rose-300/[0.08]'}" viewBox="0 0 800 80" preserveAspectRatio="none" fill="currentColor" aria-hidden="true">
+          {#each Array.from({ length: 40 }, (_, i) => ({ idx: i, bh: 10 + Math.round(Math.abs(Math.sin(i * 0.48 + 0.7)) * 46) })) as bar (bar.idx)}
+            <rect x={bar.idx * 20 + 6} y={80 - bar.bh} width="6" height={bar.bh} rx="3" />
+          {/each}
+        </svg>
+
+        <!-- Corner Studio HUD Brackets -->
+        <svg class="pointer-events-none absolute left-3 top-3 h-5 w-5 select-none {isLight ? 'text-rose-500/35' : 'text-rose-300/40'}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M1 8V2a1 1 0 0 1 1-1h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <svg class="pointer-events-none absolute right-3 top-3 h-5 w-5 select-none {isLight ? 'text-rose-500/35' : 'text-rose-300/40'}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M19 8V2a1 1 0 0 0-1-1h-6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <svg class="pointer-events-none absolute bottom-3 left-3 h-5 w-5 select-none {isLight ? 'text-rose-500/25' : 'text-rose-300/30'}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M1 12v6a1 1 0 0 0 1 1h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <svg class="pointer-events-none absolute bottom-3 right-3 h-5 w-5 select-none {isLight ? 'text-rose-500/25' : 'text-rose-300/30'}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M19 12v6a1 1 0 0 1-1 1h-6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+
+        <!-- ── 1. 3-Line Auto-Scrolling Horizontal Language Marquee + Auto Detect & Expand Sheet ── -->
         <div class="relative z-20 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-3">
+          <!-- Header row: Title + Selected Language Badge + Engine status -->
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
             <div class="flex items-center gap-2.5">
-              <span class="flex h-8 w-8 items-center justify-center rounded-xl border {isLight ? 'border-rose-200 bg-rose-50 text-rose-600' : 'border-rose-400/35 bg-rose-500/15 text-rose-300'}">
+              <span class="relative flex h-9 w-9 items-center justify-center rounded-xl border {isLight ? 'border-rose-200 bg-rose-50/90 text-rose-600 shadow-sm' : 'border-rose-400/30 bg-gradient-to-br from-rose-500/25 to-red-900/30 text-rose-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'}">
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/>
                 </svg>
               </span>
               <div>
-                <p class="text-[11px] font-bold uppercase tracking-[0.2em] {isLight ? 'text-rose-600' : 'text-rose-300/90'}">
-                  Recognition Language
+                <p class="text-[11px] font-bold uppercase tracking-[0.2em] {isLight ? 'text-rose-600' : 'text-rose-300'}">
+                  Voice Input Language
                 </p>
-                <p class="text-xs {isLight ? 'text-zinc-500' : 'text-zinc-400'}">
-                  Every major country &amp; dialect supported by Chrome &amp; Edge.
+                <p class="text-[11.5px] {isLight ? 'text-zinc-500' : 'text-zinc-400'}">
+                  {CHROME_STT_LANGUAGES.length} Chrome &amp; Edge dialects · Auto RTL
                 </p>
               </div>
             </div>
+
+            <!-- Right actions: 1-click Reset to Auto (when custom lang picked) + Engine Ready Dot -->
+            <div class="flex flex-wrap items-center gap-2">
+              {#if !isAutoDetect}
+                <button
+                  type="button"
+                  onclick={() => selectLanguage('auto')}
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all {isLight
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
+                    : 'border-rose-400/30 bg-rose-500/12 text-rose-200 hover:border-rose-400/60 hover:bg-rose-500/20'}"
+                  title="Switch back to Auto Detect"
+                >
+                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+                  </svg>
+                  <span>Auto Detect</span>
+                </button>
+              {/if}
+
+              <button
+                type="button"
+                onclick={() => (langPickerOpen = !langPickerOpen)}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all {isLight
+                  ? 'border-zinc-200 bg-white/90 text-zinc-700 hover:border-rose-300 hover:text-rose-700'
+                  : 'border-white/12 bg-white/[0.05] text-zinc-200 hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-white'}"
+                aria-expanded={langPickerOpen}
+              >
+                <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                </svg>
+                <span>{langPickerOpen ? 'Hide' : 'Search All'}</span>
+              </button>
+
+              <span class="hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold sm:inline-flex {browserSupported
+                ? isLight
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300'
+                : isLight
+                  ? 'border-amber-200 bg-amber-50 text-amber-700'
+                  : 'border-amber-400/30 bg-amber-500/10 text-amber-300'}">
+                <span class="h-1.5 w-1.5 rounded-full {browserSupported ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
+                <span>{CHROME_STT_LANGUAGES.length}+ Languages · {STT_MARQUEE_FLAGS.length} Countries · Chrome &amp; Edge</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- 3-Row Alternating Horizontal Language Strip with Vertical Left & Right Expand Buttons -->
+          <div class="relative flex items-stretch gap-2 rounded-2xl border p-2 {isLight
+            ? 'border-zinc-200/90 bg-white/80 shadow-[inset_0_1px_4px_rgba(15,23,42,0.04)]'
+            : 'border-white/[0.09] bg-black/40 shadow-[inset_0_2px_14px_rgba(0,0,0,0.45)]'}">
+            <!-- Left Tall Vertical Prev / Expand Icon Button -->
             <button
               type="button"
               onclick={() => (langPickerOpen = !langPickerOpen)}
-              class="inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all {isLight
-                ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                : 'border-rose-400/35 bg-rose-500/15 text-rose-100 hover:border-rose-400/60 hover:bg-rose-500/25'}"
+              class="group flex w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border transition-all sm:w-9 {isLight
+                ? 'border-zinc-200 bg-white text-zinc-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600'
+                : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-white'}"
+              aria-label={langPickerOpen ? 'Collapse language list' : 'Expand and search all languages'}
               aria-expanded={langPickerOpen}
+              title={langPickerOpen ? 'Close language sheet' : 'Expand & search all languages'}
             >
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              <svg class="h-4 w-4 transition-transform duration-200 {langPickerOpen ? 'rotate-90 text-rose-400' : 'group-hover:-translate-x-0.5'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m15 18-6-6 6-6" />
               </svg>
-              <span>{langPickerOpen ? 'Hide Languages' : `All ${CHROME_STT_LANGUAGES.length} Languages`}</span>
+            </button>
+
+            <!-- First Pinned Card: "SELECTED" Display with Animated Female Voice Waves SVG Background -->
+            <button
+              type="button"
+              onclick={() => (langPickerOpen = !langPickerOpen)}
+              class="group relative flex w-[126px] shrink-0 cursor-pointer flex-col items-start justify-center overflow-hidden rounded-xl border px-3 py-2.5 text-left transition-all sm:w-[156px] sm:px-3.5 {isLight
+                ? 'border-rose-300/90 bg-gradient-to-br from-rose-100/90 via-white to-rose-50/90 text-zinc-900 shadow-[0_6px_22px_-10px_rgba(225,29,72,0.35),inset_0_1px_0_rgba(255,255,255,0.95)] hover:border-rose-400'
+                : 'border-rose-400/70 bg-gradient-to-br from-[#2d0b18] via-[#1b060e] to-[#0f0307] text-white shadow-[0_0_26px_-8px_rgba(244,63,94,0.85),inset_0_1px_0_rgba(255,220,230,0.18)] hover:border-rose-300/90'}"
+              aria-expanded={langPickerOpen}
+              title="Click to switch or search language"
+            >
+              <!-- Soft crimson glow aura behind speaking female vector -->
+              <span
+                class="pointer-events-none absolute -right-4 top-1/2 h-24 w-24 -translate-y-1/2 rounded-full blur-xl {isLight ? 'bg-rose-400/25' : 'bg-rose-500/35'}"
+                aria-hidden="true"
+              ></span>
+
+              <!-- Pure Vector Female Speaking Character + Voicewaves Background SVG -->
+              <img
+                src="/female-voice-emblem.svg"
+                alt=""
+                aria-hidden="true"
+                class="stt-female-pulse pointer-events-none absolute -right-3 -bottom-2 h-[88px] w-[88px] select-none object-contain sm:-right-2 sm:h-[98px] sm:w-[98px] {isLight ? 'opacity-25' : 'opacity-40'}"
+              />
+
+              <!-- Animated outgoing SVG voicewave arcs radiating from speaker -->
               <svg
-                class="h-3.5 w-3.5 transition-transform duration-200 {langPickerOpen ? 'rotate-180' : ''}"
-                viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                class="pointer-events-none absolute right-0 top-1/2 h-16 w-14 -translate-y-1/2 select-none {isLight ? 'text-rose-500/50' : 'text-rose-300/65'}"
+                viewBox="0 0 56 64"
+                fill="none"
+                aria-hidden="true"
               >
-                <path d="m6 9 6 6 6-6" />
+                <path class="stt-wave-arc" d="M 18 22 A 14 14 0 0 1 18 42" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                <path class="stt-wave-arc stt-wave-arc-2" d="M 27 14 A 24 24 0 0 1 27 50" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                <path class="stt-wave-arc stt-wave-arc-3" d="M 36 8 A 32 32 0 0 1 36 56" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
+              </svg>
+
+              <!-- Subtle foreground readability fade -->
+              <span
+                class="pointer-events-none absolute inset-0"
+                style="background: linear-gradient(90deg, {isLight ? 'rgba(255,241,242,0.82) 0%, rgba(255,255,255,0.45) 55%, rgba(255,255,255,0) 100%' : 'rgba(24,5,12,0.82) 0%, rgba(24,5,12,0.45) 58%, rgba(24,5,12,0) 100%'});"
+                aria-hidden="true"
+              ></span>
+
+              <!-- Top Label: SELECTED -->
+              <span class="relative z-10 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[8.5px] font-bold uppercase tracking-[0.16em] {isLight ? 'bg-rose-600 text-white' : 'bg-rose-500/85 text-white shadow-[0_0_10px_rgba(244,63,94,0.5)]'}">
+                <span class="h-1 w-1 rounded-full bg-white animate-pulse"></span>
+                <span>Selected</span>
+              </span>
+
+              <!-- Bold Primary Value: Auto Detect (or chosen Flag + Language) -->
+              {#if isAutoDetect}
+                <span class="relative z-10 mt-1.5 text-[15px] font-black leading-[1.08] tracking-[-0.02em] sm:text-[17px] {isLight ? 'text-zinc-900' : 'text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]'}">
+                  Auto<br />Detect
+                </span>
+              {:else}
+                <span class="relative z-10 mt-1.5 flex w-full items-center gap-1.5 pr-1">
+                  <span class="shrink-0 text-base leading-none">{activeLang.flag}</span>
+                  <span class="truncate text-[13px] font-black leading-tight tracking-tight sm:text-[14.5px] {isLight ? 'text-zinc-900' : 'text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.65)]'}">
+                    {activeLang.label}
+                  </span>
+                </span>
+                <span class="relative z-10 mt-0.5 inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold {isLight ? 'text-rose-700' : 'text-rose-200/90'}">
+                  <span>{activeLang.code}</span>
+                  {#if activeLang.rtl}
+                    <span class="rounded border border-rose-400/50 bg-rose-500/20 px-1 text-[8px] font-bold uppercase">RTL</span>
+                  {/if}
+                </span>
+              {/if}
+            </button>
+
+            <!-- 3 Alternating Horizontal Auto-Scrolling Language Rows -->
+            <div class="stt-lang-mask relative min-w-0 flex-1 space-y-1.5 overflow-hidden py-0.5">
+              {#each STT_LANG_ROWS as row (row.id)}
+                <div class="stt-marquee-row overflow-hidden">
+                  <div
+                    class="stt-marquee-track flex w-max items-center gap-1.5 {row.dir === 'right' ? 'stt-scroll-right' : 'stt-scroll-left'}"
+                    style="animation-duration: {row.duration}s;"
+                  >
+                    {#each [...row.items, ...row.items] as lang, dupIdx (`${row.id}-${lang.code}-${dupIdx}`)}
+                      <button
+                        type="button"
+                        onclick={() => selectLanguage(lang.code)}
+                        class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-all duration-150 {selectedLangCode === lang.code
+                          ? 'border-rose-400/90 bg-gradient-to-r from-red-600/80 to-rose-600/75 text-white shadow-[0_0_14px_-3px_rgba(244,63,94,0.85)]'
+                          : isLight
+                            ? 'border-zinc-200/90 bg-white text-zinc-700 hover:border-rose-300 hover:bg-rose-50 hover:text-zinc-900'
+                            : 'border-white/[0.09] bg-white/[0.045] text-zinc-200 hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-white'}"
+                      >
+                        <span class="text-sm leading-none">{lang.flag}</span>
+                        <span>{lang.label}</span>
+                        <span class="font-mono text-[9.5px] opacity-55">{lang.code}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+
+            <!-- Right Tall Vertical Next / Expand Icon Button -->
+            <button
+              type="button"
+              onclick={() => (langPickerOpen = !langPickerOpen)}
+              class="group flex w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border transition-all sm:w-9 {isLight
+                ? 'border-rose-200 bg-rose-50/80 text-rose-600 hover:border-rose-400 hover:bg-rose-100'
+                : 'border-rose-400/30 bg-rose-500/10 text-rose-200 hover:border-rose-400/65 hover:bg-rose-500/20 hover:text-white'}"
+              aria-label={langPickerOpen ? 'Collapse language list' : 'Expand and search all languages'}
+              aria-expanded={langPickerOpen}
+              title={langPickerOpen ? 'Close language sheet' : 'Expand & search all languages'}
+            >
+              <svg class="h-4 w-4 transition-transform duration-200 {langPickerOpen ? '-rotate-90 text-rose-300' : 'group-hover:translate-x-0.5'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18 6-6-6-6" />
               </svg>
             </button>
           </div>
 
-          <!-- Active Language Display Card -->
-          <button
-            type="button"
-            onclick={() => (langPickerOpen = !langPickerOpen)}
-            class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-all {isLight
-              ? 'border-zinc-200 bg-white/90 hover:border-rose-300'
-              : 'border-white/10 bg-black/45 hover:border-rose-400/45'}"
-          >
-            <div class="flex min-w-0 items-center gap-3">
-              <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border text-2xl leading-none {isLight ? 'border-zinc-200 bg-zinc-50' : 'border-white/10 bg-white/[0.04]'}">{activeLang.flag}</span>
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="truncate text-sm font-bold {isLight ? 'text-zinc-900' : 'text-white'}">{activeLang.label}</span>
-                  <span class="rounded-md border px-1.5 py-0.5 font-mono text-[10px] {isLight ? 'border-zinc-200 bg-zinc-100 text-zinc-600' : 'border-white/10 bg-white/[0.06] text-zinc-300'}">{activeLang.code}</span>
-                  {#if activeLang.rtl}
-                    <span class="rounded-md border border-rose-400/35 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold {isLight ? 'text-rose-700' : 'text-rose-200'}">RTL</span>
-                  {/if}
-                </div>
-                <p class="mt-0.5 truncate text-xs {isLight ? 'text-zinc-500' : 'text-zinc-400'}">
-                  {activeLang.country} · {activeLang.native} · {activeLang.region}
-                </p>
-              </div>
-            </div>
-            <span class="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors {isLight ? 'border-rose-200 bg-rose-50 text-rose-700 group-hover:bg-rose-100' : 'border-rose-400/25 bg-rose-500/10 text-rose-200 group-hover:bg-rose-500/20'}">
-              {langPickerOpen ? 'Close' : 'Switch'}
-            </span>
-          </button>
-
-          <!-- 1-Click Quick Popular Language Pills -->
-          <div class="stt-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <span class="mr-1 shrink-0 text-[10px] font-bold uppercase tracking-[0.16em] opacity-55">Quick:</span>
-            {#each quickLangs as ql (ql.code)}
-              <button
-                type="button"
-                onclick={() => selectLanguage(ql.code)}
-                class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all {selectedLangCode === ql.code
-                  ? 'border-rose-400/70 bg-gradient-to-r from-red-600/50 to-rose-700/40 text-white shadow-[0_0_16px_-4px_rgba(244,63,94,0.6)]'
-                  : isLight
-                    ? 'border-zinc-200 bg-white/75 text-zinc-700 hover:border-rose-300 hover:bg-rose-50'
-                    : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:border-rose-400/40 hover:text-white'}"
-              >
-                <span class="text-sm leading-none">{ql.flag}</span>
-                <span>{ql.label.split(' ')[0]}</span>
-              </button>
-            {/each}
-          </div>
-
-          <!-- Collapsible Searchable & Scrollable All-Languages Panel -->
+          <!-- Expanded Searchable & Scrollable All-Languages Sheet -->
           {#if langPickerOpen}
             <div
               class="stt-drawer-in rounded-2xl border p-3.5 sm:p-4 space-y-3 {isLight
                 ? 'border-zinc-200 bg-white/95 shadow-xl'
-                : 'border-rose-500/25 bg-[#12060b]/95 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]'}"
+                : 'border-rose-500/25 bg-[#12060b]/95 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl'}"
             >
               <div class="flex flex-wrap items-center gap-2">
                 <div class="relative min-w-[200px] flex-1">
@@ -813,6 +965,15 @@
                 <span class="rounded-lg border px-2.5 py-2 font-mono text-[11px] tabular-nums {isLight ? 'border-zinc-200 bg-zinc-50 text-zinc-600' : 'border-white/10 bg-white/[0.04] text-zinc-300'}">
                   {filteredLanguages.length} / {CHROME_STT_LANGUAGES.length}
                 </span>
+                <button
+                  type="button"
+                  onclick={() => (langPickerOpen = false)}
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition-colors {isLight
+                    ? 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-rose-300 hover:text-zinc-900'
+                    : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:border-rose-400/45 hover:text-white'}"
+                >
+                  Close
+                </button>
               </div>
 
               <div class="stt-scroll flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -831,7 +992,35 @@
                 {/each}
               </div>
 
-              <div class="stt-scroll grid max-h-[300px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
+              <div class="stt-scroll grid max-h-[290px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
+                <!-- Auto Detect is always the very first option when unfiltered -->
+                {#if activeRegion === 'All' && (!langSearch.trim() || 'auto detect browser default automatic'.includes(langSearch.trim().toLowerCase()))}
+                  <button
+                    type="button"
+                    onclick={() => { selectLanguage('auto'); langPickerOpen = false }}
+                    class="flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all {isAutoDetect
+                      ? 'border-rose-400/75 bg-rose-500/25 text-white shadow-[0_0_18px_-6px_rgba(244,63,94,0.7)]'
+                      : isLight
+                        ? 'border-rose-200 bg-rose-50/70 text-rose-800 hover:border-rose-400'
+                        : 'border-rose-400/25 bg-rose-500/10 text-rose-100 hover:border-rose-400/55 hover:bg-rose-500/20'}"
+                  >
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border {isLight ? 'border-rose-200 bg-white text-rose-600' : 'border-rose-400/35 bg-rose-500/20 text-rose-200'}">
+                      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+                    </span>
+                    <div class="min-w-0 flex-1">
+                      <div class="truncate text-xs font-bold">Auto Detect</div>
+                      <div class="flex items-center gap-1.5 text-[10px] opacity-70">
+                        <span class="truncate">Browser default</span>
+                        <span>·</span>
+                        <span class="font-mono">{browserAutoLocale}</span>
+                      </div>
+                    </div>
+                    {#if isAutoDetect}
+                      <span class="h-2 w-2 shrink-0 rounded-full bg-rose-300"></span>
+                    {/if}
+                  </button>
+                {/if}
+
                 {#each filteredLanguages as item (item.code)}
                   <button
                     type="button"
@@ -865,85 +1054,107 @@
           {/if}
         </div>
 
-        <!-- 2. Live Transcript Input / Output Textarea -->
-        <div class="relative z-10 space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <label for="stt-transcript" class="text-[11px] font-bold uppercase tracking-[0.2em] {isLight ? 'text-zinc-700' : 'text-zinc-200'}">
-                Live Transcript
-              </label>
-              {#if isListening}
-                <span class="inline-flex items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-500/20 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-200">
-                  <span class="h-1.5 w-1.5 rounded-full bg-rose-400 animate-ping"></span>
-                  Recording
-                </span>
-              {/if}
-            </div>
-
-            <div class="flex items-center gap-2">
-              <!-- Font size control -->
-              <div class="inline-flex items-center overflow-hidden rounded-lg border {isLight ? 'border-zinc-200 bg-white/80' : 'border-white/10 bg-black/35'}">
-                <button
-                  type="button"
-                  onclick={() => (fontSize = 'sm')}
-                  class="cursor-pointer px-2 py-1 text-[10px] font-bold transition-colors {fontSize === 'sm' ? 'bg-rose-500/25 text-rose-300' : 'opacity-55 hover:opacity-100'}"
-                  aria-label="Small font"
-                >A-</button>
-                <button
-                  type="button"
-                  onclick={() => (fontSize = 'md')}
-                  class="cursor-pointer px-2 py-1 text-[11px] font-bold transition-colors {fontSize === 'md' ? 'bg-rose-500/25 text-rose-300' : 'opacity-55 hover:opacity-100'}"
-                  aria-label="Default font"
-                >A</button>
-                <button
-                  type="button"
-                  onclick={() => (fontSize = 'lg')}
-                  class="cursor-pointer px-2 py-1 text-xs font-bold transition-colors {fontSize === 'lg' ? 'bg-rose-500/25 text-rose-300' : 'opacity-55 hover:opacity-100'}"
-                  aria-label="Large font"
-                >A+</button>
-              </div>
-              <span class="hidden font-mono text-[11px] sm:inline {isLight ? 'text-zinc-500' : 'text-zinc-400'}">
-                {wordCount} words · {charCount} chars
-              </span>
-            </div>
-          </div>
-
+        <!-- ── 2. Sculpted Studio Transcript Canvas ── -->
+        <div class="relative z-10 space-y-2">
           <div
-            class="relative overflow-hidden rounded-2xl border transition-all duration-200 {isListening
-              ? 'border-rose-400/80 shadow-[0_0_32px_-6px_rgba(244,63,94,0.52)]'
+            class="stt-transcript-screen relative overflow-hidden rounded-2xl border transition-all duration-300 {isListening
+              ? isLight
+                ? 'border-rose-400/90 bg-white/95 shadow-[0_0_0_1px_rgba(244,63,94,0.22),0_14px_38px_-14px_rgba(225,29,72,0.28)]'
+                : 'border-rose-400/75 bg-black/55 shadow-[0_0_0_1px_rgba(244,63,94,0.28),0_0_40px_-10px_rgba(244,63,94,0.45)]'
               : isLight
-                ? 'border-zinc-200 bg-white/90 focus-within:border-rose-300'
-                : 'border-white/10 bg-black/50 focus-within:border-rose-400/45'}"
+                ? 'border-zinc-200/90 bg-white/92 shadow-[inset_0_1px_3px_rgba(15,23,42,0.04)] focus-within:border-rose-400/70'
+                : 'border-white/[0.11] bg-black/48 shadow-[inset_0_2px_18px_rgba(0,0,0,0.45)] focus-within:border-rose-400/50'}"
           >
+            <!-- Top screen status chrome bar -->
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 {isLight ? 'border-zinc-200/75 bg-rose-50/40' : 'border-white/[0.07] bg-white/[0.025]'}">
+              <div class="flex items-center gap-2.5">
+                <svg class="h-3.5 w-3.5 {isListening ? 'text-rose-400' : isLight ? 'text-rose-500/80' : 'text-rose-300/75'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4" />
+                </svg>
+                <label for="stt-transcript" class="font-mono text-[10.5px] font-bold uppercase tracking-[0.2em] {isLight ? 'text-zinc-700' : 'text-zinc-200'}">
+                  Live Transcript
+                </label>
+                {#if isListening}
+                  <span class="inline-flex items-center gap-1.5 rounded-full border border-rose-400/60 bg-rose-500/20 px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider {isLight ? 'text-rose-700' : 'text-rose-200'}">
+                    <span class="h-1.5 w-1.5 rounded-full bg-rose-400 animate-ping"></span>
+                    <span>REC · {formattedTime}</span>
+                  </span>
+                {:else if confidencePct !== null}
+                  <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold {isLight ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300'}">
+                    {confidencePct}% match
+                  </span>
+                {/if}
+              </div>
+
+              <div class="flex items-center gap-2.5">
+                <span class="hidden font-mono text-[10.5px] tabular-nums sm:inline {isLight ? 'text-zinc-500' : 'text-zinc-400'}">
+                  {wordCount}w · {charCount}c
+                </span>
+                <!-- Font size switcher -->
+                <div class="inline-flex items-center overflow-hidden rounded-lg border {isLight ? 'border-zinc-200 bg-white' : 'border-white/10 bg-black/40'}">
+                  <button
+                    type="button"
+                    onclick={() => (fontSize = 'sm')}
+                    class="cursor-pointer px-2 py-0.5 text-[10px] font-bold transition-colors {fontSize === 'sm' ? 'bg-rose-500/25 text-rose-400' : 'opacity-50 hover:opacity-100'}"
+                    aria-label="Small font"
+                  >A-</button>
+                  <button
+                    type="button"
+                    onclick={() => (fontSize = 'md')}
+                    class="cursor-pointer px-2 py-0.5 text-[10.5px] font-bold transition-colors {fontSize === 'md' ? 'bg-rose-500/25 text-rose-400' : 'opacity-50 hover:opacity-100'}"
+                    aria-label="Default font"
+                  >A</button>
+                  <button
+                    type="button"
+                    onclick={() => (fontSize = 'lg')}
+                    class="cursor-pointer px-2 py-0.5 text-[11.5px] font-bold transition-colors {fontSize === 'lg' ? 'bg-rose-500/25 text-rose-400' : 'opacity-50 hover:opacity-100'}"
+                    aria-label="Large font"
+                  >A+</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtle faint acoustic lines watermark inside empty transcript canvas -->
+            {#if !transcript.trim() && !isListening}
+              <svg class="pointer-events-none absolute right-5 bottom-4 h-16 w-44 select-none {isLight ? 'text-rose-500/[0.08]' : 'text-rose-300/[0.08]'}" viewBox="0 0 180 64" fill="none" aria-hidden="true">
+                <path d="M2 32 C 18 10, 34 54, 52 32 S 86 12, 104 32 S 138 54, 156 32 S 170 20, 178 32" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                <path d="M2 32 C 22 48, 42 16, 62 32 S 102 48, 122 32 S 162 18, 178 32" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" />
+              </svg>
+            {/if}
+
             <textarea
               id="stt-transcript"
               bind:value={transcript}
               dir={activeLang.rtl ? 'rtl' : 'ltr'}
-              rows="9"
+              rows="8"
               placeholder={activeLang.rtl
-                ? 'مائیک بٹن دبائیں اور بولیں — آپ کی آواز یہاں ٹیکسٹ میں تبدیل ہو جائے گی...'
-                : 'Click "Start Recording" (or press Alt + R) and speak clearly — your words will stream here live...'}
-              class="w-full resize-y bg-transparent p-4 leading-relaxed outline-none sm:p-5 {textSizeCls} {isLight
+                ? 'نیچے مائیک دبائیں اور بولیں — آپ کی آواز فوراً یہاں ٹیکسٹ میں بدل جائے گی...'
+                : 'Tap the microphone below (or press Alt + R) and start speaking — your live transcript appears here...'}
+              class="relative z-10 w-full resize-y bg-transparent px-4 py-4 leading-relaxed outline-none sm:px-5 sm:py-5 {textSizeCls} {isLight
                 ? 'text-zinc-900 placeholder:text-zinc-400'
                 : 'text-white placeholder:text-zinc-500'}"
             ></textarea>
 
             <!-- Live Interim Streaming Strip -->
             {#if isListening || interimText}
-              <div class="flex items-center gap-2.5 border-t px-4 py-2.5 {isLight ? 'border-rose-200 bg-rose-50/80' : 'border-rose-500/25 bg-rose-950/40'}">
+              <div class="flex items-center gap-2.5 border-t px-4 py-2.5 {isLight ? 'border-rose-200/80 bg-rose-50/85' : 'border-rose-500/25 bg-gradient-to-r from-rose-950/60 via-rose-900/35 to-rose-950/60'}">
                 <span class="flex items-center gap-0.5" aria-hidden="true">
                   <span class="stt-mini-bar h-2 w-0.5 rounded-full bg-rose-400"></span>
-                  <span class="stt-mini-bar h-3.5 w-0.5 rounded-full bg-rose-400" style="animation-delay:0.15s"></span>
-                  <span class="stt-mini-bar h-2.5 w-0.5 rounded-full bg-rose-400" style="animation-delay:0.3s"></span>
+                  <span class="stt-mini-bar h-3.5 w-0.5 rounded-full bg-rose-400" style="animation-delay:0.12s"></span>
+                  <span class="stt-mini-bar h-4 w-0.5 rounded-full bg-rose-300" style="animation-delay:0.24s"></span>
+                  <span class="stt-mini-bar h-3 w-0.5 rounded-full bg-rose-400" style="animation-delay:0.36s"></span>
+                  <span class="stt-mini-bar h-2 w-0.5 rounded-full bg-rose-400" style="animation-delay:0.48s"></span>
                 </span>
                 <div
                   bind:this={interimScrollEl}
-                  class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-xs font-medium {isLight ? 'text-rose-700' : 'text-rose-200'}"
+                  class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-xs font-medium {isLight ? 'text-rose-700' : 'text-rose-100'}"
                   aria-live="polite"
                 >
-                  {interimText || `Listening live in ${activeLang.label}… speak now`}
+                  {interimText || `Listening live in ${activeLang.label}… speak clearly`}
                 </div>
-                <span class="shrink-0 font-mono text-[10px] {isLight ? 'text-rose-600' : 'text-rose-300'}">{formattedTime}</span>
+                <span class="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold {isLight ? 'bg-rose-100 text-rose-700' : 'bg-rose-500/20 text-rose-200'}">
+                  {confidencePct !== null ? `${confidencePct}%` : 'LIVE'}
+                </span>
               </div>
             {/if}
           </div>
@@ -963,97 +1174,186 @@
           {/if}
         </div>
 
-        <!-- 3. Recording & Utility Action Dock (left side controls) -->
-        <div class="relative z-10 flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div class="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onclick={toggleListening}
-              class="stt-btn-shimmer group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full px-6 py-3.5 text-sm font-bold text-white transition-all duration-200 active:scale-[0.98] {isListening
-                ? 'bg-gradient-to-r from-red-600 via-rose-600 to-red-700 shadow-[0_12px_34px_-6px_rgba(225,29,72,0.95)]'
-                : 'bg-gradient-to-r from-[#fb7185] via-[#f43f5e] to-[#be123c] shadow-[0_12px_30px_-8px_rgba(225,29,72,0.78)] hover:-translate-y-0.5 hover:shadow-[0_16px_38px_-8px_rgba(225,29,72,0.95)]'}"
-            >
+        <!-- ── 3. Centerpiece Interactive Mic Deck + Export Toolbar ── -->
+        <div class="relative z-10 flex flex-col items-center gap-4 rounded-2xl border px-4 py-4 sm:px-6 sm:py-5 {isLight
+          ? 'border-rose-200/75 bg-gradient-to-b from-white/75 via-rose-50/45 to-white/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.95)]'
+          : 'border-white/[0.08] bg-gradient-to-b from-white/[0.03] via-rose-950/20 to-black/30 shadow-[inset_0_1px_0_rgba(255,220,228,0.08)]'}">
+          <!-- Symmetrical Reactive Visualizer + Sculpted Circular Mic Button -->
+          <div class="flex w-full items-center justify-center gap-3 sm:gap-5">
+            <!-- Left 12 Spectrum Bars (mirrored outward) -->
+            <div class="hidden h-12 flex-1 items-center justify-end gap-1 sm:flex" aria-hidden="true">
+              {#each micLevels.slice(2, 14).reverse() as lvl, i (i)}
+                <span
+                  class="w-1 rounded-full transition-all duration-100 {isListening
+                    ? 'bg-gradient-to-t from-red-600 via-rose-500 to-rose-300 shadow-[0_0_8px_rgba(244,63,94,0.55)]'
+                    : isLight
+                      ? 'bg-rose-400/35 stt-idle-wave'
+                      : 'bg-rose-300/28 stt-idle-wave'}"
+                  style="height: {isListening ? Math.max(16, Math.round(lvl * 0.95)) : 18 + Math.round(Math.sin(i * 0.72) * 10 + 10)}%; animation-delay: {i * 0.09}s;"
+                ></span>
+              {/each}
+            </div>
+
+            <!-- Interactive Sculpted Circular Mic Trigger -->
+            <div class="relative flex shrink-0 items-center justify-center">
+              <!-- Ambient outer glow aura -->
+              <span
+                class="pointer-events-none absolute -inset-4 rounded-full blur-xl transition-opacity duration-300 {isListening
+                  ? 'bg-rose-500/45 opacity-100'
+                  : isLight
+                    ? 'bg-rose-400/20 opacity-65'
+                    : 'bg-rose-500/25 opacity-60'}"
+                aria-hidden="true"
+              ></span>
+
+              <!-- Expanding concentric ripple rings while recording -->
               {#if isListening}
-                <span class="relative z-10 h-2.5 w-2.5 rounded-sm bg-white animate-pulse"></span>
-                <span class="relative z-10">Stop Recording</span>
-              {:else}
-                <svg class="relative z-10 h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="9" y="2" width="6" height="12" rx="3" />
-                  <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
-                </svg>
-                <span class="relative z-10">Start Recording</span>
+                <span class="stt-mic-ripple pointer-events-none absolute -inset-1.5 rounded-full border border-rose-400/70" aria-hidden="true"></span>
+                <span class="stt-mic-ripple stt-mic-ripple-2 pointer-events-none absolute -inset-1.5 rounded-full border border-rose-300/50" aria-hidden="true"></span>
               {/if}
-            </button>
 
-            <!-- Compact inline live mic level bars right beside Record button -->
-            {#if isListening}
-              <div class="flex h-8 items-center gap-0.5 rounded-full border px-3 {isLight ? 'border-rose-200 bg-rose-50/80' : 'border-rose-400/30 bg-rose-950/40'}" aria-hidden="true">
-                {#each micLevels.slice(8, 20) as lvl, i (i)}
-                  <span
-                    class="w-1 rounded-full bg-gradient-to-t from-rose-600 to-rose-300 transition-all duration-75"
-                    style="height: {Math.max(20, Math.round(lvl * 0.85))}%;"
-                  ></span>
-                {/each}
-              </div>
-            {:else}
-              <span class="hidden items-center gap-1.5 font-mono text-[11px] sm:inline-flex {browserSupported ? (isLight ? 'text-emerald-700' : 'text-emerald-300/90') : (isLight ? 'text-amber-700' : 'text-amber-300')}">
-                <span class="h-1.5 w-1.5 rounded-full {browserSupported ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
-                {browserSupported ? 'Ready · Alt + R' : 'Chrome / Edge'}
-              </span>
-            {/if}
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onclick={copyTranscript}
-              disabled={!transcript.trim()}
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-40 {isLight
-                ? 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-300 hover:text-zinc-900'
-                : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-rose-400/45 hover:bg-white/10'}"
-            >
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                {#if copied}
-                  <path d="M20 6 9 17l-5-5" />
-                {:else}
-                  <rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              <!-- Precision orbital SVG ring around the mic button -->
+              <svg
+                class="pointer-events-none absolute -inset-2.5 h-[calc(100%+20px)] w-[calc(100%+20px)] {isListening ? 'stt-orbit-fast text-rose-400' : isLight ? 'stt-orbit text-rose-400/55' : 'stt-orbit text-rose-300/45'}"
+                viewBox="0 0 100 100"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle cx="50" cy="50" r="46" stroke="currentColor" stroke-width="1" stroke-dasharray={isListening ? '18 8 6 8' : '4 8'} />
+                <circle cx="50" cy="4" r="2.2" fill="currentColor" />
+                {#if isListening}
+                  <circle cx="50" cy="96" r="2.2" fill="currentColor" />
                 {/if}
               </svg>
-              <span>{copied ? 'Copied!' : 'Copy'}</span>
-            </button>
-            <button
-              type="button"
-              onclick={() => downloadFile('txt')}
-              disabled={!transcript.trim()}
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-40 {isLight
-                ? 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-300 hover:text-zinc-900'
-                : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-rose-400/45 hover:bg-white/10'}"
-            >
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-              <span>.TXT</span>
-            </button>
-            <button
-              type="button"
-              onclick={() => downloadFile('md')}
-              disabled={!transcript.trim()}
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-40 {isLight
-                ? 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-300 hover:text-zinc-900'
-                : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-rose-400/45 hover:bg-white/10'}"
-            >
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
-              <span>.MD</span>
-            </button>
-            <button
-              type="button"
-              onclick={clearTranscript}
-              disabled={!transcript && !isListening}
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-40 {isLight
-                ? 'border-zinc-200 bg-white text-rose-600 hover:border-rose-300 hover:bg-rose-50'
-                : 'border-white/10 bg-white/[0.05] text-rose-300 hover:border-rose-400/45 hover:bg-rose-500/15'}"
-            >
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-              <span>Clear</span>
-            </button>
+
+              <button
+                type="button"
+                onclick={toggleListening}
+                aria-label={isListening ? 'Stop live transcription' : 'Start live microphone transcription'}
+                aria-pressed={isListening}
+                title={isListening ? 'Stop listening (Alt + R)' : 'Tap mic to speak (Alt + R)'}
+                class="stt-mic-dome group relative flex h-[70px] w-[70px] cursor-pointer items-center justify-center rounded-full border text-white transition-all duration-200 active:scale-95 sm:h-[76px] sm:w-[76px] {isListening
+                  ? 'stt-mic-dome-live border-rose-200/80'
+                  : 'border-rose-300/55 hover:scale-[1.05]'}"
+              >
+                <!-- Specular glass sheen arc -->
+                <span class="pointer-events-none absolute inset-x-3 top-1.5 h-5 rounded-full bg-gradient-to-b from-white/40 to-transparent blur-[1px]" aria-hidden="true"></span>
+
+                {#if isListening}
+                  <!-- Live Stop + Acoustic Pulse Glyph -->
+                  <svg class="relative z-10 h-7 w-7 drop-shadow-[0_2px_8px_rgba(0,0,0,0.35)]" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="currentColor" />
+                  </svg>
+                {:else}
+                  <!-- Crisp Studio Condenser Microphone SVG -->
+                  <svg class="relative z-10 h-8 w-8 drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)] transition-transform duration-200 group-hover:scale-105" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" fill-opacity="0.22" />
+                    <line x1="9.5" y1="6.5" x2="14.5" y2="6.5" stroke-width="1.2" opacity="0.65" />
+                    <line x1="9.5" y1="9.5" x2="14.5" y2="9.5" stroke-width="1.2" opacity="0.65" />
+                    <path d="M5 10.5v1.5a7 7 0 0 0 14 0v-1.5" />
+                    <path d="M12 19v2.8M8.8 21.8h6.4" />
+                  </svg>
+                {/if}
+              </button>
+            </div>
+
+            <!-- Right 12 Spectrum Bars (mirrored outward) -->
+            <div class="hidden h-12 flex-1 items-center justify-start gap-1 sm:flex" aria-hidden="true">
+              {#each micLevels.slice(14, 26) as lvl, i (i)}
+                <span
+                  class="w-1 rounded-full transition-all duration-100 {isListening
+                    ? 'bg-gradient-to-t from-red-600 via-rose-500 to-rose-300 shadow-[0_0_8px_rgba(244,63,94,0.55)]'
+                    : isLight
+                      ? 'bg-rose-400/35 stt-idle-wave'
+                      : 'bg-rose-300/28 stt-idle-wave'}"
+                  style="height: {isListening ? Math.max(16, Math.round(lvl * 0.95)) : 18 + Math.round(Math.sin(i * 0.72 + 1.1) * 10 + 10)}%; animation-delay: {(i + 3) * 0.09}s;"
+                ></span>
+              {/each}
+            </div>
+          </div>
+
+          <!-- Compact Mobile Spectrum (shown below mic on small phones) -->
+          {#if isListening}
+            <div class="flex h-6 items-center gap-0.5 sm:hidden" aria-hidden="true">
+              {#each micLevels.slice(6, 22) as lvl, i (i)}
+                <span
+                  class="w-1 rounded-full bg-gradient-to-t from-red-600 to-rose-300 transition-all duration-75"
+                  style="height: {Math.max(20, Math.round(lvl * 0.9))}%;"
+                ></span>
+              {/each}
+            </div>
+          {/if}
+
+          <!-- Status Micro-Caption + Utility Export Toolbar -->
+          <div class="flex w-full flex-wrap items-center justify-between gap-3 border-t pt-3.5 {isLight ? 'border-zinc-200/80' : 'border-white/[0.07]'}">
+            <div class="flex items-center gap-2 text-xs">
+              <span class="h-2 w-2 rounded-full {isListening ? 'bg-rose-500 animate-ping' : browserSupported ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
+              <span class="font-medium {isLight ? 'text-zinc-700' : 'text-zinc-200'}">
+                {#if isListening}
+                  Listening live · <span class="font-mono text-rose-400">{formattedTime}</span> · tap mic to stop
+                {:else}
+                  Tap mic to speak <span class="hidden opacity-60 sm:inline">· or press</span>
+                  <kbd class="hidden rounded border px-1.5 py-0.5 font-mono text-[10px] sm:inline {isLight ? 'border-zinc-300 bg-white text-zinc-600' : 'border-white/15 bg-white/[0.06] text-zinc-300'}">Alt+R</kbd>
+                {/if}
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onclick={copyTranscript}
+                disabled={!transcript.trim()}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-35 {copied
+                  ? isLight
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                  : isLight
+                    ? 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-300 hover:text-zinc-900'
+                    : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-rose-400/50 hover:bg-white/10'}"
+              >
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  {#if copied}
+                    <path d="M20 6 9 17l-5-5" />
+                  {:else}
+                    <rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  {/if}
+                </svg>
+                <span>{copied ? 'Copied!' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => downloadFile('txt')}
+                disabled={!transcript.trim()}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-35 {isLight
+                  ? 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-300 hover:text-zinc-900'
+                  : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-rose-400/50 hover:bg-white/10'}"
+              >
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+                <span>.TXT</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => downloadFile('md')}
+                disabled={!transcript.trim()}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-35 {isLight
+                  ? 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-300 hover:text-zinc-900'
+                  : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-rose-400/50 hover:bg-white/10'}"
+              >
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+                <span>.MD</span>
+              </button>
+              <button
+                type="button"
+                onclick={clearTranscript}
+                disabled={!transcript && !isListening}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-35 {isLight
+                  ? 'border-zinc-200 bg-white text-rose-600 hover:border-rose-300 hover:bg-rose-50'
+                  : 'border-white/10 bg-white/[0.05] text-rose-300 hover:border-rose-400/45 hover:bg-rose-500/15'}"
+              >
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                <span>Clear</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1062,13 +1362,12 @@
       <aside class="relative flex flex-col items-center justify-center gap-6 py-2 lg:py-4">
         <!-- Minimal floating title -->
         <div class="text-center">
-          <div class="inline-flex items-center gap-2 rounded-full border px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.2em] {isLight ? 'border-rose-300/80 bg-rose-50/70 text-rose-700' : 'border-rose-400/35 bg-rose-500/10 text-rose-200'}">
-            <span class="h-1.5 w-1.5 rounded-full bg-rose-400 animate-pulse"></span>
-            <span>API</span>
-          </div>
-          <h2 class="mt-2.5 text-2xl font-extrabold tracking-[-0.025em] sm:text-[28px] {isLight ? 'text-zinc-900' : 'text-white'}">
+          <h2 class="text-2xl font-extrabold tracking-[-0.025em] sm:text-[28px] {isLight ? 'text-zinc-900' : 'text-white'}">
             Live Transcribe
           </h2>
+          <p class="mt-1.5 text-sm {isLight ? 'text-zinc-500' : 'text-zinc-400'}">
+            Attach with your devices or with AI
+          </p>
         </div>
 
         <!-- Pure Vector SVG Blueprint Flow (NO card background, floats seamlessly on canvas) -->
@@ -1369,7 +1668,83 @@
 
   /* Active recording subtle luminous border glow on main card */
   .stt-card-live {
-    box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.45), 0 28px 80px -24px rgba(225, 29, 72, 0.45);
+    box-shadow:
+      0 0 0 1px rgba(244, 63, 94, 0.5),
+      0 28px 80px -24px rgba(225, 29, 72, 0.5),
+      inset 0 1px 0 rgba(255, 210, 222, 0.2);
+  }
+
+  /* Sculpted Studio Microphone Dome */
+  .stt-mic-dome {
+    background: radial-gradient(
+      circle at 32% 24%,
+      #fda4af 0%,
+      #f43f5e 38%,
+      #be123c 78%,
+      #881337 100%
+    );
+    box-shadow:
+      0 14px 36px -6px rgba(225, 29, 72, 0.72),
+      0 0 0 5px rgba(244, 63, 94, 0.14),
+      inset 0 2px 6px rgba(255, 255, 255, 0.35),
+      inset 0 -8px 14px rgba(76, 5, 25, 0.55);
+  }
+  .stt-mic-dome:hover {
+    box-shadow:
+      0 18px 42px -6px rgba(225, 29, 72, 0.88),
+      0 0 0 6px rgba(244, 63, 94, 0.2),
+      inset 0 2px 8px rgba(255, 255, 255, 0.45),
+      inset 0 -8px 14px rgba(76, 5, 25, 0.5);
+  }
+  .stt-mic-dome-live {
+    background: radial-gradient(
+      circle at 34% 26%,
+      #fecdd3 0%,
+      #ef4444 36%,
+      #e11d48 72%,
+      #881337 100%
+    );
+    box-shadow:
+      0 0 0 6px rgba(244, 63, 94, 0.26),
+      0 16px 46px -4px rgba(225, 29, 72, 0.95),
+      inset 0 2px 8px rgba(255, 255, 255, 0.4),
+      inset 0 -8px 16px rgba(76, 5, 25, 0.6);
+    animation: sttMicBreathe 1.4s ease-in-out infinite;
+  }
+  @keyframes sttMicBreathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.045); }
+  }
+
+  /* Expanding ripple rings around active mic */
+  .stt-mic-ripple {
+    animation: sttMicRipple 1.65s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+  .stt-mic-ripple-2 {
+    animation-delay: 0.65s;
+  }
+  @keyframes sttMicRipple {
+    0% { transform: scale(0.95); opacity: 0.85; }
+    100% { transform: scale(1.52); opacity: 0; }
+  }
+
+  /* Gentle idle wave pulse beside mic */
+  .stt-idle-wave {
+    animation: sttIdleWave 2.4s ease-in-out infinite alternate;
+  }
+  @keyframes sttIdleWave {
+    0% { transform: scaleY(0.55); opacity: 0.45; }
+    100% { transform: scaleY(1.22); opacity: 0.95; }
+  }
+
+  /* Background voiceprint rings rotation when listening */
+  .stt-vp-spin {
+    transform-origin: 260px 186px;
+    animation: sttSpin 34s linear infinite;
+  }
+  .stt-vp-spin-rev {
+    transform-origin: 260px 186px;
+    animation: sttSpin 24s linear infinite reverse;
   }
 
   /* Drawer smooth reveal */
@@ -1381,18 +1756,35 @@
     to { opacity: 1; transform: translateY(0); }
   }
 
-  /* CTA shimmer sweep */
-  .stt-btn-shimmer::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    transform: translateX(-120%);
-    background: linear-gradient(105deg, transparent 25%, rgba(255, 255, 255, 0.28) 50%, transparent 75%);
-    animation: sttShimmerBtn 4s ease-in-out infinite;
+  /* Soft edge fade mask for the 3-row horizontal language strip */
+  .stt-lang-mask {
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%);
   }
-  @keyframes sttShimmerBtn {
-    0%, 58% { transform: translateX(-120%); }
-    100% { transform: translateX(120%); }
+
+  /* Subtle living animations on the speaking female emblem inside Selected card */
+  .stt-female-pulse {
+    transform-origin: center bottom;
+    animation: sttFemaleBreathe 3.8s ease-in-out infinite;
+  }
+  @keyframes sttFemaleBreathe {
+    0%, 100% { transform: scale(1) translateY(0); }
+    50% { transform: scale(1.04) translateY(-1.5px); }
+  }
+  .stt-wave-arc {
+    opacity: 0;
+    animation: sttWaveEmit 2.2s ease-out infinite;
+  }
+  .stt-wave-arc-2 {
+    animation-delay: 0.45s;
+  }
+  .stt-wave-arc-3 {
+    animation-delay: 0.9s;
+  }
+  @keyframes sttWaveEmit {
+    0% { opacity: 0; transform: translateX(-2px); }
+    35% { opacity: 0.9; }
+    100% { opacity: 0; transform: translateX(4px); }
   }
 
   /* Alternating smooth full-width flag marquee */
@@ -1518,11 +1910,18 @@
   @media (prefers-reduced-motion: reduce) {
     .stt-marquee-track,
     .stt-drawer-in,
-    .stt-btn-shimmer::after,
+    .stt-mic-dome-live,
+    .stt-mic-ripple,
+    .stt-idle-wave,
+    .stt-vp-spin,
+    .stt-vp-spin-rev,
+    .stt-female-pulse,
+    .stt-wave-arc,
     .stt-api-spin,
     .stt-api-spin-rev,
     .stt-api-dash,
     .stt-orbit,
+    .stt-orbit-fast,
     .stt-orbit-rev,
     .stt-ring-pulse,
     .stt-eq-bar,

@@ -14,11 +14,13 @@
   let {
     theme = 'dark',
     selectedVoice = '',
+    showOffer = true,
     onUseVoice,
     onClaimOffer,
   }: {
     theme?: 'dark' | 'light'
     selectedVoice?: string
+    showOffer?: boolean
     onUseVoice: (voice: CheapVoice) => void
     onClaimOffer?: () => void
   } = $props()
@@ -172,10 +174,10 @@
 
 <section
   id="voices"
-  class="relative z-10 mx-auto w-full max-w-[1720px] overflow-x-clip px-4 sm:px-8 lg:px-16 pt-16 sm:pt-24 lg:pt-32 pb-12"
+  class="relative z-10 mx-auto w-full max-w-[1720px] overflow-x-clip px-4 sm:px-8 lg:px-16 {showOffer ? 'pt-16 sm:pt-24 lg:pt-32' : 'pt-10 sm:pt-14 lg:pt-16'} pb-12"
 >
   <!-- Limited-Time Offer: Countdown Card + Pro Upgrade Ticket -->
-  {#if showOfferBanner}
+  {#if showOffer && showOfferBanner}
     <div class="relative z-10 mb-12 sm:mb-16">
 
       <div class="relative z-10 mx-auto grid max-w-[1460px] grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1.85fr)_minmax(320px,0.95fr)] lg:gap-12">

@@ -20,6 +20,7 @@
   import Logo from '../../components/Logo.svelte'
   import SiteIcons from '../../components/SiteIcons.svelte'
   import DailyDealCard from '../../components/DailyDealCard.svelte'
+  import VoiceShowcase from '../../components/VoiceShowcase.svelte'
 
   const TTS_HERO_EQ = [24, 48, 72, 38, 88, 60, 96, 44, 78, 54, 90, 34, 68, 84, 46, 62, 30, 52]
 
@@ -927,9 +928,6 @@
         >
           <Logo size="md" {theme} />
         </button>
-        <span class="hidden rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] sm:inline-flex {theme === 'light' ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-rose-400/35 bg-rose-500/15 text-rose-200'}">
-          TTS Studio
-        </span>
       </div>
 
       <nav class="hidden items-center gap-4 text-sm font-medium whitespace-nowrap md:flex lg:gap-5 {theme === 'light' ? 'text-zinc-700' : 'text-white/80'}">
@@ -2845,6 +2843,20 @@
       </aside>
     </div>
   </section>
+
+  <!-- ══════════ VOICE LIBRARY (WITHOUT OFFER BANNER) ══════════ -->
+  <VoiceShowcase
+    {theme}
+    showOffer={false}
+    {selectedVoice}
+    onUseVoice={(v) => {
+      selectedLang = v.lang
+      selectedRegion = v.variety || ''
+      selectedVoice = v.id
+      document.getElementById('step-generate')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }}
+    onClaimOffer={onClaimOffer}
+  />
 
   <!-- Compact Bottom Footer Bar -->
   <footer class="relative z-10 border-t px-4 py-6 {theme === 'light' ? 'border-zinc-900/10 bg-white/40 text-zinc-600' : 'border-white/[0.08] bg-black/70 text-zinc-500'}">
